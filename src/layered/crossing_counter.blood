@@ -49,6 +49,8 @@ pub struct CrossingCounter {
     /// Where each port comes in the count under way. Ports that are not part of it keep their old
     /// position, which ELK uses all the same.
     priv position: Vec<u64>
+    /// The port with the number 0 in ELK.
+    priv first: Option<PortId>
     /// For each layer, whether ports with several edges face the gap to its right.
     priv shared: Vec<bool>
     /// For each layer, whether it has dummy nodes for northern and southern ports.
@@ -72,7 +74,14 @@ pub fn CrossingCounter.new(a: Arena, layers: Vec<Vec<NodeId>>) -> CrossingCounte
             }
         }
     }
-    CrossingCounter { position: Vec.filled(a.ports.len(), 0u64), shared, lateral, confused: false }
+    let first: Option<PortId> = .None
+    for layer in layers {
+        for node in layer {
+            if first.is_some() { break }
+            if !a.nodes[node.i].ports.is_empty() { first = .Some(a.nodes[node.i].ports[0]) }
+        }
+    }
+    CrossingCounter { first, position: Vec.filled(a.ports.len(), 0u64), shared, lateral, confused: false }
 }
 
 /// Edge crossings in the whole graph, or nothing if the count failed. That can happen when a western
@@ -181,13 +190,13 @@ pub fn CrossingCounter.count_lateral(mut c: CrossingCounter, a: Arena, layer: Ve
         }
         if a.nodes[node.i].kind == .Normal {
             for port in a.nodes[node.i].ports {
-                if a.ports[port.i].side == .North && a.ports[port.i].dummy.is_some() { ports.push(port) }
+                if a.ports[port.i].side == .North && a.has_stand_in(port) { ports.push(port) }
             }
             empty_stack(mut waiting, mut ports)
             for port in a.nodes[node.i].ports {
-                if a.ports[port.i].side == .South && a.ports[port.i].dummy.is_some() { ports.push(port) }
+                if a.ports[port.i].side == .South && a.has_stand_in(port) { ports.push(port) }
             }
-        } else if a.nodes[node.i].kind != .Label {
+        } else if a.nodes[node.i].kind == .Lateral || a.nodes[node.i].kind == .LongEdge {
             for port in a.nodes[node.i].ports { if a.ports[port.i].side == .West { ports.push(port) } }
             for port in a.nodes[node.i].ports { if a.ports[port.i].side == .East { waiting.push(port) } }
         }
@@ -205,6 +214,9 @@ pub fn CrossingCounter.count_lateral(mut c: CrossingCounter, a: Arena, layer: Ve
         if a.nodes[node.i].kind == .Normal {
             if a.ports[port.i].dummy is .Some(dummy) {
                 for other in a.nodes[dummy.i].ports { targets.push((other, degree(a, other))) }
+            } else if c.first is .Some(first) {
+                // The port leads to a node inside, which has no edges any more and still has the number 0.
+                targets.push((first, 0u64))
             }
         } else if a.ports[port.i].stands_for is .Some(origin) {
             targets.push((origin, degree(a, port)))
@@ -219,6 +231,7 @@ pub fn CrossingCounter.count_lateral(mut c: CrossingCounter, a: Arena, layer: Ve
         for (target, edges) in targets {
             let end = c.position[target.i]
             if end <= here { continue }
+            if end > ports.len() { c.confused = true }
             total += tree.below(end) * edges
             ends.push(end)
         }

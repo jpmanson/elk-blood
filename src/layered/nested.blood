@@ -1,0 +1,455 @@
+/// Graphs inside nodes that are laid out together with the graph around them, `CompoundGraphPreprocessor` and
+/// `CompoundGraphPostprocessor`. Edges between levels are split where they cross a node's border.
+namespace elk.layered
+
+/// `CrossHierarchyEdge`: a part of an edge, within one level.
+@derive(Copy) priv struct EdgePart {
+    priv edge: EdgeId
+    priv level: u64
+    /// Whether the part leads towards the outside.
+    priv leaves: bool
+}
+
+/// `ExternalPort`: a port on a node's border that edges of the graph inside lead to.
+priv struct Gate {
+    /// The original edges through it, and the one part inside that they share.
+    priv edges: Vec<EdgeId>
+    priv segment: EdgeId
+    /// What stands for it inside, and the port on the outside.
+    priv inner: NodeId
+    priv port: PortId
+    priv leaves: bool
+    /// Whether edges go on from it, instead of ending there.
+    priv goes_on: bool
+}
+
+/// `LGraphUtil.isDescendant`.
+priv fn is_within(a: Arena, levels: Vec<Level>, node: NodeId, container: NodeId) -> bool {
+    let at = node
+    while levels[a.nodes[at.i].level].parent is .Some(up) {
+        if up == container { return true }
+        at = up
+    }
+    false
+}
+
+/// `changeCoordSystem`: what to add to a point of one level to express it in another.
+priv fn between_levels(a: Arena, levels: Vec<Level>, from: u64, to: u64, start: elk.graph.Point) -> elk.graph.Point {
+    let p = start
+    if from == to { return p }
+    for (first, sign) in [(from, 1.0f64), (to, -1.0f64)] {
+        let level = first
+        while true {
+            p = moved(p, levels[level].part.offset, sign)
+            let .Some(up) = levels[level].parent else { break }
+            let pad = levels[level].settings.padding
+            p = moved(p, elk.graph.Point { x: pad.left, y: pad.top }, sign)
+            p = moved(p, a.nodes[up.i].at, sign)
+            level = a.nodes[up.i].level
+        }
+    }
+    p
+}
+
+priv fn moved(p: elk.graph.Point, by: elk.graph.Point, sign: f64) -> elk.graph.Point {
+    elk.graph.Point { x: p.x + sign * by.x, y: p.y + sign * by.y }
+}
+
+/// `ElkLayered.doCompoundLayout`.
+priv fn layout_nested(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Error } {
+    let imported = import_graph(mut g, parent, true)?
+    let a = move imported.arena
+    let levels = move imported.levels
+    let links = Links.new()
+    links.frames = move imported.frames
+    split_hierarchy_edges(mut a, mut levels, mut links, g)?
+    // The inside of a node decides its size, so it goes first.
+    let order: Vec<u64> = [0]
+    let open: Vec<u64> = [0]
+    while !open.is_empty() {
+        let level = open[open.len() - 1]
+        let _ = open.try_remove(open.len() - 1)
+        for node in levels[level].part.nodes {
+            if a.nodes[node.i].nested is .Some(inner) {
+                order.push(inner)
+                open.push(inner)
+            }
+        }
+    }
+    order.reverse()
+    for k in order { prepare(mut a, mut levels[k], g)? }
+    minimize_crossings(mut a, mut levels, true)?
+    for k in order {
+        finish(mut a, mut levels[k], g)?
+        fit_around(mut a, mut levels[k])
+        turn_layout(mut a, mut levels[k].part, levels[k].settings.direction)
+    }
+    join_hierarchy_edges(mut a, levels, mut links)
+    export_graph(mut g, mut a, levels, links)
+}
+
+/// `HierarchicalNodeResizingProcessor`: makes the node around the graph fit, and puts its ports in place.
+priv fn fit_around(mut a: Arena, mut level: Level) {
+    // ELK compares with the minimum size as it was before the graph was turned.
+    grow_to_minimum(mut a, mut level.part, level.pad, level.minimum)
+    let .Some(node) = level.parent else { return }
+    for inner in level.part.nodes {
+        if a.nodes[inner.i].external.port is .Some(port) {
+            let size = a.ports[port.i].size
+            a.ports[port.i].at = outer_port_position(mut a, level.part, level.pad, inner, size)
+            a.set_side(port, a.nodes[inner.i].external.side)
+        }
+    }
+    if level.external { a.nodes[node.i].freedom = .PositionFixed }
+    // `LGraphUtil.resizeNode`.
+    let old = a.nodes[node.i].size
+    let size = padded_size(level.part, level.pad)
+    let more = elk.graph.Point { x: size.x - old.x, y: size.y - old.y }
+    if !level.external {
+        let fixed = a.nodes[node.i].freedom == .PositionFixed
+        for port in a.nodes[node.i].ports.clone() {
+            let at = a.ports[port.i].at
+            let side = a.ports[port.i].side
+            if (side == .North || side == .South) && !fixed { at.x = at.x * (size.x / old.x) }
+            if (side == .East || side == .West) && !fixed { at.y = at.y * (size.y / old.y) }
+            if side == .East { at.x += more.x }
+            if side == .South { at.y += more.y }
+            a.ports[port.i].at = at
+        }
+    }
+    for label in a.nodes[node.i].labels.clone() {
+        let at = a.labels[label.i].at
+        let middle = elk.graph.Point { x: at.x + a.labels[label.i].size.x / 2.0, y: at.y + a.labels[label.i].size.y / 2.0 }
+        let across = middle.x / old.x
+        let down = middle.y / old.y
+        if across + down < 1.0 { continue }
+        if across - down > 0.0 && middle.y >= 0.0 {
+            at.x += more.x
+            at.y += more.y * down
+        } else if across - down < 0.0 && middle.x >= 0.0 {
+            at.x += more.x * across
+            at.y += more.y
+        }
+        a.labels[label.i].at = at
+    }
+    a.nodes[node.i].size = size
+}
+
+/// Splits edges between levels, and takes the original ones out of the graph.
+priv fn split_hierarchy_edges(mut a: Arena, mut levels: Vec<Level>, mut links: Links, g: elk.graph.Graph) fails { elk.Error } {
+    let _ = split_inside(mut a, mut levels, mut links, g, 0)?
+    // `moveLabelsAndRemoveOriginalEdges`.
+    for edge in links.segments.keys() {
+        let segments = links.in_order(a, levels, edge)
+        for label in a.edges[edge.i].labels.clone() {
+            let k = match a.labels[label.i].end {
+                .Head => segments.len() - 1
+                .Tail => 0
+                .Center => shallowest(segments)
+            }
+            let part = segments[k].edge
+            a.edges[part.i].labels.push(label)
+            a.labels[label.i].edge = .Some(part)
+            links.homes.insert(label, edge)
+            let level = a.nodes[a.source_node(part).i].level
+            levels[level].end_labels = true
+            levels[level].center_labels = true
+        }
+        a.edges[edge.i].labels = []
+        take_out(mut a, edge)
+    }
+    // `setSidesOfPortsToSidesOfDummyNodes`.
+    for level in levels.clone() {
+        for inner in level.part.nodes {
+            let .Some(port) = a.nodes[inner.i].external.port else { continue }
+            a.ports[port.i].inner = .Some(inner)
+            a.ports[port.i].inside = true
+            a.set_side(port, a.nodes[inner.i].external.side)
+            let node = a.ports[port.i].node
+            if !a.nodes[node.i].freedom.fixes_side() { a.nodes[node.i].freedom = .SideFixed }
+            levels[a.nodes[node.i].level].fixed_ports = true
+        }
+    }
+}
+
+priv fn take_out(mut a: Arena, edge: EdgeId) {
+    let source = a.edges[edge.i].source
+    let target = a.edges[edge.i].target
+    detach(mut a.ports[source.i].outgoing, edge)
+    detach(mut a.ports[target.i].incoming, edge)
+}
+
+priv fn shallowest(segments: Vec<EdgePart>) -> u64 {
+    for k in 0..segments.len() {
+        // The first one that leads inside comes right after the shallowest, unless there is none before it.
+        if !segments[k].leaves { return if k == 0 { 0 } else { k - 1 } }
+    }
+    segments.len() - 1
+}
+
+/// `CrossHierarchyEdgeComparator`: the edge's parts from its source to its target.
+pub fn Links.in_order(l: Links, a: Arena, levels: Vec<Level>, edge: EdgeId) -> Vec<EdgePart> {
+    let all = l.segments.lookup(edge) ?? []
+    all.sort_by({ s, t =>
+        if s.leaves != t.leaves {
+            if s.leaves { std.Ordering.Less } else { std.Ordering.Greater }
+        } else if s.leaves {
+            depth(a, levels, t.level).cmp(depth(a, levels, s.level))
+        } else {
+            depth(a, levels, s.level).cmp(depth(a, levels, t.level))
+        }
+    })
+    all
+}
+
+priv fn depth(a: Arena, levels: Vec<Level>, level: u64) -> u64 {
+    let count = 0u64
+    let at = level
+    while levels[at].parent is .Some(up) {
+        count += 1
+        at = a.nodes[up.i].level
+    }
+    count
+}
+
+pub fn Links.add(mut l: Links, edge: EdgeId, segment: EdgeId, level: u64, leaves: bool) {
+    let all = l.segments.lookup(edge) ?? []
+    all.push(EdgePart { edge: segment, level, leaves })
+    l.segments.insert(edge, move all)
+}
+
+/// `createDummyEdge`.
+priv fn add_segment(mut a: Arena, edge: EdgeId, source: PortId, target: PortId) -> EdgeId {
+    let part = a.add_edge(a.edges[edge.i].origin, source, target)
+    a.edges[part.i].priority_direction = a.edges[edge.i].priority_direction
+    a.edges[part.i].priority_shortness = a.edges[edge.i].priority_shortness
+    a.edges[part.i].priority_straightness = a.edges[edge.i].priority_straightness
+    a.edges[part.i].thickness = a.edges[edge.i].thickness
+    part
+}
+
+/// `transformHierarchyEdges`. Returns the ports on the border of the level through which edges lead further out.
+priv fn split_inside(mut a: Arena, mut levels: Vec<Level>, mut links: Links, g: elk.graph.Graph, level: u64) -> Vec<Gate> fails { elk.Error } {
+    let gates: Vec<Gate> = []
+    for node in levels[level].part.nodes.clone() {
+        let .Some(inner) = a.nodes[node.i].nested else { continue }
+        let found = split_inside(mut a, mut levels, mut links, g, inner)?
+        for gate in found { gates.push(gate.clone()) }
+        if levels[inner].external { represent_all_ports(mut a, mut levels[inner], node, inner)? }
+    }
+    // `processInnerHierarchicalEdgeSegments`: edges from the graphs inside to this one, and through it.
+    let created: Vec<Gate> = []
+    for k in 0..gates.len() {
+        let port = gates[k].port
+        let leaves = gates[k].leaves
+        let current: Option<u64> = .None
+        for edge in gates[k].edges.clone() {
+            let other = if leaves { a.edges[edge.i].target } else { a.edges[edge.i].source }
+            let node = a.ports[other.i].node
+            let near = other
+            if a.nodes[node.i].level != level {
+                let ends_inside = if levels[level].parent is .Some(around) { is_within(a, levels, node, around) } else { true }
+                if !ends_inside {
+                    current = lead_out(mut a, mut levels, mut links, level, edge, port, leaves, current, mut created)?
+                    continue
+                }
+                // The other end is in another of these graphs. This is done once, from the source's side.
+                if !leaves { continue }
+                let match_index = gates.find_index({ gate => gate.port != port && gate.edges.contains(edge) })
+                let .Some(j) = match_index else { fail elk.Error.InvalidGraph("An edge between nested graphs has no way in.") }
+                near = gates[j].port
+            }
+            let part = if leaves { add_segment(mut a, edge, port, near) } else { add_segment(mut a, edge, near, port) }
+            links.add(edge, part, level, leaves)
+        }
+    }
+    let exported: Vec<Gate> = []
+    keep_gates(mut levels[level], mut created, mut exported)
+
+    // `processOuterHierarchicalEdgeSegments`: edges from this graph's own nodes to the outside.
+    let .Some(around) = levels[level].parent else { return exported }
+    for node in levels[level].part.nodes.clone() {
+        for port in a.nodes[node.i].ports.clone() {
+            for leaves in [true, false] {
+                let current: Option<u64> = .None
+                for edge in if leaves { a.ports[port.i].outgoing.clone() } else { a.ports[port.i].incoming.clone() } {
+                    let other = if leaves { a.target_node(edge) } else { a.source_node(edge) }
+                    if is_within(a, levels, other, around) { continue }
+                    current = lead_out(mut a, mut levels, mut links, level, edge, port, leaves, current, mut created)?
+                }
+            }
+        }
+    }
+    keep_gates(mut levels[level], mut created, mut exported)
+    exported
+}
+
+/// Adds the nodes that stand for new ports to the graph.
+priv fn keep_gates(mut level: Level, mut created: Vec<Gate>, mut exported: Vec<Gate>) {
+    for gate in created {
+        if !level.part.nodes.contains(gate.inner) { level.part.nodes.push(gate.inner) }
+        if gate.goes_on { exported.push(gate.clone()) }
+    }
+    created.clear()
+}
+
+/// `introduceHierarchicalEdgeSegment`: leads the edge from `near` to the border of the graph. Returns the index in
+/// `created` of the port that further edges from there can share.
+priv fn lead_out(mut a: Arena, mut levels: Vec<Level>, mut links: Links, level: u64, edge: EdgeId, near: PortId, leaves: bool, shared: Option<u64>, mut created: Vec<Gate>) -> Option<u64> fails { elk.Error } {
+    let .Some(around) = levels[level].parent else { return shared }
+    let far = if leaves { a.edges[edge.i].target } else { a.edges[edge.i].source }
+    let ends_here = a.ports[far.i].node == around
+    if shared is .Some(k) {
+        if levels[level].settings.merge_hierarchy && !ends_here {
+            created[k].edges.push(edge)
+            let part = created[k].segment
+            a.edges[part.i].thickness = elk.util.java_max(a.edges[part.i].thickness, a.edges[edge.i].thickness)
+            links.add(edge, part, level, leaves)
+            return shared
+        }
+    }
+    let direction = levels[level].settings.direction
+    let freedom = a.nodes[around.i].freedom
+    let inner = NodeId { i: 0 }
+    if ends_here {
+        if a.ports[far.i].inner is .Some(known) {
+            inner = known
+        } else {
+            let flow = inner_net_flow(a, levels, far)
+            inner = represent_port(mut a, level, far, freedom, flow, .None, direction)?
+        }
+    } else {
+        let side: elk.options.PortSide = .Undefined
+        if freedom.fixes_side() { side = if leaves { .East } else { .West } }
+        let offset = levels[level].settings.edge_edge_as_given / 2.0
+        inner = add_external(mut a, Outlet {
+            side, flow: if leaves { 1 } else { -1 }, around: .None, at: elk.graph.Point {}, size: elk.graph.Point {}
+            anchor: .None, index: .None, offset
+        }, freedom, direction)?
+        a.nodes[inner.i].level = level
+        let out = side_towards(direction)
+        let port = a.add_port(around, if leaves { out } else { opposed(out) })
+        a.set_side(port, if leaves { out } else { opposed(out) })
+        a.ports[port.i].offset = .Some(offset)
+        a.ports[port.i].inner = .Some(inner)
+        a.nodes[inner.i].external.port = .Some(port)
+    }
+    levels[level].external = true
+    levels[level].freedom = if levels[level].freedom.fixes_side() { PortFreedom.SideFixed } else { PortFreedom.Free }
+    let end = a.nodes[inner.i].ports[0]
+    let part = if leaves { add_segment(mut a, edge, near, end) } else { add_segment(mut a, edge, end, near) }
+    links.add(edge, part, level, leaves)
+    let .Some(port) = a.nodes[inner.i].external.port else { return shared }
+    created.push(Gate { edges: [edge], segment: part, inner, port, leaves, goes_on: !ends_here })
+    if ends_here { shared } else { .Some(created.len() - 1) }
+}
+
+/// A node inside for an existing port of the node around.
+priv fn represent_port(mut a: Arena, level: u64, port: PortId, freedom: PortFreedom, flow: i64, around: Option<elk.graph.Point>, direction: elk.options.Direction) -> NodeId fails { elk.Error } {
+    let p = a.ports[port.i].clone()
+    let anchor: Option<elk.graph.Point> = .None
+    if p.anchor_given { anchor = .Some(p.anchor) }
+    let inner = add_external(mut a, Outlet {
+        side: p.side, flow, around, at: p.at, size: p.size, anchor, index: p.index, offset: p.offset ?? 0.0
+    }, freedom, direction)?
+    a.nodes[inner.i].level = level
+    a.nodes[inner.i].external.port = .Some(port)
+    a.ports[port.i].inner = .Some(inner)
+    inner
+}
+
+/// `calculateNetFlow`, for a port in the arena.
+priv fn inner_net_flow(a: Arena, levels: Vec<Level>, port: PortId) -> i64 {
+    let node = a.ports[port.i].node
+    let flow = 0i64
+    for edge in a.ports[port.i].outgoing {
+        flow += if levels[a.nodes[a.target_node(edge).i].level].parent == .Some(node) { -1 } else { 1 }
+    }
+    for edge in a.ports[port.i].incoming {
+        flow += if levels[a.nodes[a.source_node(edge).i].level].parent == .Some(node) { 1 } else { -1 }
+    }
+    flow
+}
+
+/// Makes sure that something stands for every port of the node inside it, with room for the port's labels.
+priv fn represent_all_ports(mut a: Arena, mut level: Level, node: NodeId, index: u64) fails { elk.Error } {
+    let freedom = a.nodes[node.i].freedom
+    let placement = level.settings.port_labels
+    for port in a.nodes[node.i].ports.clone() {
+        let inner = NodeId { i: 0 }
+        if a.ports[port.i].inner is .Some(known) {
+            inner = known
+        } else {
+            let flow = a.ports[port.i].outgoing.len().to_i64() - a.ports[port.i].incoming.len().to_i64()
+            inner = represent_port(mut a, index, port, freedom, flow, .Some(a.nodes[node.i].size), level.settings.direction)?
+            level.part.nodes.push(inner)
+        }
+        let end = a.nodes[inner.i].ports[0]
+        for label in a.ports[port.i].labels.clone() {
+            let size = a.labels[label.i].size
+            if placement & elk.core.PORT_LABELS_INSIDE == 0 {
+                let side = a.ports[port.i].side
+                let part = 0.0
+                if placement & elk.core.PORT_LABELS_OUTSIDE == 0 { part = inside_part(a.labels[label.i].at, size, a.ports[port.i].size, side) }
+                if freedom == .Free || side == .East || side == .West { size.x = part } else { size.y = part }
+            }
+            a.ports[end.i].labels.push(a.add_blank_label(size))
+        }
+    }
+}
+
+/// `CompoundGraphPostprocessor`: puts the edges between levels together again.
+priv fn join_hierarchy_edges(mut a: Arena, levels: Vec<Level>, mut links: Links) {
+    for edge in links.segments.keys() {
+        let segments = links.in_order(a, levels, edge)
+        let source = actual_port(a, a.edges[segments[0].edge.i].source)
+        let target = actual_port(a, a.edges[segments[segments.len() - 1].edge.i].target)
+        let from = a.ports[source.i].node
+        let to = a.ports[target.i].node
+        let frame = a.nodes[from.i].level
+        if is_within(a, levels, to, from) { frame = a.nodes[from.i].nested ?? frame }
+        let bends: Vec<elk.graph.Point> = []
+        let junctions: Vec<elk.graph.Point> = []
+        let last: Option<elk.graph.Point> = .None
+        for segment in segments {
+            let part = a.edges[segment.edge.i].clone()
+            let offset = between_levels(a, levels, segment.level, frame, elk.graph.Point {})
+            let turns = [shifted(p, offset) for p in part.bends]
+            let start = shifted(a.anchor(part.source), offset)
+            let end = shifted(a.anchor(part.target), offset)
+            if last is .Some(before) {
+                let next = if turns.is_empty() { end } else { turns[0] }
+                if (before.x - next.x).abs() > 0.001 && (before.y - next.y).abs() > 0.001 { bends.push(start) }
+            }
+            for p in turns { bends.push(p) }
+            last = .Some(if turns.is_empty() { start } else { turns[turns.len() - 1] })
+            for p in part.junctions { junctions.push(shifted(p, offset)) }
+            if actual_port(a, part.target) == target {
+                let level = a.nodes[to.i].level
+                if level != segment.level { offset = between_levels(a, levels, level, frame, elk.graph.Point {}) }
+                links.target_offsets.insert(edge, offset)
+            }
+            let own = a.nodes[a.source_node(segment.edge).i].level
+            for label in part.labels {
+                if links.homes.lookup(label) != .Some(edge) { continue }
+                a.labels[label.i].at = between_levels(a, levels, own, frame, a.labels[label.i].at)
+                a.edges[edge.i].labels.push(label)
+            }
+        }
+        a.edges[edge.i].bends = move bends
+        a.edges[edge.i].junctions = move junctions
+        a.edges[edge.i].source = source
+        a.edges[edge.i].target = target
+    }
+    for edge in links.segments.keys() { for segment in links.segments.lookup(edge) ?? [] { take_out(mut a, segment.edge) } }
+    for edge in links.segments.keys() {
+        a.ports[a.edges[edge.i].source.i].outgoing.push(edge)
+        a.ports[a.edges[edge.i].target.i].incoming.push(edge)
+    }
+}
+
+/// The port on the outside, if this is the end of an edge at the graph's border.
+priv fn actual_port(a: Arena, port: PortId) -> PortId {
+    let node = a.ports[port.i].node
+    if a.nodes[node.i].kind == .External { a.nodes[node.i].external.port ?? port } else { port }
+}

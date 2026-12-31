@@ -385,7 +385,7 @@ priv fn reserve_end_labels(mut a: Arena, part: Part, settings: Settings) -> Vec<
             margin.bottom = bounds.height - margin.top - size.y
             a.nodes[node.i].margin = margin
             // A northern or southern port shares its labels with its dummy node, which only needs the space.
-            if a.nodes[node.i].kind == .Normal { for group in groups { all.push(group.clone()) } }
+            if a.nodes[node.i].kind != .Lateral { for group in groups { all.push(group.clone()) } }
         }
     }
     all
@@ -445,6 +445,7 @@ priv fn sort_end_labels(a: Arena, part: Part, mut groups: Vec<EndLabels>) {
         }
     }
     for k in 0..groups.len() {
+        if a.nodes[groups[k].node.i].kind != .Normal { continue }
         // Stable, so the labels of each edge keep their order.
         groups[k].labels.sort_by({ l, m =>
             let .Some(e) = a.labels[l.i].edge else { return .Equal }
@@ -461,6 +462,8 @@ priv fn sort_end_labels(a: Arena, part: Part, mut groups: Vec<EndLabels>) {
 /// `EndLabelPostprocessor`.
 priv fn place_end_labels(mut a: Arena, groups: Vec<EndLabels>, settings: Settings) {
     for group in groups {
+        // The nodes that stood for a northern or southern outer port are gone, and so are their labels' places.
+        if a.nodes[group.node.i].external.replaces.is_some() { continue }
         let rect = group.rect
         rect.x += a.nodes[group.node.i].at.x
         rect.y += a.nodes[group.node.i].at.y

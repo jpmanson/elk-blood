@@ -154,7 +154,7 @@ priv fn must_stay(a: Arena, upper: NodeId, lower: NodeId) -> bool {
     let above = a.nodes[upper.i].kind
     let below = a.nodes[lower.i].kind
     if above == .LongEdge || below == .LongEdge { return false }
-    if above != below && above != .Label && below != .Label { return true }
+    if (above == .Normal && below == .Lateral) || (above == .Lateral && below == .Normal) { return true }
     if has_edges_on(a, upper, .North) || has_edges_on(a, lower, .South) { return true }
     let tied = belongs_to_other(a, upper) || belongs_to_other(a, lower) || has_edges_on(a, upper, .South) || has_edges_on(a, lower, .North)
     tied && a.nodes[upper.i].unit != a.nodes[lower.i].unit
@@ -165,7 +165,7 @@ priv fn belongs_to_other(a: Arena, node: NodeId) -> bool {
 }
 
 priv fn has_edges_on(a: Arena, node: NodeId, side: elk.options.PortSide) -> bool {
-    a.nodes[node.i].ports.any({ p => a.ports[p.i].side == side && (a.ports[p.i].dummy.is_some() || degree(a, p) > 0) })
+    a.nodes[node.i].ports.any({ p => a.ports[p.i].side == side && (a.has_stand_in(p) || degree(a, p) > 0) })
 }
 
 /// `NorthSouthEdgeNeighbouringNodeCrossingsCounter`: how many crossings with lines to northern and
@@ -205,7 +205,7 @@ priv fn edges_on(a: Arena, dummy: NodeId, side: elk.options.PortSide) -> i64 {
 }
 
 priv fn lines_to(a: Arena, node: NodeId, side: elk.options.PortSide) -> i64 {
-    [p for p in a.nodes[node.i].ports if a.ports[p.i].side == side && a.ports[p.i].dummy.is_some()].len().to_i64()
+    [p for p in a.nodes[node.i].ports if a.ports[p.i].side == side && a.has_stand_in(p)].len().to_i64()
 }
 
 /// ELK stops here too: it looks for a port on the side of the next layer, but the port is elsewhere.

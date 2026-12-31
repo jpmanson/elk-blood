@@ -77,3 +77,44 @@ test "layered places ports, labels and self loops" {
     assert at(out, "edges/1/sections/0/bendPoints/0/y")? == 43.0
     assert at(out, "edges/2/sections/0/bendPoints/3/x")? == 12.0
 }
+
+test "layered connects ports of a nested graph to the nodes inside" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","children":[{"id":"a","layoutOptions":{"elk.portConstraints":"FIXED_SIDE"},"children":[{"id":"a1","width":30,"height":20},{"id":"a2","width":30,"height":20}],"ports":[{"id":"p","width":6,"height":6,"layoutOptions":{"elk.port.side":"NORTH"}},{"id":"q","width":6,"height":6,"layoutOptions":{"elk.port.side":"EAST"}}],"edges":[{"id":"1","sources":["p"],"targets":["a2"]},{"id":"2","sources":["a1"],"targets":["a2"]},{"id":"3","sources":["a2"],"targets":["q"]}]},{"id":"b","width":30,"height":30}],"edges":[{"id":"4","sources":["q"],"targets":["b"]}]}"#)?)?
+    assert at(out, "width")? == 184.0
+    assert at(out, "height")? == 87.33333333333334
+    assert at(out, "children/0/width")? == 104.0
+    assert at(out, "children/0/height")? == 57.333333333333336
+    assert at(out, "children/0/ports/0/x")? == 24.0
+    assert at(out, "children/0/ports/0/y")? == -6.0
+    assert at(out, "children/0/ports/1/x")? == 104.0
+    assert at(out, "children/0/ports/1/y")? == 32.333333333333336
+    assert at(out, "children/0/edges/0/sections/0/startPoint/x")? == 27.0
+    assert at(out, "children/0/edges/0/sections/0/bendPoints/0/y")? == 12.0
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 53.333333333333336
+}
+
+test "layered lays out several levels together" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.hierarchyHandling":"INCLUDE_CHILDREN"},"children":[{"id":"a","children":[{"id":"a1","width":30,"height":20},{"id":"a2","children":[{"id":"a3","width":20,"height":20}]}],"edges":[{"id":"1","sources":["a1"],"targets":["a3"]}]},{"id":"b","layoutOptions":{"elk.direction":"DOWN"},"children":[{"id":"b1","width":30,"height":30},{"id":"b2","width":30,"height":30}],"edges":[{"id":"2","sources":["b1"],"targets":["b2"]}]},{"id":"c","width":30,"height":30}],"edges":[{"id":"3","sources":["a3"],"targets":["b2"]},{"id":"4","sources":["c"],"targets":["a1"]},{"id":"5","sources":["a"],"targets":["b1"]}]}"#)?)?
+    assert at(out, "width")? == 341.0
+    assert at(out, "height")? == 95.0
+    assert at(out, "children/0/width")? == 128.0
+    assert at(out, "children/0/children/1/x")? == 67.0
+    assert at(out, "children/1/height")? == 65.0
+    assert at(out, "children/1/children/1/y")? == 17.0
+    assert at(out, "children/2/y")? == 34.0
+    assert at(out, "children/0/edges/0/sections/0/endPoint/x")? == 79.0
+    assert at(out, "edges/0/sections/0/startPoint/x")? == 166.0
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 49.0
+    assert at(out, "edges/0/sections/0/endPoint/x")? == 287.0
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 49.0
+    assert at(out, "edges/2/sections/0/endPoint/x")? == 237.0
+}
+
+test "a loop around a whole nested node has a place on every side" {
+    // elkjs answers null for nearly all of this.
+    let out = std.json.Value.parse(layout_json(r#"{"id":"root","layoutOptions":{"elk.hierarchyHandling":"INCLUDE_CHILDREN"},"children":[{"id":"n414_5","layoutOptions":{"elk.portConstraints":"FIXED_SIDE"},"children":[{"id":"n414_6"}],"edges":[{"id":"e414_14","sources":["n414_6"],"targets":["p414_7"]}],"ports":[{"id":"p414_7","layoutOptions":{"elk.port.side":"NORTH"}},{"id":"p414_8","layoutOptions":{"elk.port.side":"SOUTH"}},{"id":"p414_9","y":6.127536081302695,"layoutOptions":{"elk.port.side":"WEST"}},{"id":"p414_11","layoutOptions":{"elk.port.side":"WEST"}},{"id":"p414_12","layoutOptions":{"elk.port.side":"SOUTH"}}]},{"id":"n414_24"}],"edges":[{"id":"e414_28","sources":["n414_24"],"targets":["n414_5"]},{"id":"e414_34","sources":["p414_11"],"targets":["p414_7"]},{"id":"e414_35","sources":["n414_5"],"targets":["p414_9"]},{"id":"e414_38","sources":["p414_8"],"targets":["p414_11"]},{"id":"e414_41","sources":["n414_24"],"targets":["p414_12"]},{"id":"e414_42","sources":["p414_8"],"targets":["p414_9"]}]}"#)?)?
+    assert at(out, "width")? == 108.0
+    assert at(out, "height")? == 98.0
+    assert at(out, "children/0/x")? == 42.0
+    assert at(out, "edges/2/sections/0/bendPoints/1/y")? == 12.0
+}

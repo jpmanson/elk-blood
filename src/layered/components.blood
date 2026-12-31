@@ -46,7 +46,7 @@ priv fn combine(mut a: Arena, move parts: Vec<Part>, settings: Settings) -> Part
     }
     row_width = elk.util.java_max(row_width, area.sqrt() * settings.aspect)
     ranks.sort_by({ r, s =>
-        if r.priority != s.priority { s.priority.cmp(r.priority) } else { elk.util.order(r.area, s.area) }
+        if r.priority != s.priority { s.priority.cmp(r.priority) } else { elk.util.order_nan_last(r.area, s.area) }
     })
 
     let at = elk.graph.Point {}
@@ -74,9 +74,161 @@ priv fn move_part(mut a: Arena, part: Part, by: elk.graph.Point, mut whole: Part
 }
 
 /// `ElkLayered.resizeGraph`. `minimum` is zero unless the MINIMUM_SIZE constraint is set.
-priv fn grow_to_minimum(mut whole: Part, settings: Settings, minimum: elk.graph.Point) {
-    let pad = settings.padding
+priv fn grow_to_minimum(mut a: Arena, mut whole: Part, pad: elk.options.Spacing, minimum: elk.graph.Point) {
+    let old = padded_size(whole, pad)
+    let size = elk.graph.Point { x: elk.util.java_max(old.x, minimum.x), y: elk.util.java_max(old.y, minimum.y) }
+    if size.x > old.x || size.y > old.y {
+        for node in whole.nodes {
+            if a.nodes[node.i].kind != .External { continue }
+            if a.nodes[node.i].external.side == .East { a.nodes[node.i].at.x = a.nodes[node.i].at.x + (size.x - old.x) }
+            if a.nodes[node.i].external.side == .South { a.nodes[node.i].at.y = a.nodes[node.i].at.y + (size.y - old.y) }
+        }
+    }
     // One term at a time, as ELK does even if nothing grows: that settles the last digit.
-    whole.size.x = elk.util.java_max(whole.size.x + pad.left + pad.right, minimum.x) - pad.left - pad.right
-    whole.size.y = elk.util.java_max(whole.size.y + pad.top + pad.bottom, minimum.y) - pad.top - pad.bottom
+    whole.size.x = size.x - pad.left - pad.right
+    whole.size.y = size.y - pad.top - pad.bottom
+}
+
+/// `ComponentGroup.CONSTRAINTS`: the sides of components that cannot be in the same group as one with ports on
+/// the sides `s`.
+priv fn conflicts(s: u64) -> Vec<u64> {
+    match s {
+        0 => [15]
+        1 => [15, 11]
+        2 => [7, 15]
+        3 => [3, 11, 7]
+        4 => [14, 15]
+        5 => [10, 15, 11, 14]
+        6 => [6, 14, 7]
+        7 => [2, 10, 3, 6, 11, 14, 7, 15]
+        8 => [15, 13]
+        9 => [9, 11, 13]
+        10 => [5, 13, 7, 15]
+        11 => [1, 5, 9, 3, 15, 11, 13, 7]
+        12 => [12, 14, 13]
+        13 => [8, 10, 9, 12, 11, 14, 13, 15]
+        14 => [4, 5, 12, 6, 14, 13, 7, 15]
+        _ => [0, 8, 2, 1, 4, 5, 10, 11, 14, 13, 7, 15]
+    }
+}
+
+/// The sides of the graph that the component has ports on: 1 for north, 2 for east, 4 for south and 8 for west.
+priv fn sides_of(a: Arena, part: Part) -> u64 {
+    let all = 0u64
+    for node in part.nodes {
+        if a.nodes[node.i].kind != .External { continue }
+        all = all | match a.nodes[node.i].external.side { .North => 1u64, .East => 2, .South => 4, .West => 8, .Undefined => 0 }
+    }
+    all
+}
+
+/// `ComponentGroupGraphPlacer`: puts components next to the sides of the graph that they have ports on. Those
+/// that would be in each other's way go to different groups, which are placed diagonally.
+priv fn combine_by_side(mut a: Arena, move parts: Vec<Part>, settings: Settings) -> Part {
+    let whole = Part.new([])
+    let sides = [sides_of(a, part) for part in parts]
+    let groups: Vec<Vec<u64>> = []
+    for i in 0..parts.len() {
+        let bad = conflicts(sides[i])
+        let free = groups.find_index({ group => !group.any({ k => bad.contains(sides[k]) }) })
+        if free is .Some(k) { groups[k].push(i) } else { groups.push([i]) }
+    }
+    let at = elk.graph.Point {}
+    for group in groups {
+        let sizes: Vec<elk.graph.Point> = []
+        for s in 0..16u64 {
+            let members = [k for k in group if sides[k] == s]
+            sizes.push(match s {
+                0 => stack_in_rows(mut a, parts, members, settings)
+                2 | 7 | 8 | 10 | 13 => stack_parts(mut a, parts, members, true, settings.components)
+                _ => stack_parts(mut a, parts, members, false, settings.components)
+            })
+        }
+        let left = greatest([sizes[9].x, sizes[8].x, sizes[12].x, sizes[13].x])
+        let middle = greatest([sizes[1].x, sizes[0].x, sizes[4].x, sizes[15].x])
+        let through = sizes[5].x
+        let right = greatest([sizes[3].x, sizes[2].x, sizes[6].x, sizes[7].x])
+        let top = greatest([sizes[9].y, sizes[1].y, sizes[3].y, sizes[11].y])
+        let center = greatest([sizes[8].y, sizes[0].y, sizes[2].y, sizes[15].y])
+        let across = sizes[10].y
+        let bottom = greatest([sizes[12].y, sizes[4].y, sizes[6].y, sizes[14].y])
+        for k in group {
+            let by = match sides[k] {
+                0 | 15 => elk.graph.Point { x: left + through, y: top + across }
+                1 => elk.graph.Point { x: left + through, y: 0.0 }
+                4 => elk.graph.Point { x: left + through, y: top + across + center }
+                8 => elk.graph.Point { x: 0.0, y: top + across }
+                2 => elk.graph.Point { x: left + through + middle, y: top + across }
+                3 | 7 => elk.graph.Point { x: left + through + middle, y: 0.0 }
+                12 | 14 => elk.graph.Point { x: 0.0, y: top + across + center }
+                6 => elk.graph.Point { x: left + through + middle, y: top + across + center }
+                10 => elk.graph.Point { x: 0.0, y: top }
+                5 => elk.graph.Point { x: left, y: 0.0 }
+                _ => elk.graph.Point {}
+            }
+            // Two steps, since that is how ELK rounds.
+            transform(mut a, parts[k], { p, _ => shifted(p, by) })
+            transform(mut a, parts[k], { p, _ => shifted(p, at) })
+        }
+        at.x += greatest([left + middle + through + right, sizes[10].x, sizes[11].x, sizes[14].x])
+        at.y += greatest([top + center + across + bottom, sizes[5].y, sizes[13].y, sizes[7].y])
+    }
+    whole.size = elk.graph.Point { x: at.x - settings.components, y: at.y - settings.components }
+    for group in groups { for k in group { move_part(mut a, parts[k], parts[k].offset, mut whole) } }
+    whole
+}
+
+priv fn greatest(numbers: Vec<f64>) -> f64 {
+    // `ElkMath.maxd` passes over NaN.
+    let most = -std.f64.MAX
+    for x in numbers { if x > most { most = x } }
+    most
+}
+
+/// `placeComponentsVertically` and `placeComponentsHorizontally`. Returns the space taken, with a gap after it.
+priv fn stack_parts(mut a: Arena, parts: Vec<Part>, members: Vec<u64>, down: bool, gap: f64) -> elk.graph.Point {
+    let taken = elk.graph.Point {}
+    for k in members {
+        let size = parts[k].size
+        let by = if down { elk.graph.Point { x: 0.0, y: taken.y } } else { elk.graph.Point { x: taken.x, y: 0.0 } }
+        transform(mut a, parts[k], { p, _ => shifted(p, by) })
+        if down {
+            taken.y += size.y + gap
+            taken.x = elk.util.java_max(taken.x, size.x)
+        } else {
+            taken.x += size.x + gap
+            taken.y = elk.util.java_max(taken.y, size.y)
+        }
+    }
+    if down { if taken.x > 0.0 { taken.x += gap } } else if taken.y > 0.0 { taken.y += gap }
+    taken
+}
+
+/// `placeComponentsInRows`.
+priv fn stack_in_rows(mut a: Arena, parts: Vec<Part>, members: Vec<u64>, settings: Settings) -> elk.graph.Point {
+    if members.is_empty() { return elk.graph.Point {} }
+    let row_width = 0.0
+    let area = 0.0
+    for k in members {
+        row_width = elk.util.java_max(row_width, parts[k].size.x)
+        area += parts[k].size.x * parts[k].size.y
+    }
+    row_width = elk.util.java_max(row_width, area.sqrt() * settings.aspect)
+    let at = elk.graph.Point {}
+    let highest = 0.0
+    let broadest = settings.components
+    for k in members {
+        let size = parts[k].size
+        if at.x + size.x > row_width {
+            at.x = 0.0
+            at.y += highest + settings.components
+            highest = 0.0
+        }
+        let by = at
+        transform(mut a, parts[k], { p, _ => shifted(p, by) })
+        broadest = elk.util.java_max(broadest, at.x + size.x)
+        highest = elk.util.java_max(highest, size.y)
+        at.x += size.x + settings.components
+    }
+    elk.graph.Point { x: broadest + settings.components, y: at.y + highest + settings.components }
 }

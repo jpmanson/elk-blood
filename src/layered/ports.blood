@@ -12,6 +12,12 @@ priv fn size_nodes(mut a: Arena, part: Part, g: elk.graph.Graph, direction: elk.
             filled.minimum = a.nodes[node.i].minimum
             filled.label_placement = a.nodes[node.i].label_placement
             filled.spacing.node_labels = turned_padding(filled.spacing.node_labels, direction)
+            if a.nodes[node.i].nested.is_some() {
+                // The graph inside has already decided the size, and the places of the ports if it uses them.
+                filled.constraints = 0
+                if a.nodes[node.i].freedom == .PositionFixed { filled.places = .Position }
+            }
+            filled.compound = a.nodes[node.i].compound
             filled.sideways = is_vertical(direction)
             filled.labels = label_boxes(a, a.nodes[node.i].labels)
             for port in a.nodes[node.i].ports {
@@ -19,7 +25,8 @@ priv fn size_nodes(mut a: Arena, part: Part, g: elk.graph.Graph, direction: elk.
                 filled.ports.push(elk.core.PortBox {
                     side: p.side, at: p.at, size: p.size, offset: p.offset, ratio: p.ratio, before: 0.0, after: 0.0
                     labels: label_boxes(a, p.labels)
-                    connected: !p.incoming.is_empty() || !p.outgoing.is_empty() || p.dummy.is_some() || p.looped
+                    connected: !p.incoming.is_empty() || !p.outgoing.is_empty() || p.dummy.is_some() || p.looped || leads_to_edges(a, p.inner)
+                    inside: p.inside
                 })
             }
             elk.core.size_node(mut filled)?
@@ -53,24 +60,27 @@ priv fn label_rect(label: Label, corner: elk.graph.Point) -> elk.graph.Rect {
 priv fn measure_margins(mut a: Arena, part: Part) {
     for layer in part.layers {
         for node in layer {
-            if a.nodes[node.i].kind != .Normal { continue }
-            let at = a.nodes[node.i].at
-            let size = a.nodes[node.i].size
-            let bounds = elk.graph.Rect { x: at.x, y: at.y, width: size.x, height: size.y }
-            for label in a.nodes[node.i].labels { bounds = elk.core.united(bounds, label_rect(a.labels[label.i], at)) }
-            for port in a.nodes[node.i].ports {
-                let p = a.ports[port.i]
-                let corner = elk.graph.Point { x: p.at.x + at.x, y: p.at.y + at.y }
-                bounds = elk.core.united(bounds, elk.graph.Rect { x: corner.x, y: corner.y, width: p.size.x, height: p.size.y })
-                for label in p.labels { bounds = elk.core.united(bounds, label_rect(a.labels[label.i], corner)) }
-            }
-            a.nodes[node.i].margin = elk.options.Spacing {
-                top: elk.util.java_max(0.0, at.y - bounds.y)
-                right: elk.util.java_max(0.0, bounds.x + bounds.width - (at.x + size.x))
-                bottom: elk.util.java_max(0.0, bounds.y + bounds.height - (at.y + size.y))
-                left: elk.util.java_max(0.0, at.x - bounds.x)
-            }
+            if a.nodes[node.i].kind == .Normal || a.nodes[node.i].kind == .External { measure_margin(mut a, node) }
         }
+    }
+}
+
+priv fn measure_margin(mut a: Arena, node: NodeId) {
+    let at = a.nodes[node.i].at
+    let size = a.nodes[node.i].size
+    let bounds = elk.graph.Rect { x: at.x, y: at.y, width: size.x, height: size.y }
+    for label in a.nodes[node.i].labels { bounds = elk.core.united(bounds, label_rect(a.labels[label.i], at)) }
+    for port in a.nodes[node.i].ports {
+        let p = a.ports[port.i]
+        let corner = elk.graph.Point { x: p.at.x + at.x, y: p.at.y + at.y }
+        bounds = elk.core.united(bounds, elk.graph.Rect { x: corner.x, y: corner.y, width: p.size.x, height: p.size.y })
+        for label in p.labels { bounds = elk.core.united(bounds, label_rect(a.labels[label.i], corner)) }
+    }
+    a.nodes[node.i].margin = elk.options.Spacing {
+        top: elk.util.java_max(0.0, at.y - bounds.y)
+        right: elk.util.java_max(0.0, bounds.x + bounds.width - (at.x + size.x))
+        bottom: elk.util.java_max(0.0, bounds.y + bounds.height - (at.y + size.y))
+        left: elk.util.java_max(0.0, at.x - bounds.x)
     }
 }
 
@@ -146,4 +156,10 @@ priv fn move_edges(mut a: Arena, from: NodeId, to: NodeId) {
         for edge in a.ports[port.i].incoming.clone() { a.set_target(edge, into) }
         for edge in a.ports[port.i].outgoing.clone() { a.set_source(edge, out) }
     }
+}
+
+/// ELK takes the edges inside a node for connections of its port, but not those that already have a stand-in.
+priv fn leads_to_edges(a: Arena, inner: Option<NodeId>) -> bool {
+    let .Some(node) = inner else { return false }
+    a.nodes[node.i].ports.any({ p => !a.ports[p.i].incoming.is_empty() || !a.ports[p.i].outgoing.is_empty() })
 }

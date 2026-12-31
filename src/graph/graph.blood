@@ -184,6 +184,16 @@ pub fn Graph.all_incoming(g: Graph, node: NodeId) -> Vec<EdgeId> {
     all
 }
 
+/// `isDescendant`: whether the node lies in `container`, at any depth.
+pub fn Graph.is_inside(g: Graph, node: NodeId, container: NodeId) -> bool {
+    let at = node
+    while g.nodes[at.i].parent is .Some(up) {
+        if up == container { return true }
+        at = up
+    }
+    false
+}
+
 /// Whether the edge's ends lie in more than one parent.
 pub fn Graph.is_hierarchical(g: Graph, edge: EdgeId) -> bool {
     let first = g.nodes[g.node_of(g.edges[edge.i].sources[0]).i].parent

@@ -81,6 +81,47 @@ priv fn transform_ports(mut a: Arena, part: Part, change: |mut Port, elk.graph.P
     }
 }
 
+priv fn transposed_side(side: elk.options.PortSide) -> elk.options.PortSide {
+    match side { .North => .West, .West => .North, .South => .East, .East => .South, .Undefined => .Undefined }
+}
+
+priv fn side_mirrored_x(side: elk.options.PortSide) -> elk.options.PortSide {
+    match side { .East => .West, .West => .East, _ => side }
+}
+
+priv fn side_mirrored_y(side: elk.options.PortSide) -> elk.options.PortSide {
+    match side { .North => .South, .South => .North, _ => side }
+}
+
+/// Changes the sides of outer ports, and with them the layers they belong to.
+priv fn turn_externals(mut a: Arena, part: Part, turn: |elk.options.PortSide| -> elk.options.PortSide, transposed: bool) {
+    for node in part.nodes {
+        if a.nodes[node.i].kind != .External { continue }
+        let side = turn(a.nodes[node.i].external.side)
+        if side == a.nodes[node.i].external.side { continue }
+        a.nodes[node.i].external.side = side
+        let rule = a.nodes[node.i].placed()
+        let end = a.nodes[node.i].external.end_of_layer
+        if transposed {
+            let (next, next_end) = match rule {
+                .Before => (LayerRule.Anywhere, EndOfLayer.Top)
+                .After => (LayerRule.Anywhere, EndOfLayer.Bottom)
+                _ => match end {
+                    .Top => (LayerRule.Before, EndOfLayer.Neither)
+                    .Bottom => (LayerRule.After, EndOfLayer.Neither)
+                    .Neither => continue
+                }
+            }
+            a.nodes[node.i].rule = .Some(next)
+            a.nodes[node.i].external.end_of_layer = next_end
+        } else if side == .East || side == .West {
+            a.nodes[node.i].rule = .Some(match rule { .First => .Last, .Before => .After, .Last => .First, .After => .Before, _ => .Anywhere })
+        } else {
+            a.nodes[node.i].external.end_of_layer = match end { .Top => .Bottom, .Bottom => .Top, _ => .Neither }
+        }
+    }
+}
+
 priv fn transpose(mut a: Arena, mut part: Part) {
     transform(mut a, part, { p, _ => swapped(p) })
     transform_labels(mut a, part, { mut label, _ =>
@@ -98,7 +139,8 @@ priv fn transpose(mut a: Arena, mut part: Part) {
         port.at = swapped(port.at)
         port.anchor = swapped(port.anchor)
         port.size = swapped(port.size)
-    }, { side => match side { .North => .West, .West => .North, .South => .East, .East => .South, .Undefined => .Undefined } })
+    }, { side => transposed_side(side) })
+    turn_externals(mut a, part, { side => transposed_side(side) }, true)
     part.size = swapped(part.size)
     part.offset = swapped(part.offset)
 }
@@ -120,7 +162,8 @@ priv fn mirror_x(mut a: Arena, part: Part) {
     transform_ports(mut a, part, { mut port, size =>
         port.at.x = size.x - port.size.x - port.at.x
         port.anchor.x = port.size.x - port.anchor.x
-    }, { side => match side { .East => .West, .West => .East, _ => side } })
+    }, { side => side_mirrored_x(side) })
+    turn_externals(mut a, part, { side => side_mirrored_x(side) }, false)
 }
 
 priv fn mirror_y(mut a: Arena, part: Part) {
@@ -135,7 +178,8 @@ priv fn mirror_y(mut a: Arena, part: Part) {
     transform_ports(mut a, part, { mut port, size =>
         port.at.y = size.y - port.size.y - port.at.y
         port.anchor.y = port.size.y - port.anchor.y
-    }, { side => match side { .North => .South, .South => .North, _ => side } })
+    }, { side => side_mirrored_y(side) })
+    turn_externals(mut a, part, { side => side_mirrored_y(side) }, false)
 }
 
 /// Turns the input so that its layout can run from left to right.

@@ -5,18 +5,39 @@ namespace elk.layered
 /// Java's `0.07f`, widened to double.
 priv const JITTER: f64 = 0.070_000_000_298_023_22
 
-/// An order of the nodes in each layer and of the ports at each node.
+/// An order of the nodes in each layer, and of the ports at each of them.
 priv struct Order {
     priv layers: Vec<Vec<NodeId>>
-    /// By node index. Empty for nodes outside the part.
-    priv ports: Vec<Vec<PortId>>
+    priv ports: Vec<Vec<Vec<PortId>>>
 }
 
-pub struct Sweeper {
+/// `GraphInfoHolder`: what the sweeps know about one graph.
+pub struct Swept {
     priv layers: Vec<Vec<NodeId>>
     priv random: elk.util.Random
     /// Whether port ranks spread each node over one unit, instead of counting its ports.
     priv relative: bool
+    priv counter: CrossingCounter
+    /// Whether a layer has nodes that have to stay together or in order.
+    priv constrained: Vec<bool>
+    /// The node around the graph, and the graphs inside its own nodes.
+    priv parent: Option<NodeId>
+    priv children: Vec<u64>
+    /// Whether the graph is ordered on its own, instead of along with the one around it.
+    priv alone: bool
+    priv thoroughness: i64
+    priv has_outer_ports: bool
+    /// The best order of this try, and of all of them.
+    priv found: Option<Order>
+    priv best: Option<Order>
+}
+
+pub struct Sweeper {
+    priv graphs: Vec<Swept>
+    /// Which of them the current try has changed.
+    priv changed: Vec<bool>
+    /// For each level, the graph's index in `graphs`.
+    priv index: Map<u64, u64>
     /// Vertical position of each port in the layer that is fixed at the moment.
     priv ranks: Vec<f64>
     /// Mean position of the ports each port connects to.
@@ -28,38 +49,96 @@ pub struct Sweeper {
     priv visited: Vec<bool>
     /// Each node's place in its layer when its ports were last distributed.
     priv places: Vec<u64>
-    priv counter: CrossingCounter
     /// The members of each node's unit, if the layer has dummy nodes for northern and southern ports.
     priv units: Map<NodeId, Vec<NodeId>>
-    priv constrained: Vec<bool>
 }
 
 priv fn snapshot(a: Arena, layers: Vec<Vec<NodeId>>) -> Order {
-    let ports: Vec<Vec<PortId>> = Vec.filled(a.nodes.len(), [])
-    for layer in layers {
-        for node in layer { ports[node.i] = a.nodes[node.i].ports.clone() }
-    }
-    Order { layers: layers.clone(), ports }
+    Order { layers: layers.clone(), ports: [[a.nodes[n.i].ports.clone() for n in layer] for layer in layers] }
 }
 
-/// Orders the part's nodes and ports. Afterwards the order of every node's ports is fixed.
-priv fn minimize_crossings(mut a: Arena, mut part: Part, mut random: elk.util.Random, thoroughness: i64) {
-    if is_trivial(part) { return }
-    let seed = random.next_long()
-    let relative = random.next_bool()
+/// Orders the nodes and ports of the graph, and of those inside it if `nested`. `levels[0]` is the outermost.
+/// Afterwards the order of every node's ports is fixed.
+priv fn minimize_crossings(mut a: Arena, mut levels: Vec<Level>, nested: bool) fails { elk.Error } {
+    if levels[0].part.layers.all({ layer => layer.is_empty() }) || (!nested && is_trivial(levels[0].part)) { return }
     let s = Sweeper {
-        layers: part.layers.clone(), random: elk.util.Random.new(seed), relative
+        graphs: [], changed: [], index: Map.new()
         ranks: Vec.filled(a.ports.len(), 0.0), port_centers: Vec.filled(a.ports.len(), 0.0)
         node_centers: Vec.filled(a.nodes.len(), 0.0), rank_sums: Vec.filled(a.nodes.len(), 0.0)
         degrees: Vec.filled(a.nodes.len(), 0u64), visited: Vec.filled(a.nodes.len(), false)
-        places: Vec.filled(a.nodes.len(), 0u64), counter: CrossingCounter.new(a, part.layers)
-        units: Map.new(), constrained: Vec.filled(part.layers.len(), false)
+        places: Vec.filled(a.nodes.len(), 0u64), units: Map.new()
     }
-    for l in 0..part.layers.len() {
-        for k in 0..part.layers[l].len() {
-            let node = part.layers[l][k]
+    let seed = levels[0].random.next_long()
+    // Graphs that are ordered on their own, from the inside out.
+    let order: Vec<u64> = []
+    let queue: Vec<u64> = [0]
+    let next = 0u64
+    while next < queue.len() {
+        let level = queue[next]
+        s.add_graph(a, mut levels[level], level)?
+        for layer in levels[level].part.layers {
+            for node in layer {
+                if a.nodes[node.i].nested is .Some(inner) {
+                    s.graphs[next].children.push(queue.len())
+                    queue.push(inner)
+                }
+            }
+        }
+        s.graphs[next].alone = s.goes_alone(a, next, levels[level].settings.sweepiness)
+        if s.graphs[next].alone { order.push(next) }
+        next += 1
+    }
+    order.reverse()
+    s.changed = Vec.filled(queue.len(), false)
+    for l in order {
+        if s.graphs[l].layers.is_empty() { continue }
+        s.graphs[0].random = elk.util.Random.new(seed)
+        s.changed = Vec.filled(queue.len(), false)
+        let fewest = std.u64.MAX
+        for _ in 0..std.num.max(s.graphs[l].thoroughness, 0) {
+            let count = s.improve_from_random_start(mut a, l)?
+            let .Some(crossings) = count else { continue }
+            if crossings < fewest {
+                fewest = crossings
+                for k in 0..s.graphs.len() { if s.changed[k] { s.graphs[k].best = s.graphs[k].found.clone() } }
+                if crossings == 0 { break }
+            }
+        }
+        let .Some(parent) = s.graphs[l].parent else { continue }
+        if !s.graphs[l].has_outer_ports { continue }
+        if s.graphs[l].best.clone() is .Some(best) {
+            for forward in [true, false] { sort_ports_like_inside(mut a, best.layers, parent, forward) }
+            a.nodes[parent.i].freedom = .OrderFixed
+        }
+    }
+    for k in 0..queue.len() {
+        // ELK draws from one generator throughout, so later phases go on where the sweeps stopped.
+        levels[queue[k]].random = s.graphs[k].random.clone()
+        // Without any result, the nodes keep their order, and the ports that of the last try.
+        if s.graphs[k].best.clone() is .Some(best) {
+            for i in 0..best.layers.len() {
+                for j in 0..best.layers[i].len() {
+                    let node = best.layers[i][j]
+                    a.nodes[node.i].ports = best.ports[i][j].clone()
+                    if !a.nodes[node.i].freedom.fixes_order() { a.nodes[node.i].freedom = .OrderFixed }
+                }
+            }
+            sort_owners_of_dummies(mut a, best.layers)
+            levels[queue[k]].part.layers = best.layers.clone()
+        }
+    }
+}
+
+pub fn Sweeper.add_graph(mut s: Sweeper, a: Arena, mut level: Level, index: u64) fails { elk.Error } {
+    let relative = level.random.next_bool()
+    let layers = level.part.layers.clone()
+    if layers.any({ layer => layer.is_empty() }) { fail elk.Error.InvalidGraph("A layer without nodes cannot be ordered.") }
+    let constrained = Vec.filled(layers.len(), false)
+    for l in 0..layers.len() {
+        for k in 0..layers[l].len() {
+            let node = layers[l][k]
             s.places[node.i] = k
-            if a.nodes[node.i].kind == .Lateral { s.constrained[l] = true }
+            if a.nodes[node.i].kind == .Lateral || !a.nodes[node.i].before.is_empty() { constrained[l] = true }
             if a.nodes[node.i].unit is .Some(owner) {
                 let members = s.units.lookup(owner) ?? []
                 members.push(node)
@@ -67,28 +146,73 @@ priv fn minimize_crossings(mut a: Arena, mut part: Part, mut random: elk.util.Ra
             }
         }
     }
-    let best = Order { layers: [], ports: [] }
-    let fewest = std.u64.MAX
-    for _ in 0..std.num.max(thoroughness, 0) {
-        let (count, found) = s.improve_from_random_start(mut a)
-        let .Some(crossings) = count else { continue }
-        if crossings < fewest {
-            fewest = crossings
-            best = move found
-            if crossings == 0 { break }
+    s.index.insert(index, s.graphs.len())
+    s.graphs.push(Swept {
+        random: level.random.clone(), relative, counter: CrossingCounter.new(a, layers), layers: move layers
+        constrained: move constrained, parent: level.parent, children: [], alone: true
+        thoroughness: level.settings.thoroughness, has_outer_ports: level.external, found: .None, best: .None
+    })
+}
+
+/// How often paths through a node start at an outer port or at a node without a way in, and end at it.
+@derive(Copy) priv struct Influence { priv edges: i64, priv outer: i64, priv random: i64 }
+
+/// `LayerSweepTypeDecider`: whether to order the graph on its own. Otherwise the sweeps through the graph
+/// around it go on into this one.
+pub fn Sweeper.goes_alone(s: Sweeper, a: Arena, l: u64, boundary: f64) -> bool {
+    let .Some(parent) = s.graphs[l].parent else { return true }
+    if boundary < -1.0 || a.nodes[parent.i].freedom.fixes_order() { return true }
+    let eastern = [p for p in a.nodes[parent.i].ports if a.ports[p.i].side == .East].len()
+    let western = [p for p in a.nodes[parent.i].ports if a.ports[p.i].side == .West].len()
+    if eastern < 2 && western < 2 { return true }
+    let info: Map<NodeId, Influence> = Map.new()
+    let random = 0i64
+    let outer = 0i64
+    for layer in s.graphs[l].layers {
+        // Edges at northern and southern ports come after those that lead to them.
+        for lateral in [false, true] {
+            for node in layer {
+                if (a.nodes[node.i].kind == .Lateral) != lateral { continue }
+                let here = info.lookup(node) ?? Influence { edges: 0, outer: 0, random: 0 }
+                if a.nodes[node.i].kind == .External {
+                    here.outer = 1
+                    if lies_east(a, node) { outer += here.edges }
+                } else if !lateral && !connects_on(a, node, .West) {
+                    here.random = 1
+                } else if !lateral && !connects_on(a, node, .East) {
+                    random += here.edges
+                }
+                let targets = [a.target_node(e) for e in a.outgoing(node)]
+                if !lateral {
+                    for side in [elk.options.PortSide.North, .South] {
+                        for port in a.nodes[node.i].ports {
+                            if a.ports[port.i].side == side { if a.ports[port.i].dummy is .Some(dummy) { targets.push(dummy) } }
+                        }
+                    }
+                }
+                info.insert(node, here)
+                for target in targets {
+                    random += here.random
+                    outer += here.outer
+                    let there = info.lookup(target) ?? Influence { edges: 0, outer: 0, random: 0 }
+                    there.outer += here.outer
+                    there.random += here.random
+                    there.edges += here.edges + 1
+                    info.insert(target, there)
+                }
+            }
         }
     }
-    for layer in best.layers {
-        for node in layer {
-            a.nodes[node.i].ports = best.ports[node.i].clone()
-            if !a.nodes[node.i].freedom.fixes_order() { a.nodes[node.i].freedom = .OrderFixed }
-        }
-    }
-    sort_owners_of_dummies(mut a, best.layers)
-    // Without any result, the nodes keep their order, and the ports that of the last try.
-    if !best.layers.is_empty() { part.layers = best.layers.clone() }
-    // ELK draws from one generator throughout, so later phases go on where the sweeps stopped.
-    random = move s.random
+    if random + outer == 0 { return true }
+    (random - outer).to_f64() / (random + outer).to_f64() >= boundary
+}
+
+priv fn lies_east(a: Arena, node: NodeId) -> bool {
+    if a.nodes[node.i].external.port is .Some(port) { a.ports[port.i].side == .East } else { false }
+}
+
+priv fn connects_on(a: Arena, node: NodeId, side: elk.options.PortSide) -> bool {
+    a.nodes[node.i].ports.any({ p => a.ports[p.i].side == side && degree(a, p) > 0 })
 }
 
 /// `transferNodeAndPortOrdersToGraph` sorts these nodes' ports by their places in the input once more,
@@ -110,64 +234,122 @@ priv fn is_trivial(part: Part) -> bool {
     part.layers.is_empty() || (part.layers.len() == 1 && part.layers[0].len() <= 1)
 }
 
-/// `minimizeCrossingsWithCounter`: sweeps until that stops helping. Returns the best order and how
-/// many crossings it has.
-pub fn Sweeper.improve_from_random_start(mut s: Sweeper, mut a: Arena) -> (Option<u64>, Order) {
-    let forward = s.random.next_bool()
+/// `countCurrentNumberOfCrossings`: in the graph and those inside it that are swept along.
+pub fn Sweeper.count(mut s: Sweeper, a: Arena, l: u64) -> Option<u64> {
+    let total = s.graphs[l].counter.count(a, s.graphs[l].layers)
+    for child in s.graphs[l].children.clone() {
+        if s.graphs[child].alone { continue }
+        let more = s.count(a, child)
+        total = if total is .Some(x) { if more is .Some(y) { .Some(x + y) } else { .None } } else { .None }
+    }
+    total
+}
+
+/// `setCurrentlyBestNodeOrders`.
+pub fn Sweeper.remember(mut s: Sweeper, a: Arena) {
+    for k in 0..s.graphs.len() { if s.changed[k] { s.graphs[k].found = .Some(snapshot(a, s.graphs[k].layers)) } }
+}
+
+/// `minimizeCrossingsWithCounter`: sweeps until that stops helping. Returns how many crossings the best
+/// order has, which is the one remembered last.
+pub fn Sweeper.improve_from_random_start(mut s: Sweeper, mut a: Arena, l: u64) -> Option<u64> fails { elk.Error } {
+    let forward = s.graphs[0].random.next_bool()
     // ELK counts here without using the result, but the counter remembers positions.
-    let _ = s.counter.count(a, s.layers)
-    s.shuffle_first_layer(a, forward)
-    s.sweep(mut a, forward, true)
-    let crossings = s.counter.count(a, s.layers)
-    let best = snapshot(a, s.layers)
+    let _ = s.count(a, l)
+    s.shuffle_first_layer(a, l, forward)
+    s.sweep(mut a, l, forward, true)?
+    let crossings = s.count(a, l)
+    s.remember(a)
     while crossings != .Some(0) {
         forward = !forward
-        s.sweep(mut a, forward, false)
+        s.sweep(mut a, l, forward, false)?
         let .Some(before) = crossings else { break }
-        let .Some(now) = s.counter.count(a, s.layers) else { break }
+        let .Some(now) = s.count(a, l) else { break }
         if now >= before { break }
         crossings = .Some(now)
-        best = snapshot(a, s.layers)
+        s.remember(a)
     }
-    (crossings, move best)
+    crossings
 }
 
-pub fn Sweeper.sort_layer(mut s: Sweeper, a: Arena, layer: u64) {
-    if s.layers[layer].len() < 2 { return }
+pub fn Sweeper.sort_layer(mut s: Sweeper, a: Arena, l: u64, layer: u64) {
+    if s.graphs[l].layers[layer].len() < 2 { return }
     let centers = s.node_centers.clone()
-    s.layers[layer].sort_by({ m, n => elk.util.order(centers[m.i], centers[n.i]) })
-    if s.constrained[layer] { resolve_constraints(a, mut s.layers[layer], mut centers, s.units) }
+    s.graphs[l].layers[layer].sort_by({ m, n => elk.util.order(centers[m.i], centers[n.i]) })
+    if s.graphs[l].constrained[layer] { resolve_constraints(a, mut s.graphs[l].layers[layer], mut centers, s.units) }
 }
 
-pub fn Sweeper.shuffle_first_layer(mut s: Sweeper, a: Arena, forward: bool) {
-    let first = if forward { 0 } else { s.layers.len() - 1 }
-    for node in s.layers[first].clone() { s.node_centers[node.i] = s.random.next_double() }
-    s.sort_layer(a, first)
+pub fn Sweeper.shuffle_first_layer(mut s: Sweeper, a: Arena, l: u64, forward: bool) {
+    let first = if forward { 0 } else { s.graphs[l].layers.len() - 1 }
+    for node in s.graphs[l].layers[first].clone() { s.node_centers[node.i] = s.graphs[l].random.next_double() }
+    s.sort_layer(a, l, first)
 }
 
-pub fn Sweeper.sweep(mut s: Sweeper, mut a: Arena, forward: bool, first_sweep: bool) {
-    let count = s.layers.len()
+pub fn Sweeper.sweep(mut s: Sweeper, mut a: Arena, l: u64, forward: bool, first_sweep: bool) fails { elk.Error } {
+    let count = s.graphs[l].layers.len()
     for step in 0..count {
         let layer = if forward { step } else { count - 1 - step }
         let previous: Option<u64> = .None
         if step > 0 {
             let fixed = if forward { layer - 1 } else { layer + 1 }
             previous = .Some(fixed)
-            s.rank_ports(a, fixed, forward)
-            s.center_nodes(a, layer, forward, !first_sweep)
-            s.sort_layer(a, layer)
+            s.rank_ports(a, l, fixed, forward)
+            let ordered = !first_sweep || a.nodes[s.graphs[l].layers[layer][0].i].kind == .External
+            s.center_nodes(a, l, layer, forward, ordered)
+            s.sort_layer(a, l, layer)
         }
-        s.distribute_ports(mut a, layer, previous, forward)
+        s.distribute_ports(mut a, l, layer, previous, forward)
+        for node in s.graphs[l].layers[layer].clone() {
+            let .Some(level) = a.nodes[node.i].nested else { continue }
+            let .Some(inner) = s.index.lookup(level) else { continue }
+            if !s.graphs[inner].alone { s.sweep_inside(mut a, node, inner, forward, first_sweep)? }
+        }
+    }
+    s.changed[l] = true
+}
+
+/// `sweepInHierarchicalNode`: goes on into the graph inside a node, in the order of the node's ports.
+pub fn Sweeper.sweep_inside(mut s: Sweeper, mut a: Arena, node: NodeId, l: u64, forward: bool, first_sweep: bool) fails { elk.Error } {
+    if s.graphs[l].layers.is_empty() { return }
+    let first = if forward { 0 } else { s.graphs[l].layers.len() - 1 }
+    if a.nodes[s.graphs[l].layers[first][0].i].kind == .External {
+        let sorted = [a.ports[p.i].inner for p in a.ports_down(node, if forward { .West } else { .East }) if a.ports[p.i].inside]
+        let line = [n for n in sorted if n.is_some()]
+        if line.len() != s.graphs[l].layers[first].len() {
+            fail elk.Error.InvalidGraph("Expected ${s.graphs[l].layers[first].len()} hierarchical ports, but found ${line.len()}.")
+        }
+        for k in 0..line.len() { if line[k] is .Some(inner) { s.graphs[l].layers[first][k] = inner } }
+    } else {
+        s.shuffle_first_layer(a, l, forward)
+    }
+    s.sweep(mut a, l, forward, first_sweep)?
+    sort_ports_like_inside(mut a, s.graphs[l].layers, node, forward)
+}
+
+/// `sortPortsByDummyPositionsInLastLayer`: gives the node's ports on one side the order of the nodes that stand
+/// for them inside.
+priv fn sort_ports_like_inside(mut a: Arena, layers: Vec<Vec<NodeId>>, node: NodeId, forward: bool) {
+    let last = layers[if forward { layers.len() - 1 } else { 0 }].clone()
+    // Ports are listed clockwise, so those on the left go from bottom to top.
+    if !forward { last.reverse() }
+    if a.nodes[last[0].i].kind != .External { return }
+    let side: elk.options.PortSide = if forward { .East } else { .West }
+    let next = 0u64
+    for k in 0..a.nodes[node.i].ports.len() {
+        let port = a.nodes[node.i].ports[k]
+        if a.ports[port.i].side != side || !a.ports[port.i].inside || next >= last.len() { continue }
+        if a.nodes[last[next].i].external.port is .Some(own) { a.nodes[node.i].ports[k] = own }
+        next += 1
     }
 }
 
 /// `calculatePortRanks`: numbers the layer's outgoing or incoming ports from top to bottom.
-pub fn Sweeper.rank_ports(mut s: Sweeper, a: Arena, layer: u64, outgoing: bool) {
+pub fn Sweeper.rank_ports(mut s: Sweeper, a: Arena, l: u64, layer: u64, outgoing: bool) {
     let above = 0.0
-    for node in s.layers[layer].clone() {
+    for node in s.graphs[l].layers[layer].clone() {
         let ports = [p for p in a.nodes[node.i].ports if if outgoing { !a.ports[p.i].outgoing.is_empty() } else { !a.ports[p.i].incoming.is_empty() }]
         let count = ports.len().to_f64()
-        let step = if s.relative { 1.0 / (count + 1.0) } else { 1.0 }
+        let step = if s.graphs[l].relative { 1.0 / (count + 1.0) } else { 1.0 }
         if outgoing {
             let rank = above
             for port in ports {
@@ -178,7 +360,7 @@ pub fn Sweeper.rank_ports(mut s: Sweeper, a: Arena, layer: u64, outgoing: bool) 
             // From the bottom up, as ELK does: with fractional steps the rounding depends on it.
             let northern = [p for p in ports if a.ports[p.i].side == .North].len().to_f64()
             let north = above + northern * step
-            let rank = if s.relative { above + 1.0 - step } else { above + count }
+            let rank = if s.graphs[l].relative { above + 1.0 - step } else { above + count }
             for port in ports {
                 if a.ports[port.i].side == .North {
                     s.ranks[port.i] = north
@@ -189,13 +371,13 @@ pub fn Sweeper.rank_ports(mut s: Sweeper, a: Arena, layer: u64, outgoing: bool) 
                 }
             }
         }
-        above += if s.relative { 1.0 } else { count }
+        above += if s.graphs[l].relative { 1.0 } else { count }
     }
 }
 
 /// `calculateBarycenter`: gives the node the mean rank of the ports it connects to in the fixed layer.
 /// Neighbours in its own layer contribute the ranks behind their own center.
-pub fn Sweeper.center_node(mut s: Sweeper, a: Arena, node: NodeId, forward: bool) {
+pub fn Sweeper.center_node(mut s: Sweeper, a: Arena, l: u64, node: NodeId, forward: bool) {
     if s.visited[node.i] { return }
     s.visited[node.i] = true
     s.degrees[node.i] = 0
@@ -208,29 +390,29 @@ pub fn Sweeper.center_node(mut s: Sweeper, a: Arena, node: NodeId, forward: bool
                 s.rank_sums[node.i] = s.rank_sums[node.i] + s.ranks[end.i]
                 s.degrees[node.i] += 1
             } else if other != node {
-                s.center_node(a, other, forward)
+                s.center_node(a, l, other, forward)
                 s.degrees[node.i] += s.degrees[other.i]
                 s.rank_sums[node.i] = s.rank_sums[node.i] + s.rank_sums[other.i]
             }
         }
     }
     for dummy in a.nodes[node.i].companions {
-        s.center_node(a, dummy, forward)
+        s.center_node(a, l, dummy, forward)
         s.degrees[node.i] += s.degrees[dummy.i]
         s.rank_sums[node.i] = s.rank_sums[node.i] + s.rank_sums[dummy.i]
     }
     if s.degrees[node.i] > 0 {
-        s.rank_sums[node.i] = s.rank_sums[node.i] + (s.random.next_float() * JITTER - JITTER / 2.0)
+        s.rank_sums[node.i] = s.rank_sums[node.i] + (s.graphs[l].random.next_float() * JITTER - JITTER / 2.0)
         s.node_centers[node.i] = s.rank_sums[node.i] / s.degrees[node.i].to_f64()
     }
 }
 
 /// Gives each node of the layer a center. Nodes without one stay between their neighbours, or go to
 /// a random place in the first sweep.
-pub fn Sweeper.center_nodes(mut s: Sweeper, a: Arena, layer: u64, forward: bool, ordered: bool) {
-    let nodes = s.layers[layer].clone()
+pub fn Sweeper.center_nodes(mut s: Sweeper, a: Arena, l: u64, layer: u64, forward: bool, ordered: bool) {
+    let nodes = s.graphs[l].layers[layer].clone()
     for node in nodes { s.visited[node.i] = false }
-    for node in nodes { s.center_node(a, node, forward) }
+    for node in nodes { s.center_node(a, l, node, forward) }
     let known = [s.degrees[n.i] > 0 for n in nodes]
     if ordered {
         let last = -1.0
@@ -254,30 +436,30 @@ pub fn Sweeper.center_nodes(mut s: Sweeper, a: Arena, layer: u64, forward: bool,
         if known[k] { highest = elk.util.java_max(highest, s.node_centers[nodes[k].i]) }
     }
     for k in 0..nodes.len() {
-        if !known[k] { s.node_centers[nodes[k].i] = s.random.next_float() * (highest + 2.0) - 1.0 }
+        if !known[k] { s.node_centers[nodes[k].i] = s.graphs[l].random.next_float() * (highest + 2.0) - 1.0 }
     }
 }
 
 /// `distributePortsWhileSweeping`: orders the ports between the layer and the one before it in the
 /// sweep, or the layer's own ports on the outer side if it is the first.
-pub fn Sweeper.distribute_ports(mut s: Sweeper, mut a: Arena, layer: u64, previous: Option<u64>, forward: bool) {
+pub fn Sweeper.distribute_ports(mut s: Sweeper, mut a: Arena, l: u64, layer: u64, previous: Option<u64>, forward: bool) {
     let near: elk.options.PortSide = if forward { .West } else { .East }
     let far: elk.options.PortSide = if forward { .East } else { .West }
-    for k in 0..s.layers[layer].len() { s.places[s.layers[layer][k].i] = k }
+    for k in 0..s.graphs[l].layers[layer].len() { s.places[s.graphs[l].layers[layer][k].i] = k }
     let .Some(fixed) = previous else {
-        s.sort_ports_of_layer(mut a, layer, near)
+        s.sort_ports_of_layer(mut a, l, layer, near, false)
         return
     }
-    s.rank_ports(a, fixed, forward)
-    s.sort_ports_of_layer(mut a, layer, near)
-    s.rank_ports(a, layer, !forward)
-    s.sort_ports_of_layer(mut a, fixed, far)
+    s.rank_ports(a, l, fixed, forward)
+    s.sort_ports_of_layer(mut a, l, layer, near, false)
+    s.rank_ports(a, l, layer, !forward)
+    s.sort_ports_of_layer(mut a, l, fixed, far, true)
 }
 
-pub fn Sweeper.sort_ports_of_layer(mut s: Sweeper, mut a: Arena, layer: u64, side: elk.options.PortSide) {
-    let size = s.layers[layer].len()
-    for node in s.layers[layer].clone() {
-        if a.nodes[node.i].freedom.fixes_order() { continue }
+pub fn Sweeper.sort_ports_of_layer(mut s: Sweeper, mut a: Arena, l: u64, layer: u64, side: elk.options.PortSide, fixed: bool) {
+    let size = s.graphs[l].layers[layer].len()
+    for node in s.graphs[l].layers[layer].clone() {
+        if a.nodes[node.i].freedom.fixes_order() || (fixed && a.nodes[node.i].nested.is_some()) { continue }
         s.center_ports(a, node, [p for p in a.nodes[node.i].ports if a.ports[p.i].side == side], size)
         s.center_lateral_ports(a, node, size)
         let ports = a.nodes[node.i].ports.clone()

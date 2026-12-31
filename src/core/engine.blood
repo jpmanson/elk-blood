@@ -29,16 +29,50 @@ pub fn layout(mut g: elk.graph.Graph, registry: elk.options.Registry, root: elk.
     layout_node(mut g, registry, root)?
 }
 
+priv const HIERARCHY_HANDLING: str = "org.eclipse.elk.hierarchyHandling"
+priv const INCLUDE_CHILDREN: u64 = 1
+priv const SEPARATE_CHILDREN: u64 = 2
+
+/// `evaluateHierarchyHandlingInheritance`.
+priv fn settle_handling(mut g: elk.graph.Graph, node: elk.graph.NodeId) {
+    if g.nodes[node.i].props.ordinal(HIERARCHY_HANDLING) != 0 { return }
+    let handling = SEPARATE_CHILDREN
+    if g.nodes[node.i].parent is .Some(parent) { handling = g.nodes[parent.i].props.ordinal(HIERARCHY_HANDLING) }
+    g.nodes[node.i].props.set(HIERARCHY_HANDLING, elk.options.Value.Enum(handling))
+}
+
 priv fn layout_node(mut g: elk.graph.Graph, registry: elk.options.Registry, node: elk.graph.NodeId) fails { elk.Error } {
     if g.nodes[node.i].children.is_empty() || g.nodes[node.i].props.flag(elk.options.NO_LAYOUT) { return }
     let algorithm = algorithm_of(registry, g.nodes[node.i])?
     if g.nodes[node.i].props.flag(elk.options.TOPDOWN_LAYOUT) {
         fail elk.Error.Unsupported("Topdown layout is not ported yet (node '${g.nodes[node.i].id}').")
     }
-    for k in 0..g.nodes[node.i].children.len() {
-        let child = g.nodes[node.i].children[k]
-        layout_node(mut g, registry, child)?
-        apply_scale_factor(mut g, child)
+    settle_handling(mut g, node)
+    if algorithm == .Layered && g.nodes[node.i].props.ordinal(HIERARCHY_HANDLING) == INCLUDE_CHILDREN {
+        // Only what is not part of this layout has to be laid out before.
+        let queue = g.nodes[node.i].children.clone()
+        let next = 0u64
+        while next < queue.len() {
+            let inner = queue[next]
+            next += 1
+            settle_handling(mut g, inner)
+            let props = g.nodes[inner.i].props.clone()
+            let differs = props.has(elk.options.ALGORITHM)
+                && (g.nodes[inner.i].children.is_empty() || algorithm_of(registry, g.nodes[inner.i])? != algorithm)
+            if differs || props.ordinal(HIERARCHY_HANDLING) == SEPARATE_CHILDREN {
+                layout_node(mut g, registry, inner)?
+                g.nodes[inner.i].props.set(HIERARCHY_HANDLING, elk.options.Value.Enum(SEPARATE_CHILDREN))
+                apply_scale_factor(mut g, inner)
+            } else {
+                for further in g.nodes[inner.i].children { queue.push(further) }
+            }
+        }
+    } else {
+        for k in 0..g.nodes[node.i].children.len() {
+            let child = g.nodes[node.i].children[k]
+            layout_node(mut g, registry, child)?
+            apply_scale_factor(mut g, child)
+        }
     }
     match algorithm {
         .Fixed => layout_fixed(mut g, node)?

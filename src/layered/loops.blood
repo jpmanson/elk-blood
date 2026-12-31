@@ -100,7 +100,7 @@ priv fn hide_loops(mut a: Arena, part: Part, g: elk.graph.Graph) -> Vec<LoopNode
         for k in 0..n.ports.len() {
             let port = n.ports[k].port
             a.ports[port.i].looped = true
-            if !n.ports[k].only_loops || n.freedom.fixes_order() { continue }
+            if !n.ports[k].only_loops || n.freedom.fixes_order() || a.nodes[node.i].ports.any({ p => a.ports[p.i].inner.is_some() }) { continue }
             n.ports[k].hidden = true
             a.nodes[node.i].ports = [p for p in a.nodes[node.i].ports if p != port]
         }
@@ -147,11 +147,14 @@ priv fn in_layer_order(part: Part, nodes: Vec<LoopNode>) -> Vec<u64> {
 }
 
 /// `SelfLoopPortRestorer`: finds places for the hidden ports among the others.
-priv fn restore_loop_ports(mut a: Arena, part: Part, mut nodes: Vec<LoopNode>) {
+priv fn restore_loop_ports(mut a: Arena, part: Part, mut nodes: Vec<LoopNode>) fails { elk.Error } {
     for k in in_layer_order(part, nodes) {
         if !nodes[k].ports.any({ p => p.hidden }) { continue }
         if nodes[k].freedom == .Free { nodes[k].choose_sides(mut a) }
         nodes[k].insert_ports(mut a)
+    }
+    if nodes.any({ n => n.ports.any({ p => a.ports[p.port.i].side == .Undefined }) }) {
+        fail elk.Error.InvalidGraph("A self loop meets a node without a size, so it is not on any side.")
     }
 }
 
@@ -542,7 +545,9 @@ pub fn LoopNode.bend_loops(mut n: LoopNode, mut a: Arena, settings: Settings) {
     let margin = a.nodes[n.node.i].margin
     let levels: Vec<Vec<f64>> = []
     for side in 0..4u64 {
-        let heights = Vec.filled(n.slot_count[side], 0.0f64)
+        // A loop around the whole node that starts and ends on one side only has a slot there. ELK then reads
+        // past the end for the other sides, so each gets at least one.
+        let heights = Vec.filled(std.num.max(n.slot_count[side], 1), 0.0f64)
         if side == NORTH || side == SOUTH {
             for l in n.loops {
                 if !l.labels.is_empty() && l.label_side == side { heights[l.slots[side]] = elk.util.java_max(heights[l.slots[side]], l.label_size.y) }

@@ -4,6 +4,8 @@
 // LABELS=1 adds labels to nodes and ports, and options that size nodes.
 // EDGE_LABELS=1 adds labels to edges, and options that place them.
 // LOOPS=1 adds self loops, and options that place them.
+// NESTED=ports puts graphs with ports of their own inside nodes, and leads edges from there to their inner nodes.
+// NESTED=tree also lays out most of those together with the graph around them, and adds edges between any levels.
 // DENSE=1 prints equally sized, densely connected rows of nodes instead. Their edges often need split segments.
 const count = +(process.argv[2] ?? 1000);
 let state = +(process.argv[3] ?? 1);
@@ -28,6 +30,7 @@ const placement = () => chance(0.05) ? '' : [pick(['INSIDE', 'OUTSIDE']), pick([
 const sizeOptions = ['DEFAULT_MINIMUM_SIZE', 'MINIMUM_SIZE_ACCOUNTS_FOR_PADDING', 'COMPUTE_PADDING', 'OUTSIDE_NODE_LABELS_OVERHANG',
   'PORTS_OVERHANG', 'UNIFORM_PORT_SPACING', 'SPACE_EFFICIENT_PORT_LABELS', 'FORCE_TABULAR_NODE_LABELS', 'ASYMMETRICAL'];
 
+const nested = process.env.NESTED;
 const withLoops = !!process.env.LOOPS;
 const withEdgeLabels = !!process.env.EDGE_LABELS;
 const strategies = ['MEDIAN_LAYER', 'TAIL_LAYER', 'HEAD_LAYER', 'SPACE_EFFICIENT_LAYER', 'WIDEST_LAYER', 'CENTER_LAYER'];
@@ -142,7 +145,7 @@ function graph(n) {
     const amount = depth ? int(1, 5) : int(1, largest);
     const children = Array.from({ length: amount }, () => {
       const child = { id: `n${n}_${ids++}`, width: size(), height: size() };
-      if (depth < 2 && chance(0.04)) return level(child.id, depth + 1);
+      if (nested ? depth < 3 && chance(0.3) : depth < 2 && chance(0.04)) return level(child.id, depth + 1);
       const o = {};
       if (priorities && chance(0.3)) o['elk.priority'] = int(-2, 5);
       if (skips && chance(0.1)) o['elk.noLayout'] = true;
@@ -186,11 +189,70 @@ function graph(n) {
       edges.push(edge);
     }
     const graph = { id, layoutOptions: own, children, edges };
+    if (nested && depth) nest(graph, direction, p => `${p}${n}_${ids++}`);
     if (withLabels && chance(0.4)) addLabels(graph, p => `${p}${n}_${ids++}`);
     return graph;
   }
-  return level('root', 0);
+  const root = level('root', 0);
+  if (nested === 'tree') connectLevels(root, p => `${p}${n}_${ids++}`);
+  if (nested) repair(root);
+  return root;
 }
+
+/** Takes out most of what ELK refuses, which would leave little to compare in graphs with many nodes. */
+function repair(node) {
+  const o = node.layoutOptions ?? {};
+  // The ratio of a port on a node without a size is NaN, and so is most of what follows from it.
+  if (o['elk.portConstraints'] === 'FIXED_RATIO') { node.width ||= 50; node.height ||= 50; }
+  const place = o['elk.portLabels.placement'];
+  if (typeof place === 'string' && /ALWAYS/.test(place)) o['elk.portLabels.placement'] = place.replace(/ ?SPACE_EFFICIENT/, '');
+  for (const child of node.children ?? []) repair(child);
+}
+
+/** Gives a nested graph a size, and mostly ports with edges to its children. */
+function nest(graph, direction, newId) {
+  if (chance(0.7)) { graph.width = int(1, 200); graph.height = int(1, 200); }
+  if (chance(0.25)) return;
+  if (withPorts || chance(0.3)) addPorts(graph, direction, newId);
+  else graph.ports = Array.from({ length: int(1, 4) }, () => ({ id: newId('p'), width: pick([0, 5, 10]), height: pick([0, 5, 10]) }));
+  for (const port of graph.ports ?? []) for (let i = pick([0, 1, 1, 1, 2, 3]); i > 0; i--) {
+    const child = pick(graph.children), ends = [port.id, chance(0.7) ? child.id : pick(child.ports ?? [child]).id];
+    if (chance(0.5)) ends.reverse();
+    const edge = { id: newId('e'), sources: [ends[0]], targets: [ends[1]] };
+    if (withEdgeLabels && chance(0.4)) addEdgeLabels(edge, newId);
+    graph.edges.push(edge);
+  }
+}
+
+/** Adds edges between nodes and ports anywhere in the graph, and says which nested graphs take part. */
+function connectLevels(root, newId) {
+  // Edges can only connect nodes that are laid out together, so shapes are kept by the outermost graph of their layout.
+  const groups = new Map();
+  const visit = (node, group) => {
+    for (const child of node.children ?? []) {
+      // ELK cannot place edges to ports with a fixed ratio from inside.
+      if (child.children && child.layoutOptions['elk.portConstraints'] === 'FIXED_RATIO' && chance(0.95)) child.layoutOptions['elk.portConstraints'] = 'FIXED_ORDER';
+      if (!groups.has(group)) groups.set(group, []);
+      groups.get(group).push(child, ...(chance(0.5) ? child.ports ?? [] : []));
+      if (!child.children) continue;
+      if (chance(0.2)) child.layoutOptions['elk.hierarchyHandling'] = pick(['INHERIT', 'INCLUDE_CHILDREN', 'SEPARATE_CHILDREN']);
+      if (chance(0.1)) child.layoutOptions['elk.layered.mergeHierarchyEdges'] = false;
+      if (chance(0.2)) child.layoutOptions['elk.layered.crossingMinimization.hierarchicalSweepiness'] = pick([-2, -1, -0.5, 0, 0.5, 1]);
+      if (chance(0.2)) child.layoutOptions['elk.randomSeed'] = int(1, 99);
+      visit(child, child.layoutOptions['elk.hierarchyHandling'] === 'SEPARATE_CHILDREN' ? child : group);
+    }
+  };
+  visit(root, root);
+  const shapes = groups.get(root);
+  root.layoutOptions['elk.hierarchyHandling'] = 'INCLUDE_CHILDREN';
+  if (chance(0.1)) root.layoutOptions['elk.layered.mergeHierarchyEdges'] = false;
+  for (let i = int(0, Math.ceil(shapes.length * pick([0.2, 0.5, 1]))); i > 0; i--) {
+    const edge = { id: newId('e'), sources: [pick(shapes).id], targets: [pick(shapes).id] };
+    if (withEdgeLabels && chance(0.4)) addEdgeLabels(edge, newId);
+    root.edges.push(edge);
+  }
+}
+
 function dense(n) {
   const rows = int(2, 4), width = int(2, pick([5, 12])), size = pick([20, 30, 40]);
   const children = Array.from({ length: rows * width }, (_, i) =>

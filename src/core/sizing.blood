@@ -17,7 +17,7 @@ pub const H_PRIORITY: u64 = 256
 
 pub const PORT_LABELS_OUTSIDE: u64 = 1
 pub const PORT_LABELS_INSIDE: u64 = 2
-priv const NEXT_TO_PORT: u64 = 4
+pub const NEXT_TO_PORT: u64 = 4
 priv const ALWAYS_SAME_SIDE: u64 = 8
 priv const ALWAYS_OTHER_SAME_SIDE: u64 = 16
 priv const SPACE_EFFICIENT: u64 = 32
@@ -25,6 +25,7 @@ priv const SPACE_EFFICIENT: u64 = 32
 priv const FOR_PORTS: u64 = 1
 priv const FOR_PORT_LABELS: u64 = 2
 priv const FOR_NODE_LABELS: u64 = 4
+priv const PORT_BORDER_OFFSET: str = "org.eclipse.elk.port.borderOffset"
 priv const FOR_MINIMUM: u64 = 8
 
 priv const DEFAULT_MINIMUM: u64 = 1
@@ -55,6 +56,8 @@ pub struct PortBox {
     pub ratio: f64
     pub labels: Vec<LabelBox>
     pub connected: bool
+    /// Whether edges lead from the port into the node.
+    pub inside: bool
     /// Space that the labels need along the side, before and after the port.
     pub before: f64
     pub after: f64
@@ -129,6 +132,29 @@ pub fn node_box(g: elk.graph.Graph, node: elk.graph.NodeId) -> NodeBox {
         compound: !g.nodes[node.i].children.is_empty()
         grows: around.flag(elk.options.FIXED_GRAPH_SIZE)
         sideways: direction == .Down || direction == .Up
+    }
+}
+
+/// `INSIDE_CONNECTIONS`: whether the port has an edge to something inside its own node.
+pub fn leads_inside(g: elk.graph.Graph, port: elk.graph.PortId) -> bool {
+    let node = g.ports[port.i].parent
+    g.ports[port.i].outgoing.any({ e => g.edges[e.i].targets.any({ end => g.is_inside(g.node_of(end), node) }) })
+        || g.ports[port.i].incoming.any({ e => g.edges[e.i].sources.any({ end => g.is_inside(g.node_of(end), node) }) })
+}
+
+/// Adds the node's ports to its box. Their labels are left out if they go inside.
+pub fn add_ports(mut n: NodeBox, g: elk.graph.Graph, node: elk.graph.NodeId) {
+    for id in g.nodes[node.i].ports {
+        let port = g.ports[id.i].clone()
+        let labels: Vec<LabelBox> = []
+        if n.port_labels & PORT_LABELS_INSIDE == 0 { for label in port.labels { labels.push(label_box(g.labels[label.i])) } }
+        let offset: Option<f64> = .None
+        if port.props.has(PORT_BORDER_OFFSET) { offset = .Some(port.props.double(PORT_BORDER_OFFSET, 0.0)) }
+        n.ports.push(PortBox {
+            side: port.props.port_side(), at: elk.graph.Point { x: port.rect.x, y: port.rect.y }
+            size: elk.graph.Point { x: port.rect.width, y: port.rect.height }, offset, ratio: 0.0, labels: move labels
+            connected: !port.outgoing.is_empty() || !port.incoming.is_empty(), inside: leads_inside(g, id), before: 0.0, after: 0.0
+        })
     }
 }
 
@@ -489,7 +515,7 @@ priv fn is_flat(side: elk.options.PortSide) -> bool { side == .North || side == 
 /// Whether the port's labels are centered next to it. Otherwise an edge would run through them.
 priv fn NodeBox.next_to(n: NodeBox, port: u64) -> bool {
     let wanted = n.port_labels & NEXT_TO_PORT != 0
-    if n.port_labels & PORT_LABELS_INSIDE != 0 { return !n.compound || wanted }
+    if n.port_labels & PORT_LABELS_INSIDE != 0 { return !n.compound || (wanted && !n.ports[port].inside) }
     n.port_labels & PORT_LABELS_OUTSIDE != 0 && wanted && !n.ports[port].connected
 }
 

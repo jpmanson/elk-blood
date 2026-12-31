@@ -6,7 +6,13 @@ pub fn java_max(a: f64, b: f64) -> f64 { std.f64.maximum(a, b) }
 /// `Math.min`, NaN included.
 pub fn java_min(a: f64, b: f64) -> f64 { std.f64.minimum(a, b) }
 
-/// Orders numbers for sorting. Unlike `Double.compare` it takes the two zeros, and NaN, as equal.
+/// Orders numbers for sorting. Unlike `Double.compare` it takes the two zeros as equal, and NaN as
+/// equal to everything, which is how elkjs sorts plain numbers.
 pub fn order(a: f64, b: f64) -> std.Ordering {
     if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+/// `Double.compare`, except that it takes the two zeros as equal. NaN comes last.
+pub fn order_nan_last(a: f64, b: f64) -> std.Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { (a != a).cmp(b != b) }
 }

@@ -1,5 +1,6 @@
 // Lays out random graphs with elkjs 0.12.2 and with the Blood port, and compares every field.
 // Usage: node compare.js [count] [seed] [path to the elk binary]
+// SHOW=20 prints up to 20 graphs with a problem, REASONS=1 the errors, TOLERANCE=0 asks for exact equality.
 // GENERATOR=generate_layered.js picks the graphs, and SIZE how many nodes they have at most.
 const { execFileSync } = require('child_process'), path = require('path'), ELK = require('elkjs');
 const count = process.argv[2] ?? '1000', seed = process.argv[3] ?? '1';
@@ -46,7 +47,7 @@ function differences(want, got, at, found) {
       if (!found.length) { tally.equal++; continue; }
       tally.different++; problem = `${found.length} fields, first ${JSON.stringify(found.slice(0, 3))}`;
     }
-    if (shown++ < 8) console.log(`graph ${i}: ${problem.slice(0, 400)}`);
+    if (shown++ < Number(process.env.SHOW ?? 8)) console.log(`graph ${i}: ${problem.slice(0, 400)}`);
   }
   if (process.env.REASONS) console.log(reasons);
   console.log(JSON.stringify(tally));

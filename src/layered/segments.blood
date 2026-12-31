@@ -66,11 +66,26 @@ pub struct Channel {
     /// Two edges closer than this look like one, or are merely hard to tell apart.
     priv critical_distance: f64
     priv distance: f64
+    /// The side of nodes that edges come from, and whether they run up or down instead of to the right.
+    priv from: elk.options.PortSide
+    priv upright: bool
 }
 
 pub fn Channel.new(spacing: f64, number: u64) -> Channel {
-    Channel { number, segments: [], dependencies: [], critical_distance: 0.0, distance: 0.5 * spacing }
+    Channel { number, segments: [], dependencies: [], critical_distance: 0.0, distance: 0.5 * spacing, from: .East, upright: false }
 }
+
+/// A channel that leads to the graph's northern or southern ports. There, segments run horizontally, and are
+/// ordered away from the graph.
+pub fn Channel.upright(spacing: f64, number: u64, side: elk.options.PortSide) -> Channel {
+    let c = Channel.new(spacing, number)
+    c.from = side
+    c.upright = true
+    c
+}
+
+/// Where the port's edges meet the channel's segments.
+pub fn Channel.place_of(c: Channel, a: Arena, port: PortId) -> f64 { if c.upright { a.anchor(port).x } else { a.anchor(port).y } }
 
 pub fn Channel.add_segment(mut c: Channel, move ports: Vec<PortId>, move reach: Reach) -> u64 {
     c.segments.push(Segment {
@@ -85,8 +100,6 @@ priv fn insert_sorted(mut list: Vec<f64>, value: f64) {
     list.push(value)
     list.sort_by({ a, b => elk.util.order(a, b) })
 }
-
-priv fn port_height(a: Arena, port: PortId) -> f64 { a.anchor(port).y }
 
 /// `createHyperEdgeSegments`: one segment for each group of ports that edges connect.
 pub fn Channel.collect(mut c: Channel, a: Arena, nodes: Vec<NodeId>, side: elk.options.PortSide, mut seen: Vec<u64>) {
@@ -105,10 +118,10 @@ pub fn Channel.collect(mut c: Channel, a: Arena, nodes: Vec<NodeId>, side: elk.o
 pub fn Channel.gather_ports(c: Channel, a: Arena, port: PortId, mut seen: Vec<u64>, mut ports: Vec<PortId>, mut incoming: Vec<f64>, mut outgoing: Vec<f64>) {
     seen[port.i] = c.number
     ports.push(port)
-    if a.ports[port.i].side == .East {
-        insert_sorted(mut incoming, port_height(a, port))
+    if a.ports[port.i].side == c.from {
+        insert_sorted(mut incoming, c.place_of(a, port))
     } else {
-        insert_sorted(mut outgoing, port_height(a, port))
+        insert_sorted(mut outgoing, c.place_of(a, port))
     }
     for edge in a.ports[port.i].incoming {
         let other = a.edges[edge.i].source

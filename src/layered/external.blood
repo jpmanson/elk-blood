@@ -1,0 +1,576 @@
+/// Hierarchical ports: ports of the graph itself with edges to the nodes inside. Until the graph is laid out, a node of
+/// kind `External` stands for each of them. The ones on the left and right get layers of their own; those above
+/// and below are represented in every layer they have edges to, and are placed when all other edges are routed.
+namespace elk.layered
+
+/// The side that edges run to, `PortSide.fromDirection`.
+priv fn side_towards(direction: elk.options.Direction) -> elk.options.PortSide {
+    match direction { .Left => .West, .Down => .South, .Up => .North, .Right | .Undefined => .East }
+}
+
+priv fn opposed(side: elk.options.PortSide) -> elk.options.PortSide {
+    match side { .North => .South, .East => .West, .South => .North, .West => .East, .Undefined => .Undefined }
+}
+
+/// Everything that decides how the node for an outer port starts out.
+@derive(Copy) priv struct Outlet {
+    priv side: elk.options.PortSide
+    /// How many more edges leave the graph through the port than enter it.
+    priv flow: i64
+    /// Size of the node that has the port, if known.
+    priv around: Option<elk.graph.Point>
+    priv at: elk.graph.Point
+    priv size: elk.graph.Point
+    priv anchor: Option<elk.graph.Point>
+    priv index: Option<i64>
+    priv offset: f64
+}
+
+/// `LGraphUtil.createExternalPortDummy`.
+priv fn add_external(mut a: Arena, outlet: Outlet, freedom: PortFreedom, direction: elk.options.Direction) -> NodeId fails { elk.Error } {
+    let side = outlet.side
+    if !freedom.fixes_side() {
+        side = side_towards(direction)
+        if outlet.flow < 0 { side = opposed(side) }
+    }
+    if side == .Undefined { fail elk.Error.InvalidGraph("A port of a graph is not on any side of it.") }
+    let size = outlet.size
+    let anchor = outlet.anchor ?? elk.graph.Point { x: size.x / 2.0, y: size.y / 2.0 }
+    let given = outlet.anchor.is_some()
+    let flat = side == .North || side == .South
+    let room = if outlet.offset < 0.0 { -outlet.offset } else { 0.0 }
+    let node = a.add_node(.External, .None, if flat { elk.graph.Point { x: size.x, y: room } } else { elk.graph.Point { x: room, y: size.y } })
+    match side {
+        .West => {
+            a.nodes[node.i].rule = .Some(.Before)
+            if !given { anchor.x = size.x }
+            // The node has no width of its own.
+            anchor.x -= size.x
+        }
+        .East => {
+            a.nodes[node.i].rule = .Some(.After)
+            if !given { anchor.x = 0.0 }
+        }
+        .North => {
+            a.nodes[node.i].external.end_of_layer = .Top
+            if !given { anchor.y = size.y }
+            anchor.y -= size.y
+        }
+        _ => {
+            a.nodes[node.i].external.end_of_layer = .Bottom
+            if !given { anchor.y = 0.0 }
+        }
+    }
+    a.nodes[node.i].freedom = .PositionFixed
+    a.nodes[node.i].external.side = side
+    a.nodes[node.i].external.size = size
+    a.nodes[node.i].external.anchor = anchor
+    a.nodes[node.i].external.offset = outlet.offset
+    let port = a.add_port(node, opposed(side))
+    a.ports[port.i].at = anchor
+    if freedom.fixes_order() {
+        let place = if flat { outlet.at.x } else { outlet.at.y }
+        if freedom == .RatioFixed {
+            let .Some(around) = outlet.around else { fail elk.Error.InvalidGraph("Ports with a fixed ratio cannot connect to nodes inside if both levels are laid out together.") }
+            place = place / (if flat { around.x } else { around.y })
+        }
+        if freedom == .OrderFixed {
+            if outlet.index is .Some(index) {
+                place = if side == .North || side == .East { index.to_f64() } else { -1.0 * index.to_f64() }
+            }
+        }
+        a.nodes[node.i].external.place = place
+    }
+    node
+}
+
+/// `calculateNetFlow`: how many more edges run out of the port into the world than into the node.
+priv fn net_flow(g: elk.graph.Graph, port: elk.graph.PortId) -> i64 {
+    let node = g.ports[port.i].parent
+    let flow = 0i64
+    for edge in g.ports[port.i].outgoing {
+        let other = g.node_of(g.edges[edge.i].targets[0])
+        let is_loop = g.edges[edge.i].sources.len() == 1 && other == node
+        flow += if !is_loop && (other == node || g.nodes[other.i].parent == .Some(node)) { -1 } else { 1 }
+    }
+    for edge in g.ports[port.i].incoming {
+        let other = g.node_of(g.edges[edge.i].sources[0])
+        let is_loop = g.edges[edge.i].targets.len() == 1 && other == node
+        flow += if !is_loop && (other == node || g.nodes[other.i].parent == .Some(node)) { 1 } else { -1 }
+    }
+    flow
+}
+
+/// `ensureDefinedPortSide`, for every port of the node.
+priv fn settle_port_sides(mut g: elk.graph.Graph, node: elk.graph.NodeId, freedom: PortFreedom, direction: elk.options.Direction) {
+    for port in g.nodes[node.i].ports.clone() {
+        let side = g.ports[port.i].props.port_side()
+        if !freedom.fixes_side() {
+            side = side_towards(direction)
+            if net_flow(g, port) <= 0 { side = opposed(side) }
+        } else if side == .Undefined {
+            side = elk.core.port_side(g.nodes[node.i].rect, g.ports[port.i].rect, direction)
+            if side == .Undefined { side = side_towards(direction) }
+        }
+        g.ports[port.i].props.set_port_side(side)
+    }
+}
+
+/// `checkExternalPorts`: whether any port matters for the inside of the node, and whether any has several edges there.
+priv fn inner_ports(g: elk.graph.Graph, node: elk.graph.NodeId, port_labels: u64) -> (bool, bool) {
+    let found = false
+    let shared = false
+    for port in g.nodes[node.i].ports {
+        if found && shared { break }
+        let edges = 0u64
+        for edge in g.ports[port.i].incoming {
+            if g.nodes[g.node_of(other_end(g, edge, port)).i].parent == .Some(node) { edges += 1 }
+        }
+        for edge in g.ports[port.i].outgoing {
+            if g.nodes[g.node_of(other_end(g, edge, port)).i].parent == .Some(node) { edges += 1 }
+        }
+        if edges > 0 || (port_labels & elk.core.PORT_LABELS_INSIDE != 0 && !g.ports[port.i].labels.is_empty()) { found = true }
+        if edges > 1 { shared = true }
+    }
+    (found, shared)
+}
+
+priv fn other_end(g: elk.graph.Graph, edge: elk.graph.EdgeId, port: elk.graph.PortId) -> elk.graph.End {
+    if g.edges[edge.i].sources.contains(elk.graph.End.Port(port)) { g.edges[edge.i].targets[0] } else { g.edges[edge.i].sources[0] }
+}
+
+/// `ElkUtil.computeInsidePart`: how far a port's label reaches into the node.
+priv fn inside_part(at: elk.graph.Point, size: elk.graph.Point, port: elk.graph.Point, side: elk.options.PortSide) -> f64 {
+    elk.util.java_max(0.0, match side {
+        .North => size.y + at.y - port.y
+        .South => -at.y
+        .East => -at.x
+        .West => size.x + at.x - port.x
+        .Undefined => 0.0
+    })
+}
+
+/// `transformExternalPort`: the node for a port of the graph that is laid out on its own.
+priv fn import_outer_port(mut a: Arena, mut g: elk.graph.Graph, parent: elk.graph.NodeId, port: elk.graph.PortId, freedom: PortFreedom, direction: elk.options.Direction) -> PortId fails { elk.Error } {
+    if g.nodes[parent.i].parent.is_none() {
+        fail elk.Error.InvalidGraph("Edges end at ports of the root ('${g.ports[port.i].id}'), which has no outside.")
+    }
+    let rect = g.ports[port.i].rect
+    let box = elk.core.node_box(g, parent)
+    let side = g.ports[port.i].props.port_side()
+    if !g.ports[port.i].props.has(PORT_OFFSET) {
+        let offset = if rect.x == 0.0 && rect.y == 0.0 { 0.0 } else { border_offset(rect, box.size, side) }
+        g.ports[port.i].props.set(PORT_OFFSET, elk.options.Value.Double(offset))
+    }
+    let props = g.ports[port.i].props.clone()
+    let node = add_external(mut a, Outlet {
+        side, flow: net_flow(g, port), around: .Some(box.size)
+        at: elk.graph.Point { x: rect.x + rect.width / 2.0, y: rect.y + rect.height / 2.0 }
+        size: elk.graph.Point { x: rect.width, y: rect.height }, anchor: props.vector(PORT_ANCHOR)
+        index: if props.has(PORT_INDEX) { .Some(props.int(PORT_INDEX, 0)) } else { .None }
+        offset: props.double(PORT_OFFSET, 0.0)
+    }, freedom, direction)?
+    if !freedom.fixes_side() { g.ports[port.i].props.set_port_side(a.nodes[node.i].external.side) }
+    a.nodes[node.i].external.input = .Some(port)
+    a.nodes[node.i].external.label_port = box.spacing.port_label
+    a.nodes[node.i].external.label_label = box.spacing.label_label
+    let inner = a.nodes[node.i].ports[0]
+    let leads_out = false
+    for edge in g.ports[port.i].outgoing { if !g.is_inside(g.node_of(g.edges[edge.i].targets[0]), parent) { leads_out = true } }
+    for edge in g.ports[port.i].incoming { if !g.is_inside(g.node_of(g.edges[edge.i].sources[0]), parent) { leads_out = true } }
+    a.ports[inner.i].leads_out = leads_out
+    for label in g.ports[port.i].labels.clone() {
+        if !is_visible(g.labels[label.i]) { continue }
+        let added = a.add_label(g, label)
+        a.ports[inner.i].labels.push(added)
+        if box.port_labels & elk.core.PORT_LABELS_INSIDE != 0 { continue }
+        let part = 0.0
+        if box.port_labels & elk.core.PORT_LABELS_OUTSIDE == 0 {
+            part = inside_part(a.labels[added.i].at, a.labels[added.i].size, elk.graph.Point { x: rect.width, y: rect.height }, side)
+        }
+        if side == .North || side == .South { a.labels[added.i].size.y = part } else { a.labels[added.i].size.x = part }
+    }
+    inner
+}
+
+/// `HierarchicalPortConstraintProcessor`. Keeps the ports on the left and right in order, if that is fixed, and puts
+/// stand-ins for those above and below into the layers next to the nodes they have edges to. Returns the
+/// nodes that this replaces.
+priv fn replace_upright_externals(mut a: Arena, mut part: Part, freedom: PortFreedom) -> Vec<NodeId> {
+    let replaced: Vec<NodeId> = []
+    if !freedom.fixes_side() || part.layers.is_empty() { return replaced }
+    if freedom.fixes_order() {
+        for k in [0u64, part.layers.len() - 1] {
+            let line = [n for n in part.layers[k] if a.nodes[n.i].kind == .External]
+            // Not `sort_by`: a ratio of an empty node is NaN, and then the result depends on the way of sorting.
+            for i in 1..line.len() {
+                let j = i
+                while j > 0 && !(a.nodes[line[j - 1].i].external.place <= a.nodes[line[j].i].external.place) {
+                    line.swap(j - 1, j)
+                    j -= 1
+                }
+            }
+            let last: Option<NodeId> = .None
+            for node in line {
+                if !a.nodes[node.i].is_external_on(.East, .West) { continue }
+                if last is .Some(upper) { a.nodes[upper.i].before.push(node) }
+                last = .Some(node)
+            }
+        }
+    }
+    let count = part.layers.len()
+    // Two more than there are layers: a new one may be necessary at either end.
+    let added: Vec<Vec<NodeId>> = Vec.filled(count + 2, [])
+    for k in 0..count {
+        for node in part.layers[k] {
+            if a.nodes[node.i].is_external_on(.North, .South) {
+                replaced.push(node)
+                continue
+            }
+            for edge in a.incoming(node) {
+                let other = a.source_node(edge)
+                if a.nodes[other.i].is_external_on(.North, .South) { a.set_source(edge, a.nodes[stand_in(mut a, other, mut added[k]).i].ports[1]) }
+            }
+            for edge in a.outgoing(node) {
+                let other = a.target_node(edge)
+                if a.nodes[other.i].is_external_on(.North, .South) { a.set_target(edge, a.nodes[stand_in(mut a, other, mut added[k + 2]).i].ports[0]) }
+            }
+        }
+    }
+    for k in 0..added.len() {
+        if added[k].is_empty() { continue }
+        if k == 0 {
+            part.layers.reverse()
+            part.layers.push([])
+            part.layers.reverse()
+        }
+        if k == added.len() - 1 { part.layers.push([]) }
+        // As in ELK, a new first layer shifts all the others by one.
+        let layer = if k == 0 { 0 } else if k == added.len() - 1 { part.layers.len() - 1 } else { k - 1 }
+        for node in added[k] { part.layers[layer].push(node) }
+    }
+    for k in 0..part.layers.len() { part.layers[k] = [n for n in part.layers[k] if !replaced.contains(n)] }
+    renumber_layers(mut a, part)
+    replaced
+}
+
+/// The node among `added` that stands for `outer`, or a new one.
+priv fn stand_in(mut a: Arena, outer: NodeId, mut added: Vec<NodeId>) -> NodeId {
+    for node in added { if a.nodes[node.i].external.replaces == .Some(outer) { return node } }
+    let node = a.add_node(.External, .None, elk.graph.Point {})
+    a.nodes[node.i].freedom = .PositionFixed
+    a.nodes[node.i].external = a.nodes[outer.i].external
+    a.nodes[node.i].external.replaces = .Some(outer)
+    a.nodes[node.i].rule = a.nodes[outer.i].rule
+    a.nodes[node.i].alignment = .Some(0.5)
+    a.nodes[node.i].level = a.nodes[outer.i].level
+    let _ = a.add_port(node, .West)
+    let _ = a.add_port(node, .East)
+    added.push(node)
+    node
+}
+
+priv fn renumber_layers(mut a: Arena, part: Part) {
+    for k in 0..part.layers.len() { for node in part.layers[k] { a.nodes[node.i].layer = k } }
+}
+
+/// `InLayerConstraintProcessor`: moves the nodes that belong there to the ends of their layers.
+priv fn sort_to_layer_ends(a: Arena, mut part: Part) {
+    for k in 0..part.layers.len() {
+        if !part.layers[k].any({ n => a.nodes[n.i].external.end_of_layer != .Neither }) { continue }
+        let sorted: Vec<NodeId> = []
+        for wanted in [EndOfLayer.Top, .Neither, .Bottom] {
+            for node in part.layers[k] { if a.nodes[node.i].external.end_of_layer == wanted { sorted.push(node) } }
+        }
+        part.layers[k] = move sorted
+    }
+}
+
+/// `LabelAndNodeSizeProcessor.placeExternalPortDummyLabels`.
+priv fn place_outer_port_labels(mut a: Arena, part: Part, settings: Settings) {
+    let inside = settings.port_labels & elk.core.PORT_LABELS_INSIDE != 0
+    let outside = settings.port_labels & elk.core.PORT_LABELS_OUTSIDE != 0
+    for layer in part.layers {
+        for node in layer {
+            if a.nodes[node.i].kind != .External || a.nodes[node.i].ports.is_empty() { continue }
+            let port = a.nodes[node.i].ports[0]
+            let labels = a.ports[port.i].labels.clone()
+            if labels.is_empty() { continue }
+            let e = a.nodes[node.i].external
+            let size = a.nodes[node.i].size
+            let at = a.ports[port.i].at
+            let width = 0.0
+            let height = 0.0
+            for label in labels {
+                width = elk.util.java_max(width, a.labels[label.i].size.x)
+                height += a.labels[label.i].size.y
+            }
+            height += (labels.len() - 1).to_f64() * e.label_label
+            let free = if inside { degree(a, port) == 0 } else { !a.ports[port.i].leads_out }
+            let beside = settings.port_labels & elk.core.NEXT_TO_PORT != 0 && free
+            let middle = (size.y - (if settings.port_label_group { height } else { a.labels[labels[0].i].size.y })) / 2.0 - at.y
+            let corner = elk.graph.Point {}
+            match e.side {
+                .North | .South => {
+                    if inside {
+                        corner.x = (size.x - width) / 2.0 - at.x
+                        corner.y = if e.side == .North { e.label_port.y } else { -e.label_port.y - height }
+                    } else if outside {
+                        corner.x = at.x + e.label_port.x
+                    }
+                }
+                _ => {
+                    if inside {
+                        corner.x = if e.side == .East { -e.label_port.x - width } else { e.label_port.x }
+                        corner.y = if beside { middle } else { size.y + e.label_port.y - at.y }
+                    } else if outside {
+                        corner.y = if beside { middle } else { at.y + e.label_port.y }
+                    }
+                }
+            }
+            for label in labels {
+                a.labels[label.i].at = corner
+                corner.y += a.labels[label.i].size.y + e.label_label
+            }
+        }
+    }
+}
+
+/// `HierarchicalPortDummySizeProcessor`: makes the stand-ins so wide that their edges turn at different places.
+priv fn widen_stand_ins(mut a: Arena, part: Part, settings: Settings) {
+    let step = settings.edge_edge_between * 2.0
+    for layer in part.layers {
+        for side in [elk.options.PortSide.North, .South] {
+            let nodes = [n for n in layer if a.nodes[n.i].is_external_on(side, side)]
+            if nodes.is_empty() { continue }
+            let width = if side == .North { 0.0 } else { step * (nodes.len() - 1).to_f64() }
+            for node in nodes {
+                a.nodes[node.i].alignment = .Some(0.5)
+                a.nodes[node.i].size.x = width
+                for port in a.nodes[node.i].ports.clone() { if a.ports[port.i].side == .East { a.ports[port.i].at.x = width } }
+                width += if side == .North { step } else { -1.0 * step }
+            }
+        }
+    }
+}
+
+/// The size with padding, `getActualSize`.
+priv fn padded_size(part: Part, pad: elk.options.Spacing) -> elk.graph.Point {
+    elk.graph.Point { x: part.size.x + pad.left + pad.right, y: part.size.y + pad.top + pad.bottom }
+}
+
+/// `HierarchicalPortPositionProcessor`: puts the ports on the left and right where they have to be.
+priv fn fix_outer_ports(mut a: Arena, part: Part, pad: elk.options.Spacing, freedom: PortFreedom) {
+    if (freedom != .RatioFixed && freedom != .PositionFixed) || part.layers.is_empty() { return }
+    let height = padded_size(part, pad).y
+    let ends: Vec<u64> = [0]
+    if part.layers.len() > 1 { ends.push(part.layers.len() - 1) }
+    for k in ends {
+        for node in part.layers[k] {
+            if !a.nodes[node.i].is_external_on(.East, .West) { continue }
+            let y = a.nodes[node.i].external.place
+            if freedom == .RatioFixed { y = y * height }
+            a.nodes[node.i].at.y = y - a.nodes[node.i].external.anchor.y - pad.top - part.offset.y
+        }
+    }
+}
+
+/// `HierarchicalPortOrthogonalEdgeRouter`: places the ports above and below the graph, and routes their edges.
+priv fn route_outer_edges(mut a: Arena, mut part: Part, settings: Settings, pad: elk.options.Spacing, freedom: PortFreedom, replaced: Vec<NodeId>, mut random: elk.util.Random) {
+    for node in replaced { restore_upright_external(mut a, node, settings) }
+    let stand_ins: Vec<NodeId> = []
+    for layer in part.layers { for node in layer { if a.nodes[node.i].external.replaces.is_some() { stand_ins.push(node) } } }
+    for node in stand_ins {
+        let .Some(outer) = a.nodes[node.i].external.replaces else { continue }
+        let port = a.add_port(node, a.nodes[node.i].external.side)
+        let _ = a.add_edge(.None, port, a.nodes[outer.i].ports[0])
+    }
+    for node in replaced { part.layers[part.layers.len() - 1].push(node) }
+    renumber_layers(mut a, part)
+
+    place_upright_externals(mut a, mut part, settings, pad, freedom, replaced)
+    for side in [elk.options.PortSide.North, .South] {
+        let targets = [n for n in replaced if a.nodes[n.i].external.side == side]
+        let sources: Vec<NodeId> = []
+        for node in targets {
+            for edge in a.incoming(node) {
+                let source = a.source_node(edge)
+                if !sources.contains(source) { sources.push(source) }
+            }
+        }
+        if sources.is_empty() { continue }
+        let channel = Channel.upright(settings.edge_edge, 1, side)
+        let seen = Vec.filled(a.ports.len(), 0u64)
+        channel.collect(a, sources, side, mut seen)
+        channel.collect(a, targets, opposed(side), mut seen)
+        channel.arrange(mut random)
+        let slots = if side == .North {
+            channel.bend_edges(mut a, -settings.node_node - part.offset.y, -settings.edge_edge)
+        } else {
+            channel.bend_edges(mut a, part.size.y + settings.node_node - part.offset.y, settings.edge_edge)
+        }
+        if slots == 0 { continue }
+        let height = settings.node_node + (slots - 1).to_f64() * settings.edge_edge
+        if side == .North { part.offset.y += height }
+        part.size.y += height
+    }
+    for node in stand_ins { remove_stand_in(mut a, node) }
+    for k in 0..part.layers.len() { part.layers[k] = [n for n in part.layers[k] if a.nodes[n.i].external.replaces.is_none()] }
+    for k in [0u64, part.layers.len() - 1] { move_to_border(mut a, mut part, k, pad, freedom) }
+    for k in [0u64, part.layers.len() - 1] { straighten_outer_edges(mut a, part.layers[k]) }
+}
+
+/// `restoreDummy`.
+priv fn restore_upright_external(mut a: Arena, node: NodeId, settings: Settings) {
+    let port = a.nodes[node.i].ports[0]
+    let e = a.nodes[node.i].external
+    a.set_side(port, opposed(e.side))
+    if !settings.size_for_port_labels { return }
+    let width = a.nodes[node.i].size.x
+    let x = a.ports[port.i].at.x
+    if settings.port_labels & elk.core.PORT_LABELS_INSIDE != 0 {
+        let y = e.label_port.y
+        for label in a.ports[port.i].labels.clone() {
+            a.labels[label.i].at = elk.graph.Point { x: width / 2.0 - x - a.labels[label.i].size.x / 2.0, y }
+            y += a.labels[label.i].size.y + e.label_label
+        }
+    } else if settings.port_labels & elk.core.PORT_LABELS_OUTSIDE != 0 {
+        for label in a.ports[port.i].labels.clone() { a.labels[label.i].at.x = e.label_port.x + width - x }
+    }
+    measure_margin(mut a, node)
+}
+
+/// `setNorthSouthDummyCoordinates`.
+priv fn place_upright_externals(mut a: Arena, mut part: Part, settings: Settings, pad: elk.options.Spacing, freedom: PortFreedom, nodes: Vec<NodeId>) {
+    let width = padded_size(part, pad).x
+    let above = 0.0 - pad.top - part.offset.y
+    let below = part.size.y + pad.top + pad.bottom - part.offset.y
+    for node in nodes {
+        let e = a.nodes[node.i].external
+        let x = 0.0
+        if freedom == .RatioFixed || freedom == .PositionFixed {
+            x = if freedom == .RatioFixed { width * e.place - e.anchor.x } else { e.place - e.anchor.x }
+            x = x - pad.left - part.offset.x
+            if freedom == .PositionFixed { part.size.x = elk.util.java_max(part.size.x, x + a.nodes[node.i].size.x / 2.0) }
+        } else {
+            let port = a.nodes[node.i].ports[0]
+            let sum = 0.0
+            let count = degree(a, port)
+            for edge in a.port_edges(port) { sum += a.anchor(a.opposite_port(edge, port)).x }
+            if count > 0 { x = sum / count.to_f64() - e.anchor.x }
+        }
+        a.nodes[node.i].at = elk.graph.Point { x, y: if e.side == .North { above } else { below } }
+    }
+    if freedom == .RatioFixed || freedom == .PositionFixed { return }
+    for side in [elk.options.PortSide.North, .South] {
+        let line = [n for n in nodes if a.nodes[n.i].external.side == side]
+        if line.is_empty() { continue }
+        if freedom == .OrderFixed {
+            line.sort_by({ m, n => elk.util.order(a.nodes[m.i].external.place, a.nodes[n.i].external.place) })
+        } else {
+            line.sort_by({ m, n => elk.util.order(a.nodes[m.i].at.x, a.nodes[n.i].at.x) })
+        }
+        // `assignAscendingCoordinates`.
+        let next = a.nodes[line[0].i].at.x + a.nodes[line[0].i].size.x + a.nodes[line[0].i].margin.right + settings.port_port
+        for k in 1..line.len() {
+            let node = line[k]
+            let missing = a.nodes[node.i].at.x - a.nodes[node.i].margin.left - next
+            if missing < 0.0 { a.nodes[node.i].at.x = a.nodes[node.i].at.x - missing }
+            let end = a.nodes[node.i].at.x + a.nodes[node.i].size.x
+            part.size.x = elk.util.java_max(part.size.x, end)
+            next = end + a.nodes[node.i].margin.right + settings.port_port
+        }
+    }
+}
+
+/// Leads the stand-in's edges on to the port it stands for.
+priv fn remove_stand_in(mut a: Arena, node: NodeId) {
+    let .Some(outer) = a.nodes[node.i].external.replaces else { return }
+    // Sorting has turned the first two around.
+    let into = a.ports_down(node, .West)[0]
+    let out = a.ports_down(node, .East)[0]
+    let link_port = a.nodes[node.i].ports[2]
+    let link = a.ports[link_port.i].outgoing[0]
+    let end = a.nodes[outer.i].ports[0]
+    let turns: Vec<elk.graph.Point> = [shifted(a.ports[link_port.i].at, a.nodes[node.i].at)]
+    for bend in a.edges[link.i].bends { turns.push(bend) }
+    for edge in a.ports[into.i].incoming.clone() {
+        a.set_target(edge, end)
+        for bend in turns { a.edges[edge.i].bends.push(bend) }
+    }
+    turns.reverse()
+    for edge in a.ports[out.i].outgoing.clone() {
+        a.set_source(edge, end)
+        let bends = turns.clone()
+        for bend in a.edges[edge.i].bends { bends.push(bend) }
+        a.edges[edge.i].bends = move bends
+    }
+    detach(mut a.ports[link_port.i].outgoing, link)
+    detach(mut a.ports[end.i].incoming, link)
+}
+
+/// `fixCoordinates`: moves the layer's outer ports to the graph's border.
+priv fn move_to_border(mut a: Arena, mut part: Part, layer: u64, pad: elk.options.Spacing, freedom: PortFreedom) {
+    let height = padded_size(part, pad).y
+    let highest = height
+    for node in part.layers[layer] {
+        if !a.nodes[node.i].is_external_on(.East, .West) { continue }
+        let e = a.nodes[node.i].external
+        a.nodes[node.i].at.x = if e.side == .East { part.size.x + pad.right - part.offset.x } else { -part.offset.x - pad.left }
+        if freedom != .RatioFixed && freedom != .PositionFixed { continue }
+        let y = if freedom == .RatioFixed { height * e.place - e.anchor.y } else { e.place - e.anchor.y }
+        highest = elk.util.java_max(highest, y + e.size.y)
+        a.nodes[node.i].at.y = y - pad.top - part.offset.y
+    }
+    part.size.y += highest - height
+    for node in part.layers[layer] {
+        if !a.nodes[node.i].is_external_on(.North, .South) { continue }
+        a.nodes[node.i].at.y = if a.nodes[node.i].external.side == .North { -part.offset.y - pad.top } else { part.size.y + pad.bottom - part.offset.y }
+    }
+}
+
+/// `correctSlantedEdgeSegments`.
+priv fn straighten_outer_edges(mut a: Arena, layer: Vec<NodeId>) {
+    for node in layer {
+        if !a.nodes[node.i].is_external_on(.East, .West) { continue }
+        for edge in a.connected(node) {
+            let last = a.edges[edge.i].bends.len()
+            if last == 0 { continue }
+            let source = a.edges[edge.i].source
+            let target = a.edges[edge.i].target
+            if a.ports[source.i].node == node { a.edges[edge.i].bends[0].y = a.anchor(source).y }
+            if a.ports[target.i].node == node { a.edges[edge.i].bends[last - 1].y = a.anchor(target).y }
+        }
+    }
+}
+
+/// `getExternalPortPosition`: where the port goes on its node. Also moves the node that stands for it there.
+priv fn outer_port_position(mut a: Arena, part: Part, pad: elk.options.Spacing, node: NodeId, port: elk.graph.Point) -> elk.graph.Point {
+    let e = a.nodes[node.i].external
+    let size = a.nodes[node.i].size
+    let at = a.nodes[node.i].at
+    let p = elk.graph.Point { x: at.x + size.x / 2.0, y: at.y + size.y / 2.0 }
+    match e.side {
+        .North => {
+            p.x += pad.left + part.offset.x - port.x / 2.0
+            p.y = -port.y - e.offset
+            a.nodes[node.i].at.y = -(pad.top + e.offset + part.offset.y)
+        }
+        .East => {
+            p.x = part.size.x + pad.left + pad.right + e.offset
+            p.y += pad.top + part.offset.y - port.y / 2.0
+            a.nodes[node.i].at.x = part.size.x + pad.right + e.offset - part.offset.x
+        }
+        .South => {
+            p.x += pad.left + part.offset.x - port.x / 2.0
+            p.y = part.size.y + pad.top + pad.bottom + e.offset
+            a.nodes[node.i].at.y = part.size.y + pad.bottom + e.offset - part.offset.y
+        }
+        _ => {
+            p.x = -port.x - e.offset
+            p.y += pad.top + part.offset.y - port.y / 2.0
+            a.nodes[node.i].at.x = -(pad.left + e.offset + part.offset.x)
+        }
+    }
+    p
+}

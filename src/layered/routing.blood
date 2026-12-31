@@ -8,6 +8,10 @@ priv fn measure_layers(a: Arena, mut part: Part) {
     let bottom = std.f64.NEG_INFINITY
     part.layer_sizes = []
     for k in 0..part.layers.len() {
+        if part.layers[k].is_empty() {
+            part.layer_sizes.push(elk.graph.Point {})
+            continue
+        }
         let width = 0.0
         for node in part.layers[k] {
             let margin = a.nodes[node.i].margin
@@ -20,6 +24,10 @@ priv fn measure_layers(a: Arena, mut part: Part) {
         part.layer_sizes.push(elk.graph.Point { x: width, y: end - start })
         top = elk.util.java_min(top, start)
         bottom = elk.util.java_max(bottom, end)
+    }
+    if top > bottom {
+        top = 0.0
+        bottom = 0.0
     }
     part.size.y = bottom - top
     part.offset.y -= top
@@ -67,10 +75,13 @@ priv fn route_edges(mut a: Arena, mut part: Part, settings: Settings, mut random
         let slots = channel.bend_edges(mut a, x, settings.edge_edge_between)
         if slots > 0 { x += (slots - 1).to_f64() * settings.edge_edge_between + settings.edge_node_between }
     }
+    // Layers of outer ports need no distance from others.
+    let outer = [layer.all({ n => a.nodes[n.i].is_external_on(.East, .West) }) for layer in part.layers]
     for k in 0..part.layers.len() {
         place_layer(mut a, part.layers[k], part.layer_sizes[k].x, x)
         x += part.layer_sizes[k].x
         let is_last = k + 1 == part.layers.len()
+        let apart = !is_last && !outer[k] && !outer[k + 1]
         let channel = Channel.new(settings.edge_edge_between, k + 2)
         channel.collect(a, part.layers[k], .East, mut seen)
         if !is_last { channel.collect(a, part.layers[k + 1], .West, mut seen) }
@@ -80,17 +91,18 @@ priv fn route_edges(mut a: Arena, mut part: Part, settings: Settings, mut random
             let width = (slots - 1).to_f64() * settings.edge_edge_between + settings.edge_node_between
             if !is_last {
                 width += settings.edge_node_between
-                if width < settings.node_node_between { width = settings.node_node_between }
+                if apart && width < settings.node_node_between { width = settings.node_node_between }
             }
             x += width
-        } else if !is_last {
+        } else if apart {
             x += settings.node_node_between
         }
     }
     part.size.x = x
 }
 
-/// `calculateBendPoints` for every segment. Returns the number of slots in use.
+/// `calculateBendPoints` for every segment. The first slot is at `x`, or at that height if the channel is
+/// upright. Returns the number of slots in use.
 pub fn Channel.bend_edges(c: Channel, mut a: Arena, x: f64, spacing: f64) -> u64 {
     let slots = 0u64
     let junctions: Vec<elk.graph.Point> = []
@@ -101,19 +113,19 @@ pub fn Channel.bend_edges(c: Channel, mut a: Arena, x: f64, spacing: f64) -> u64
         if segment.partner.is_some() && segment.split_by.is_none() { continue }
         let left = x + segment.slot.to_f64() * spacing
         for port in segment.ports {
-            let from = port_height(a, port)
+            let from = c.place_of(a, port)
             for edge in a.ports[port.i].outgoing.clone() {
-                let to = port_height(a, a.edges[edge.i].target)
+                let to = c.place_of(a, a.edges[edge.i].target)
                 if !((from - to).abs() > TOLERANCE) { continue }
-                bend(mut a, edge, segment.reach, elk.graph.Point { x: left, y: from }, mut junctions)
+                bend(mut a, edge, segment.reach, c.point(left, from), c.upright, mut junctions)
                 if segment.partner is .Some(partner) {
                     let crossing = c.segments[partner].reach.incoming[0]
                     let right = x + c.segments[partner].slot.to_f64() * spacing
-                    bend(mut a, edge, segment.reach, elk.graph.Point { x: left, y: crossing }, mut junctions)
-                    bend(mut a, edge, c.segments[partner].reach, elk.graph.Point { x: right, y: crossing }, mut junctions)
-                    bend(mut a, edge, c.segments[partner].reach, elk.graph.Point { x: right, y: to }, mut junctions)
+                    bend(mut a, edge, segment.reach, c.point(left, crossing), c.upright, mut junctions)
+                    bend(mut a, edge, c.segments[partner].reach, c.point(right, crossing), c.upright, mut junctions)
+                    bend(mut a, edge, c.segments[partner].reach, c.point(right, to), c.upright, mut junctions)
                 } else {
-                    bend(mut a, edge, segment.reach, elk.graph.Point { x: left, y: to }, mut junctions)
+                    bend(mut a, edge, segment.reach, c.point(left, to), c.upright, mut junctions)
                 }
             }
         }
@@ -121,14 +133,19 @@ pub fn Channel.bend_edges(c: Channel, mut a: Arena, x: f64, spacing: f64) -> u64
     slots
 }
 
+pub fn Channel.point(c: Channel, at: f64, along: f64) -> elk.graph.Point {
+    if c.upright { elk.graph.Point { x: along, y: at } } else { elk.graph.Point { x: at, y: along } }
+}
+
 /// Adds a bend point, which is also a junction point if other edges go on past it.
-priv fn bend(mut a: Arena, edge: EdgeId, reach: Reach, at: elk.graph.Point, mut junctions: Vec<elk.graph.Point>) {
+priv fn bend(mut a: Arena, edge: EdgeId, reach: Reach, at: elk.graph.Point, upright: bool, mut junctions: Vec<elk.graph.Point>) {
     a.edges[edge.i].bends.push(at)
     if junctions.contains(at) { return }
-    let inside = at.y > reach.start && at.y < reach.end
+    let place = if upright { at.x } else { at.y }
+    let inside = place > reach.start && place < reach.end
     let both = !reach.incoming.is_empty() && !reach.outgoing.is_empty()
-    let at_border = both && (is_near(at.y, reach.incoming[0], reach.outgoing[0])
-        || is_near(at.y, reach.incoming[reach.incoming.len() - 1], reach.outgoing[reach.outgoing.len() - 1]))
+    let at_border = both && (is_near(place, reach.incoming[0], reach.outgoing[0])
+        || is_near(place, reach.incoming[reach.incoming.len() - 1], reach.outgoing[reach.outgoing.len() - 1]))
     if inside || at_border {
         junctions.push(at)
         a.edges[edge.i].junctions.push(at)

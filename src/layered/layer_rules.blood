@@ -1,0 +1,96 @@
+/// Nodes that have to go to the first or last layer. The nodes for the graph's own ports get layers of their own beyond
+/// those; they are hidden while the others are assigned to layers.
+namespace elk.layered
+
+/// `LayerConstraintPreprocessor`: takes the outermost nodes out of the graph, and returns them. A node that is only
+/// connected to those on one side has to go next to them.
+priv fn hide_outermost(mut a: Arena, mut part: Part) -> Vec<NodeId> fails { elk.Error } {
+    let hidden: Vec<NodeId> = []
+    // For each node connected to hidden ones, whether any of those come before and after all others.
+    let near: Map<NodeId, (bool, bool)> = Map.new()
+    for node in part.nodes {
+        let rule = a.nodes[node.i].placed()
+        if rule != .Before && rule != .After { continue }
+        for edge in if rule == .Before { a.incoming(node) } else { a.outgoing(node) } {
+            if a.nodes[a.source_node(edge).i].kind != .External || a.nodes[a.target_node(edge).i].kind != .External {
+                fail elk.Error.InvalidGraph("An edge leads out of the first or last layer in the wrong direction.")
+            }
+        }
+        for edge in a.connected(node) {
+            let port = if a.source_node(edge) == node { a.edges[edge.i].target } else { a.edges[edge.i].source }
+            if a.source_node(edge) == node { detach(mut a.ports[port.i].incoming, edge) } else { detach(mut a.ports[port.i].outgoing, edge) }
+            let other = a.ports[port.i].node
+            if a.nodes[other.i].rule.is_some() { continue }
+            let (before, after) = near.lookup(other) ?? (false, false)
+            if rule == .Before { before = true } else { after = true }
+            near.insert(other, (before, after))
+            if !a.connected(other).is_empty() || (before && after) { continue }
+            a.nodes[other.i].rule = .Some(if before { LayerRule.First } else { LayerRule.Last })
+        }
+        hidden.push(node)
+    }
+    if !hidden.is_empty() { part.nodes = [n for n in part.nodes if !hidden.contains(n)] }
+    hidden
+}
+
+/// `LayerConstraintPostprocessor`.
+priv fn restore_outermost(mut a: Arena, mut part: Part, hidden: Vec<NodeId>) fails { elk.Error } {
+    let ruled = part.layers.any({ layer => layer.any({ n => a.nodes[n.i].placed() == .First || a.nodes[n.i].placed() == .Last }) })
+    if ruled { move_to_ends(mut a, mut part)? }
+    if hidden.is_empty() { return }
+    let first: Vec<NodeId> = []
+    let last: Vec<NodeId> = []
+    for node in hidden {
+        if a.nodes[node.i].placed() == .Before { first.push(node) } else { last.push(node) }
+        for edge in a.connected(node) {
+            // An edge between two hidden nodes was only taken from the second one.
+            if a.source_node(edge) == node {
+                let port = a.edges[edge.i].target
+                if !a.ports[port.i].incoming.contains(edge) { a.ports[port.i].incoming.push(edge) }
+            } else {
+                let port = a.edges[edge.i].source
+                if !a.ports[port.i].outgoing.contains(edge) { a.ports[port.i].outgoing.push(edge) }
+            }
+        }
+    }
+    add_first_layer(mut part, move first)
+    if !last.is_empty() { part.layers.push(move last) }
+    renumber_layers(mut a, part)
+}
+
+priv fn add_first_layer(mut part: Part, move layer: Vec<NodeId>) {
+    if layer.is_empty() { return }
+    part.layers.reverse()
+    part.layers.push(move layer)
+    part.layers.reverse()
+}
+
+/// `moveFirstAndLastNodes`. Labels of the edges that lead further out go in between.
+priv fn move_to_ends(mut a: Arena, mut part: Part) fails { elk.Error } {
+    let first_labels: Vec<NodeId> = []
+    let last_labels: Vec<NodeId> = []
+    let end = part.layers.len() - 1
+    for k in 0..part.layers.len() {
+        for node in part.layers[k].clone() {
+            let rule = a.nodes[node.i].placed()
+            if rule != .First && rule != .Last { continue }
+            let goal = if rule == .First { 0 } else { end }
+            let from = a.nodes[node.i].layer
+            part.layers[from] = [n for n in part.layers[from] if n != node]
+            part.layers[goal].push(node)
+            a.nodes[node.i].layer = goal
+            for edge in if rule == .First { a.incoming(node) } else { a.outgoing(node) } {
+                let other = if rule == .First { a.source_node(edge) } else { a.target_node(edge) }
+                if a.nodes[other.i].kind != .Label {
+                    fail elk.Error.InvalidGraph("An edge leads out of the first or last layer in the wrong direction.")
+                }
+                for j in 0..part.layers.len() { part.layers[j] = [n for n in part.layers[j] if n != other] }
+                if rule == .First { first_labels.push(other) } else { last_labels.push(other) }
+            }
+        }
+    }
+    part.layers = [layer.clone() for layer in part.layers if !layer.is_empty()]
+    add_first_layer(mut part, move first_labels)
+    if !last_labels.is_empty() { part.layers.push(move last_labels) }
+    renumber_layers(mut a, part)
+}

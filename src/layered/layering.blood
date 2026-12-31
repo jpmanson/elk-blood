@@ -1,23 +1,39 @@
 /// Phase 2 and the steps around it: assigns layers, and splits edges that span more than two.
 namespace elk.layered
 
-/// `EdgeAndLayerConstraintEdgeReverser`: a node whose edges all enter from the right and leave to the
+/// `EdgeAndLayerConstraintEdgeReverser`: edges only lead out of the first layer and into the last. And a node whose edges all enter from the right and leave to the
 /// left was drawn for the opposite direction. Its edges are turned around.
 priv fn reverse_feedback_nodes(mut a: Arena, part: Part) {
     for node in part.nodes {
-        if !a.nodes[node.i].freedom.fixes_side() || a.nodes[node.i].ports.is_empty() { continue }
+        let rule = a.nodes[node.i].placed()
+        for port in a.nodes[node.i].ports.clone() {
+            if rule == .Before {
+                for edge in a.ports[port.i].incoming.clone() {
+                    if !a.edges[edge.i].reversed && a.nodes[a.source_node(edge).i].placed() != .Before { a.reverse(edge) }
+                }
+            } else if rule == .After {
+                for edge in a.ports[port.i].outgoing.clone() {
+                    if !a.edges[edge.i].reversed && a.nodes[a.target_node(edge).i].placed() != .After { a.reverse(edge) }
+                }
+            }
+        }
+    }
+    for node in part.nodes {
+        if a.nodes[node.i].placed() != .Anywhere || !a.nodes[node.i].freedom.fixes_side() || a.nodes[node.i].ports.is_empty() { continue }
         let backwards = true
         for port in a.nodes[node.i].ports {
             let into = a.ports[port.i].incoming.len()
             let out = a.ports[port.i].outgoing.len()
             let side = a.ports[port.i].side
             if !((side == .East && into > out) || (side == .West && into < out)) { backwards = false }
+            if a.ports[port.i].outgoing.any({ e => a.nodes[a.target_node(e).i].placed() == .After }) { backwards = false }
+            if a.ports[port.i].incoming.any({ e => a.nodes[a.source_node(e).i].placed() == .Before }) { backwards = false }
         }
         if !backwards { continue }
         for k in 0..a.nodes[node.i].ports.len() {
             let port = a.nodes[node.i].ports[k]
-            for edge in a.ports[port.i].outgoing.clone() { if !a.edges[edge.i].reversed { a.reverse(edge) } }
-            for edge in a.ports[port.i].incoming.clone() { if !a.edges[edge.i].reversed { a.reverse(edge) } }
+            for edge in a.ports[port.i].outgoing.clone() { if !a.edges[edge.i].reversed && a.nodes[a.target_node(edge).i].placed() != .After { a.reverse(edge) } }
+            for edge in a.ports[port.i].incoming.clone() { if !a.edges[edge.i].reversed && a.nodes[a.source_node(edge).i].placed() != .Before { a.reverse(edge) } }
         }
     }
 }
@@ -163,6 +179,10 @@ priv fn assign_port_sides(mut a: Arena, part: Part) {
             for k in 0..a.nodes[node.i].ports.len() {
                 let port = a.nodes[node.i].ports[k]
                 if fixed && a.ports[port.i].side != .Undefined { continue }
+                if a.ports[port.i].inner is .Some(inner) {
+                    a.set_side(port, a.nodes[inner.i].external.side)
+                    continue
+                }
                 let leaves = a.ports[port.i].outgoing.len() > a.ports[port.i].incoming.len()
                 a.set_side(port, if leaves { .East } else { .West })
             }
@@ -265,10 +285,10 @@ priv fn order_fixed_ports(p: Port, q: Port, freedom: PortFreedom) -> std.Orderin
         if p.index is .Some(m) { if q.index is .Some(n) { if m != n { return m.cmp(n) } } }
     }
     match p.side {
-        .North => elk.util.order(p.at.x, q.at.x)
-        .East => elk.util.order(p.at.y, q.at.y)
-        .South => elk.util.order(q.at.x, p.at.x)
-        .West => elk.util.order(q.at.y, p.at.y)
+        .North => elk.util.order_nan_last(p.at.x, q.at.x)
+        .East => elk.util.order_nan_last(p.at.y, q.at.y)
+        .South => elk.util.order_nan_last(q.at.x, p.at.x)
+        .West => elk.util.order_nan_last(q.at.y, p.at.y)
         .Undefined => .Equal
     }
 }

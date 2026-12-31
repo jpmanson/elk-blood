@@ -8,8 +8,9 @@ namespace elk.layered
 @derive(Copy, Eq, Hash, Show) pub struct LabelId { pub i: u64 }
 
 /// What a node stands for: a node of the input, a bend of an edge that spans several layers, the
-/// horizontal part of the edges at a northern or southern port, or the labels in the middle of an edge.
-@derive(Copy, Eq) pub enum Kind { Normal, LongEdge, Lateral, Label }
+/// horizontal part of the edges at a northern or southern port, the labels in the middle of an edge, or a
+/// port of the graph itself, seen from the inside.
+@derive(Copy, Eq) pub enum Kind { Normal, LongEdge, Lateral, Label, External }
 
 /// Which part of its edge a label belongs to.
 @derive(Copy, Eq) pub enum LabelEnd { Center, Head, Tail }
@@ -21,6 +22,34 @@ namespace elk.layered
 
 pub fn PortFreedom.fixes_side(f: PortFreedom) -> bool { f != .Free }
 pub fn PortFreedom.fixes_order(f: PortFreedom) -> bool { f != .Free && f != .SideFixed }
+
+/// `LayerConstraint`: `Before` and `After` stand for `FIRST_SEPARATE` and `LAST_SEPARATE`, layers of their own at
+/// either end of the graph.
+@derive(Copy, Eq) pub enum LayerRule { Anywhere, First, Before, Last, After }
+
+/// `InLayerConstraint`.
+@derive(Copy, Eq) pub enum EndOfLayer { Neither, Top, Bottom }
+
+/// What only an `External` node has.
+@derive(Copy) pub struct External {
+    /// The side of the graph that the port is on.
+    pub side: elk.options.PortSide = .Undefined
+    /// The port of the input graph, or of a node in this arena, that the node stands for.
+    pub input: Option<elk.graph.PortId> = .None
+    pub port: Option<PortId> = .None
+    /// Size of that port, and where edges meet it. Unlike the node, neither is turned with the graph.
+    pub size: elk.graph.Point = elk.graph.Point {}
+    pub anchor: elk.graph.Point = elk.graph.Point {}
+    pub offset: f64 = 0.0
+    /// `PORT_RATIO_OR_POSITION`: its place along the side, or in the order, depending on how much is fixed.
+    pub place: f64 = 0.0
+    pub end_of_layer: EndOfLayer = .Neither
+    /// `EXT_PORT_REPLACED_DUMMY`: the northern or southern node that this one stands for within a layer.
+    pub replaces: Option<NodeId> = .None
+    /// Space between the port and its labels, and between the labels.
+    pub label_port: elk.graph.Point = elk.graph.Point { x: 1.0, y: 1.0 }
+    pub label_label: f64 = 0.0
+}
 
 pub struct Node {
     pub kind: Kind
@@ -57,6 +86,13 @@ pub struct Node {
     /// For a `Label` node, the edge whose labels it holds, and on which side of the edge they go.
     pub carries: Option<EdgeId>
     pub label_side: LabelSide
+    pub external: External
+    /// Which layers the node may go to, if that was ever decided.
+    pub rule: Option<LayerRule>
+    /// The graph that the node is in, and the one inside it, as indices into the list of levels.
+    pub level: u64
+    pub nested: Option<u64>
+    pub compound: bool
 }
 
 pub struct Port {
@@ -83,6 +119,11 @@ pub struct Port {
     pub stands_for: Option<PortId>
     /// Whether a self loop starts or ends here.
     pub looped: bool
+    /// Whether edges lead from here into the node, and the `External` node that they end at there.
+    pub inside: bool
+    pub inner: Option<NodeId>
+    /// For the port of an `External` node: whether edges lead on to the outside of the graph.
+    pub leads_out: bool
 }
 
 pub struct Edge {
@@ -113,6 +154,14 @@ pub struct Label {
     pub strategy: Option<u64>
 }
 
+/// The layer rule of a node. Without one it can go anywhere.
+pub fn Node.placed(n: Node) -> LayerRule { n.rule ?? .Anywhere }
+
+/// Whether the node stands for a port on one of the two sides given.
+pub fn Node.is_external_on(n: Node, one: elk.options.PortSide, other: elk.options.PortSide) -> bool {
+    n.kind == .External && (n.external.side == one || n.external.side == other)
+}
+
 /// Every node, port, edge and label of one layout run.
 pub struct Arena {
     pub nodes: Vec<Node>
@@ -139,7 +188,7 @@ pub fn Arena.new() -> Arena { Arena { nodes: [], ports: [], edges: [], labels: [
 
 pub fn Arena.add_node(mut a: Arena, kind: Kind, origin: Option<elk.graph.NodeId>, size: elk.graph.Point) -> NodeId {
     let node = NodeId { i: a.nodes.len() }
-    a.nodes.push(Node { kind, origin, at: elk.graph.Point {}, size, margin: elk.options.Spacing {}, labels: [], label_placement: 0, minimum: elk.graph.Point {}, ports: [], freedom: .Free, layer: 0, priority: 0, unit: .None, before: [], companions: [], alignment: .None, line_source: .None, line_target: .None, line_has_labels: false, before_label: false, carries: .None, label_side: .Below })
+    a.nodes.push(Node { kind, origin, at: elk.graph.Point {}, size, margin: elk.options.Spacing {}, labels: [], label_placement: 0, minimum: elk.graph.Point {}, ports: [], freedom: .Free, layer: 0, priority: 0, unit: .None, before: [], companions: [], alignment: .None, line_source: .None, line_target: .None, line_has_labels: false, before_label: false, carries: .None, label_side: .Below, external: External {}, rule: .None, level: 0, nested: .None, compound: false })
     node
 }
 
@@ -150,11 +199,19 @@ pub fn Arena.add_label(mut a: Arena, g: elk.graph.Graph, origin: elk.graph.Label
     label
 }
 
+/// A label that only takes up space.
+pub fn Arena.add_blank_label(mut a: Arena, size: elk.graph.Point) -> LabelId {
+    let label = LabelId { i: a.labels.len() }
+    a.labels.push(Label { origin: .None, at: elk.graph.Point {}, size, placement: .None, edge: .None, end: .Center, inline: false, strategy: .None })
+    label
+}
+
 pub fn Arena.add_port(mut a: Arena, node: NodeId, side: elk.options.PortSide) -> PortId {
     let port = PortId { i: a.ports.len() }
     let dot = elk.graph.Point {}
     a.ports.push(Port {
         origin: .None, node, labels: [], at: dot, size: dot, side, anchor: dot, anchor_given: false, dummy: .None, stands_for: .None, looped: false
+        inside: false, inner: .None, leads_out: true
         offset: .None, ratio: 0.0, index: .None, incoming: [], outgoing: []
     })
     a.nodes[node.i].ports.push(port)
@@ -294,4 +351,9 @@ pub fn Arena.ports_down(a: Arena, node: NodeId, side: elk.options.PortSide) -> V
     }
     if side == .West { found.reverse() }
     found
+}
+
+/// Whether `PORT_DUMMY` is set: a dummy node has the port's edges, or a node inside continues them.
+pub fn Arena.has_stand_in(a: Arena, port: PortId) -> bool {
+    a.ports[port.i].dummy.is_some() || a.ports[port.i].inner.is_some()
 }
