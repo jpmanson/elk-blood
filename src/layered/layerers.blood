@@ -1,0 +1,363 @@
+/// The other strategies for phase 2. `layering.blood` has the default, `NETWORK_SIMPLEX`. They all take a graph
+/// without cycles or self loops.
+namespace elk.layered
+
+priv const LAYERS_NETWORK_SIMPLEX: u64 = 0
+priv const LAYERS_LONGEST_PATH: u64 = 1
+priv const LAYERS_LONGEST_PATH_SOURCE: u64 = 2
+priv const LAYERS_COFFMAN_GRAHAM: u64 = 3
+priv const LAYERS_STRETCH_WIDTH: u64 = 5
+priv const LAYERS_MIN_WIDTH: u64 = 6
+
+/// Puts the nodes into layers, with the strategy that the settings ask for.
+priv fn choose_layers(mut a: Arena, mut part: Part, settings: Settings) fails { elk.Error } {
+    if part.nodes.is_empty() { return }
+    match settings.layering {
+        LAYERS_LONGEST_PATH => layer_by_longest_path(mut a, mut part, false)
+        LAYERS_LONGEST_PATH_SOURCE => layer_by_longest_path(mut a, mut part, true)
+        LAYERS_COFFMAN_GRAHAM => layer_by_coffman_graham(mut a, mut part, settings.layer_bound)
+        LAYERS_STRETCH_WIDTH => layer_by_stretching(mut a, mut part, settings)?
+        LAYERS_MIN_WIDTH => layer_by_least_width(mut a, mut part, settings)
+        _ => assign_layers(mut a, mut part, settings.thoroughness)
+    }
+    part.nodes.clear()
+}
+
+/// The position of each node in the part, by its index in the arena.
+priv fn places_of(a: Arena, nodes: Vec<NodeId>) -> Vec<u64> {
+    let place = Vec.filled(a.nodes.len(), 0u64)
+    for k in 0..nodes.len() { place[nodes[k].i] = k }
+    place
+}
+
+priv fn set_layers(mut a: Arena, mut part: Part, move layers: Vec<Vec<NodeId>>) {
+    part.layers = move layers
+    renumber_layers(mut a, part)
+}
+
+/// `LongestPathLayerer` and `LongestPathSourceLayerer`: as close to the last layer as possible, or to the first.
+priv fn layer_by_longest_path(mut a: Arena, mut part: Part, from_start: bool) {
+    let height = Vec.filled(a.nodes.len(), 0u64)
+    let entered = Vec.filled(a.nodes.len(), false)
+    let layers: Vec<Vec<NodeId>> = []
+    for start in part.nodes {
+        // ELK recurses here. A node gets its layer once all nodes beyond it have theirs.
+        let stack: Vec<NodeId> = [start]
+        while !stack.is_empty() {
+            let node = stack[stack.len() - 1]
+            if height[node.i] > 0 {
+                let _ = try stack.pop()
+                continue
+            }
+            let further = if from_start { [a.source_node(e) for e in a.incoming(node)] } else { [a.target_node(e) for e in a.outgoing(node)] }
+            if !entered[node.i] {
+                entered[node.i] = true
+                further.reverse()
+                for other in further { if other != node && height[other.i] == 0 { stack.push(other) } }
+                continue
+            }
+            let most = 1u64
+            for other in further { if other != node { most = std.num.max(most, height[other.i] + 1) } }
+            height[node.i] = most
+            while layers.len() < most { layers.push([]) }
+            layers[most - 1].push(node)
+            let _ = try stack.pop()
+        }
+    }
+    if !from_start { layers.reverse() }
+    set_layers(mut a, mut part, move layers)
+}
+
+/// `java.util.PriorityQueue` as elkjs has it. It matters which one: the order that `CoffmanGrahamLayerer` uses
+/// contradicts itself for some nodes.
+priv struct Heap { priv items: Vec<u64> }
+
+priv fn Heap.add(mut h: Heap, item: u64, order: (u64, u64) -> i64) {
+    let at = h.items.len()
+    h.items.push(item)
+    while at > 0 {
+        let above = (at - 1) / 2
+        if order(h.items[above], item) <= 0 { break }
+        h.items[at] = h.items[above]
+        at = above
+    }
+    h.items[at] = item
+}
+
+priv fn Heap.take(mut h: Heap, order: (u64, u64) -> i64) -> u64 {
+    let top = h.items[0]
+    let item = h.items.pop() ?? top
+    let size = h.items.len()
+    if size == 0 { return top }
+    let at = 0u64
+    while at * 2 + 1 < size {
+        let least = at * 2 + 1
+        if least + 1 < size && order(h.items[least + 1], h.items[least]) < 0 { least += 1 }
+        if order(item, h.items[least]) < 0 { break }
+        h.items[at] = h.items[least]
+        at = least
+    }
+    h.items[at] = item
+    top
+}
+
+/// `CoffmanGrahamLayerer`: at most `bound` nodes in each layer.
+priv fn layer_by_coffman_graham(mut a: Arena, mut part: Part, bound: i64) {
+    let nodes = part.nodes.clone()
+    let place = places_of(a, nodes)
+    let redundant = transitive_edges(a, nodes)
+    let into = [[place[a.source_node(e).i] for e in a.incoming(n) if !redundant[e.i]] for n in nodes]
+    let out = [[place[a.target_node(e).i] for e in a.outgoing(n) if !redundant[e.i]] for n in nodes]
+
+    // When each node was reached, and when the nodes before it were.
+    let reached = Vec.filled(nodes.len(), 0u64)
+    let before: Vec<Vec<u64>> = Vec.filled(nodes.len(), [])
+    let left = [list.len() for list in into]
+    let sources = Heap { items: [] }
+    for k in 0..nodes.len() { if left[k] == 0 { sources.add(k, { p, q => order_by_past(before, p, q) }) } }
+    let clock = 0u64
+    while !sources.items.is_empty() {
+        let k = sources.take({ p, q => order_by_past(before, p, q) })
+        reached[k] = clock
+        clock += 1
+        for other in out[k] {
+            left[other] -= 1
+            before[other].push(reached[k])
+            if left[other] == 0 { sources.add(other, { p, q => order_by_past(before, p, q) }) }
+        }
+    }
+
+    // From the last layer to the first.
+    left = [list.len() for list in out]
+    let sinks = Heap { items: [] }
+    for k in 0..nodes.len() { if left[k] == 0 { sinks.add(k, { p, q => reached[q].to_i64() - reached[p].to_i64() }) } }
+    let layers: Vec<Vec<NodeId>> = [[]]
+    let layer_of = Vec.filled(a.nodes.len(), std.u64.MAX)
+    while !sinks.items.is_empty() {
+        let k = sinks.take({ p, q => reached[q].to_i64() - reached[p].to_i64() })
+        let node = nodes[k]
+        let current = layers.len() - 1
+        let full = layers[current].len().to_i64() >= bound
+        if full || a.outgoing(node).any({ e => layer_of[a.target_node(e).i] == current }) {
+            layers.push([])
+            current += 1
+        }
+        layers[current].push(node)
+        layer_of[node.i] = current
+        for other in into[k] {
+            left[other] -= 1
+            if left[other] == 0 { sinks.add(other, { p, q => reached[q].to_i64() - reached[p].to_i64() }) }
+        }
+    }
+    layers.reverse()
+    set_layers(mut a, mut part, move layers)
+}
+
+/// `compareNodesInTopo`. For two nodes with something before them that do not differ in it, ELK says that the first
+/// is greater, whichever that is.
+priv fn order_by_past(before: Vec<Vec<u64>>, p: u64, q: u64) -> i64 {
+    let common = std.num.min(before[p].len(), before[q].len())
+    for k in 1..=common {
+        let m = before[p][before[p].len() - k]
+        let n = before[q][before[q].len() - k]
+        if m != n { return if m < n { -1 } else { 1 } }
+    }
+    if common > 0 { return 1 }
+    if p < q { -1 } else if p > q { 1 } else { 0 }
+}
+
+/// `transitiveReduction`: the edges, by index, whose ends are also connected by a longer path.
+priv fn transitive_edges(a: Arena, nodes: Vec<NodeId>) -> Vec<bool> {
+    let redundant = Vec.filled(a.edges.len(), false)
+    // The last node whose edges were followed to each node, directly or by a longer path.
+    let seen = Vec.filled(a.nodes.len(), std.u64.MAX)
+    let beyond = Vec.filled(a.nodes.len(), std.u64.MAX)
+    for start in nodes {
+        let edges = a.outgoing(start)
+        if edges.len() < 2 { continue }
+        let stack = [a.target_node(e) for e in edges]
+        while !stack.is_empty() {
+            let node = stack[stack.len() - 1]
+            let _ = try stack.pop()
+            if seen[node.i] == start.i { continue }
+            seen[node.i] = start.i
+            for edge in a.outgoing(node) {
+                let next = a.target_node(edge)
+                beyond[next.i] = start.i
+                stack.push(next)
+            }
+        }
+        for edge in edges { if beyond[a.target_node(edge).i] == start.i { redundant[edge.i] = true } }
+    }
+    redundant
+}
+
+/// How the sizes of the nodes compare to that of the smallest one, for the two strategies that limit a layer's size.
+priv struct Widths {
+    priv least: f64
+    priv most: f64
+}
+
+priv fn node_widths(a: Arena, nodes: Vec<NodeId>) -> Widths {
+    let widths = Widths { least: std.f64.INFINITY, most: std.f64.NEG_INFINITY }
+    for node in nodes {
+        if a.nodes[node.i].kind != .Normal { continue }
+        widths.least = elk.util.java_min(widths.least, a.nodes[node.i].size.y)
+        widths.most = elk.util.java_max(widths.most, a.nodes[node.i].size.y)
+    }
+    widths
+}
+
+/// `MinWidthLayerer`, by Nikolov, Tarassov and Branke, with several bounds if the options leave them open.
+priv fn layer_by_least_width(mut a: Arena, mut part: Part, settings: Settings) {
+    let unit = elk.util.java_max(1.0, node_widths(a, part.nodes).least)
+    let line = settings.edge_edge / unit
+    let nodes = part.nodes.clone()
+    let average = 0.0
+    for node in nodes { average += a.nodes[node.i].size.y / unit }
+    average /= nodes.len().to_f64()
+    nodes.sort_by({ p, q => a.outgoing(q).len().cmp(a.outgoing(p).len()) })
+    let place = places_of(a, nodes)
+    let work = LeastWidth {
+        line, average
+        width: [a.nodes[n.i].size.y / unit for n in nodes]
+        into: [[place[a.source_node(e).i] for e in a.incoming(n)] for n in nodes]
+        out: [[place[a.target_node(e).i] for e in a.outgoing(n)] for n in nodes]
+    }
+    let (first_bound, last_bound) = if settings.width_bound < 0 { (1i64, 4i64) } else { (settings.width_bound, settings.width_bound) }
+    let (first_scale, last_scale) = if settings.width_scale < 0 { (1i64, 2i64) } else { (settings.width_scale, settings.width_scale) }
+    let least = std.f64.INFINITY
+    let best: Vec<Vec<u64>> = []
+    for bound in first_bound..=last_bound {
+        for scale in first_scale..=last_scale {
+            let (width, layers) = work.layers(bound.to_f64() * average, scale.to_f64())
+            if width < least || (width == least && layers.len() < best.len()) {
+                least = width
+                best = move layers
+            }
+        }
+    }
+    best.reverse()
+    set_layers(mut a, mut part, [[nodes[k] for k in layer] for layer in best])
+}
+
+priv struct LeastWidth {
+    /// The width of an edge, and the average one of the nodes.
+    priv line: f64
+    priv average: f64
+    priv width: Vec<f64>
+    /// The nodes that edges come from and lead to, once for each edge.
+    priv into: Vec<Vec<u64>>
+    priv out: Vec<Vec<u64>>
+}
+
+/// `computeMinWidthLayering`: the width that it reaches, and the layers from last to first.
+priv fn LeastWidth.layers(w: LeastWidth, bound: f64, scale: f64) -> (f64, Vec<Vec<u64>>) {
+    let layers: Vec<Vec<u64>> = []
+    let current: Vec<u64> = []
+    let waiting = [k for k in 0..w.width.len()]
+    // How many edges of each node do not end in a finished layer yet.
+    let open = [list.len() for list in w.out]
+    let width = 0.0
+    let width_above = 0.0
+    let widest = 0.0
+    let nodes_width = 0.0
+    let passing = 0.0
+    let leaving = 0.0
+    while !waiting.is_empty() {
+        let found = waiting.find_index({ k => open[k] == 0 })
+        let last = true
+        if found is .Some(at) {
+            let k = waiting[at]
+            let _ = waiting.try_remove(at)
+            current.push(k)
+            let out = w.out[k].len().to_f64()
+            width += w.width[k] - out * w.line
+            width_above += w.into[k].len().to_f64() * w.line
+            leaving += out * w.line
+            nodes_width += w.width[k]
+            last = waiting.is_empty() || (width >= bound && w.width[k] > out * w.line) || width_above >= scale * bound
+        }
+        if !last { continue }
+        for k in current { for other in w.into[k] { open[other] -= 1 } }
+        layers.push(move current)
+        current = []
+        passing -= leaving
+        widest = elk.util.java_max(widest, passing * w.line + nodes_width)
+        passing += width_above
+        width = width_above
+        width_above = 0.0
+        leaving = 0.0
+        nodes_width = 0.0
+    }
+    (widest, move layers)
+}
+
+/// The most times that `layer_by_stretching` widens the layers.
+priv const STRETCH_LIMIT: f64 = 1.0e6
+
+/// `StretchWidthLayerer`: starts with layers as wide as the widest node, and widens them until the nodes fit.
+priv fn layer_by_stretching(mut a: Arena, mut part: Part, settings: Settings) fails { elk.Error } {
+    let widths = node_widths(a, part.nodes)
+    let nodes = part.nodes.clone()
+    let rank = Vec.filled(a.nodes.len(), 0u64)
+    let edges = 0u64
+    for node in nodes {
+        rank[node.i] = a.outgoing(node).len()
+        edges += rank[node.i]
+        for edge in a.incoming(node) { rank[node.i] = std.num.max(rank[node.i], a.outgoing(a.source_node(edge)).len()) }
+    }
+    let share = edges.to_f64() / nodes.len().to_f64()
+    nodes.sort_by({ p, q => rank[q.i].cmp(rank[p.i]) })
+    let place = places_of(a, nodes)
+    let width = [a.nodes[n.i].size.y / widths.least for n in nodes]
+    let into = [[place[a.source_node(e).i] for e in a.incoming(n)] for n in nodes]
+    let out = [a.outgoing(n).len() for n in nodes]
+    let least = elk.util.java_max(1.0, widths.least)
+    let line = settings.edge_edge / least
+    let limit = elk.util.java_max(1.0, widths.most) / least
+    // ELK never finishes if a node has no size and another does.
+    if width.any({ w => w > STRETCH_LIMIT }) {
+        fail elk.Error.InvalidGraph("The layering strategy STRETCH_WIDTH needs nodes with a size, and not too different ones.")
+    }
+
+    let layers: Vec<Vec<u64>> = [[]]
+    let waiting = [k for k in 0..nodes.len()]
+    let open = out.clone()
+    let current = 0.0
+    let above = 0.0
+    while !waiting.is_empty() {
+        let last = layers.len() - 1
+        let found = waiting.find_index({ k => open[k] == 0 })
+        let over = false
+        if found is .Some(at) {
+            let k = waiting[at]
+            let left = out[k].to_f64() * line
+            let entering = into[k].len().to_f64() * line
+            over = current - left + width[k] > limit || above + entering > limit * share * line
+            if !over {
+                layers[last].push(k)
+                let _ = waiting.try_remove(at)
+                current = current - left + width[k]
+                above += entering
+                continue
+            }
+        }
+        if !layers[last].is_empty() || found.is_none() {
+            for k in layers[last] { for other in into[k] { open[other] -= 1 } }
+            layers.push([])
+            current = above
+            above = 0.0
+        } else {
+            // Not even an empty layer can hold the node.
+            layers = [[]]
+            waiting = [k for k in 0..nodes.len()]
+            open = out.clone()
+            current = 0.0
+            above = 0.0
+            limit += 1.0
+        }
+    }
+    layers.reverse()
+    set_layers(mut a, mut part, [[nodes[k] for k in layer] for layer in layers])
+}

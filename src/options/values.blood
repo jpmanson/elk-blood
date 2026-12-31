@@ -41,6 +41,9 @@ priv fn enum_names(id: str) -> Option<Vec<str>> {
         "org.eclipse.elk.edgeRouting" => .Some("UNDEFINED POLYLINE ORTHOGONAL SPLINES".split(" "))
         "org.eclipse.elk.layered.crossingMinimization.greedySwitch.type" =>
             .Some("ONE_SIDED TWO_SIDED OFF".split(" "))
+        "org.eclipse.elk.layered.cycleBreaking.strategy" => .Some("GREEDY DEPTH_FIRST INTERACTIVE MODEL_ORDER GREEDY_MODEL_ORDER SCC_CONNECTIVITY SCC_NODE_TYPE DFS_NODE_ORDER BFS_NODE_ORDER".split(" "))
+        "org.eclipse.elk.layered.layering.strategy" => .Some("NETWORK_SIMPLEX LONGEST_PATH LONGEST_PATH_SOURCE COFFMAN_GRAHAM INTERACTIVE STRETCH_WIDTH MIN_WIDTH BF_MODEL_ORDER DF_MODEL_ORDER".split(" "))
+        "org.eclipse.elk.layered.layering.layerConstraint" => .Some("NONE FIRST FIRST_SEPARATE LAST LAST_SEPARATE".split(" "))
         "org.eclipse.elk.json.shapeCoords" => .Some("INHERIT PARENT ROOT".split(" "))
         "org.eclipse.elk.json.edgeCoords" => .Some("INHERIT CONTAINER PARENT ROOT".split(" "))
         "org.eclipse.elk.nodeSize.constraints" =>

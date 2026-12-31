@@ -121,10 +121,14 @@ priv fn prepare(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.
     reverse_feedback_nodes(mut a, level.part)
     level.loops = []
     if level.self_loops { level.loops = hide_loops(mut a, level.part, g) }
-    break_cycles(mut a, level.part, mut level.random)
+    if settings.cycles == CYCLES_DEPTH_FIRST {
+        break_cycles_depth_first(mut a, level.part)
+    } else {
+        break_cycles(mut a, level.part, mut level.random)
+    }
     if level.center_labels { insert_label_nodes(mut a, mut level.part, settings) }
     let hidden = hide_outermost(mut a, mut level.part)?
-    assign_layers(mut a, mut level.part, settings.thoroughness)
+    choose_layers(mut a, mut level.part, settings)?
     restore_outermost(mut a, mut level.part, hidden)?
     level.replaced = []
     if level.external { level.replaced = replace_upright_externals(mut a, mut level.part, level.freedom) }

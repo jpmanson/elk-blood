@@ -105,6 +105,11 @@ priv fn import_node(mut all: Imported, g: elk.graph.Graph, child: elk.graph.Node
     for label in g.nodes[child.i].labels {
         if is_visible(g.labels[label.i]) { all.arena.nodes[node.i].labels.push(all.arena.add_label(g, label)) }
     }
+    if props.has(LAYER_CONSTRAINT) {
+        all.arena.nodes[node.i].rule = .Some(match props.ordinal(LAYER_CONSTRAINT) {
+            1 => .First, 2 => .Before, 3 => .Last, 4 => .After, _ => .Anywhere
+        })
+    }
     let freedom = port_freedom(props)
     all.arena.nodes[node.i].freedom = freedom
     if freedom != .Free { all.levels[level].fixed_ports = true }

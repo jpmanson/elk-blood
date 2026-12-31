@@ -118,3 +118,67 @@ test "a loop around a whole nested node has a place on every side" {
     assert at(out, "children/0/x")? == 42.0
     assert at(out, "edges/2/sections/0/bendPoints/1/y")? == 12.0
 }
+
+test "layered moves nodes to the last layers with LONGEST_PATH, and breaks cycles depth first" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.layering.strategy":"LONGEST_PATH","elk.layered.cycleBreaking.strategy":"DEPTH_FIRST"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"ac","sources":["a"],"targets":["c"]},{"id":"bd","sources":["b"],"targets":["d"]},{"id":"cd","sources":["c"],"targets":["d"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"ae","sources":["a"],"targets":["e"]},{"id":"fa","sources":["f"],"targets":["a"]}]}"#)?)?
+    assert at(out, "width")? == 264.0
+    assert at(out, "height")? == 125.0
+    assert at(out, "children/1/x")? == 122.0
+    assert at(out, "children/1/y")? == 83.0
+    assert at(out, "children/3/x")? == 172.0
+    assert at(out, "children/3/y")? == 84.66666666666667
+    assert at(out, "children/4/x")? == 222.0
+    assert at(out, "children/4/y")? == 74.66666666666667
+}
+
+test "layered limits the nodes of a layer with COFFMAN_GRAHAM" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.layering.strategy":"COFFMAN_GRAHAM","elk.layered.layering.coffmanGraham.layerBound":1},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"ac","sources":["a"],"targets":["c"]},{"id":"bd","sources":["b"],"targets":["d"]},{"id":"cd","sources":["c"],"targets":["d"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"ae","sources":["a"],"targets":["e"]},{"id":"fa","sources":["f"],"targets":["a"]}]}"#)?)?
+    assert at(out, "width")? == 314.0
+    assert at(out, "height")? == 100.0
+    assert at(out, "children/1/x")? == 172.0
+    assert at(out, "children/1/y")? == 58.0
+    assert at(out, "children/3/x")? == 222.0
+    assert at(out, "children/3/y")? == 59.66666666666667
+    assert at(out, "children/4/x")? == 272.0
+    assert at(out, "children/4/y")? == 49.66666666666667
+}
+
+test "layered keeps layers narrow with MIN_WIDTH" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.layering.strategy":"MIN_WIDTH","elk.layered.layering.minWidth.upperBoundOnWidth":1},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"ac","sources":["a"],"targets":["c"]},{"id":"bd","sources":["b"],"targets":["d"]},{"id":"cd","sources":["c"],"targets":["d"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"ae","sources":["a"],"targets":["e"]},{"id":"fa","sources":["f"],"targets":["a"]}]}"#)?)?
+    assert at(out, "width")? == 314.0
+    assert at(out, "height")? == 100.0
+    assert at(out, "children/1/x")? == 172.0
+    assert at(out, "children/1/y")? == 58.0
+    assert at(out, "children/3/x")? == 222.0
+    assert at(out, "children/3/y")? == 59.66666666666667
+    assert at(out, "children/4/x")? == 272.0
+    assert at(out, "children/4/y")? == 49.66666666666667
+}
+
+test "layered widens layers step by step with STRETCH_WIDTH" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.layering.strategy":"STRETCH_WIDTH"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"ac","sources":["a"],"targets":["c"]},{"id":"bd","sources":["b"],"targets":["d"]},{"id":"cd","sources":["c"],"targets":["d"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"ae","sources":["a"],"targets":["e"]},{"id":"fa","sources":["f"],"targets":["a"]}]}"#)?)?
+    assert at(out, "width")? == 314.0
+    assert at(out, "height")? == 100.0
+    assert at(out, "children/1/x")? == 172.0
+    assert at(out, "children/1/y")? == 58.0
+    assert at(out, "children/3/x")? == 222.0
+    assert at(out, "children/3/y")? == 59.66666666666667
+    assert at(out, "children/4/x")? == 272.0
+    assert at(out, "children/4/y")? == 49.66666666666667
+}
+
+test "layered gives LAST_SEPARATE nodes a layer of their own" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.layering.strategy":"NETWORK_SIMPLEX"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30,"layoutOptions":{"elk.layered.layering.layerConstraint":"LAST_SEPARATE"}},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"ac","sources":["a"],"targets":["c"]},{"id":"cd","sources":["c"],"targets":["d"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"ae","sources":["a"],"targets":["e"]},{"id":"fa","sources":["f"],"targets":["a"]}]}"#)?)?
+    assert at(out, "width")? == 314.0
+    assert at(out, "height")? == 100.0
+    assert at(out, "children/1/x")? == 272.0
+    assert at(out, "children/1/y")? == 58.0
+    assert at(out, "children/3/x")? == 172.0
+    assert at(out, "children/3/y")? == 33.0
+    assert at(out, "children/4/x")? == 222.0
+    assert at(out, "children/4/y")? == 23.0
+}
+
+test "STRETCH_WIDTH refuses nodes without a size instead of running forever" {
+    assert failure(r#"{"id":"r","layoutOptions":{"elk.layered.layering.strategy":"STRETCH_WIDTH"},"children":[{"id":"a","width":10,"height":10},{"id":"b"}],"edges":[{"id":"1","sources":["a"],"targets":["b"]}]}"#).starts_with("Error.InvalidGraph")
+}

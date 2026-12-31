@@ -6,6 +6,7 @@
 // LOOPS=1 adds self loops, and options that place them.
 // NESTED=ports puts graphs with ports of their own inside nodes, and leads edges from there to their inner nodes.
 // NESTED=tree also lays out most of those together with the graph around them, and adds edges between any levels.
+// STRATEGIES=1 adds other strategies for cycles and layers, and nodes that have to go to the first or last layer.
 // DENSE=1 prints equally sized, densely connected rows of nodes instead. Their edges often need split segments.
 const count = +(process.argv[2] ?? 1000);
 let state = +(process.argv[3] ?? 1);
@@ -31,6 +32,7 @@ const sizeOptions = ['DEFAULT_MINIMUM_SIZE', 'MINIMUM_SIZE_ACCOUNTS_FOR_PADDING'
   'PORTS_OVERHANG', 'UNIFORM_PORT_SPACING', 'SPACE_EFFICIENT_PORT_LABELS', 'FORCE_TABULAR_NODE_LABELS', 'ASYMMETRICAL'];
 
 const nested = process.env.NESTED;
+const withStrategies = !!process.env.STRATEGIES;
 const withLoops = !!process.env.LOOPS;
 const withEdgeLabels = !!process.env.EDGE_LABELS;
 const strategies = ['MEDIAN_LAYER', 'TAIL_LAYER', 'HEAD_LAYER', 'SPACE_EFFICIENT_LAYER', 'WIDEST_LAYER', 'CENTER_LAYER'];
@@ -132,12 +134,23 @@ function options() {
     if (chance(0.5)) o['elk.layered.edgeLabels.centerLabelPlacementStrategy'] = pick(strategies);
   }
   if (withLoops) spacing(0.3, 'elk.spacing.nodeSelfLoop');
+  if (withStrategies) {
+    delete o['elk.nodeSize.fixedGraphSize'];
+    if (chance(0.4)) o['elk.layered.cycleBreaking.strategy'] = 'DEPTH_FIRST';
+    if (chance(0.8)) o['elk.layered.layering.strategy'] = pick(['LONGEST_PATH', 'LONGEST_PATH_SOURCE', 'COFFMAN_GRAHAM', 'STRETCH_WIDTH', 'MIN_WIDTH']);
+    if (chance(0.7)) o['elk.layered.layering.coffmanGraham.layerBound'] = int(1, 5);
+    if (chance(0.5)) o['elk.layered.layering.minWidth.upperBoundOnWidth'] = int(-1, 6);
+    if (chance(0.5)) o['elk.layered.layering.minWidth.upperLayerEstimationScalingFactor'] = int(-1, 4);
+  }
   return o;
 }
 function graph(n) {
   let ids = 0;
   const same = chance(0.3), priorities = chance(0.2), skips = chance(0.05);
-  const size = () => same ? 30 : chance(0.05) ? 0 : chance(0.8) ? int(1, 120) : next() * 120;
+  const extent = () => same ? 30 : chance(0.05) ? 0 : chance(0.8) ? int(1, 120) : next() * 120;
+  // elkjs does not finish with STRETCH_WIDTH if nodes have no size.
+  const size = () => withStrategies ? Math.max(1, extent()) : extent();
+  const ruled = withStrategies && chance(0.3);
   function level(id, depth) {
     const own = options();
     const direction = own['elk.direction'] ?? ((own['elk.aspectRatio'] ?? 1.6) >= 1 ? 'RIGHT' : 'DOWN');
@@ -149,6 +162,7 @@ function graph(n) {
       const o = {};
       if (priorities && chance(0.3)) o['elk.priority'] = int(-2, 5);
       if (skips && chance(0.1)) o['elk.noLayout'] = true;
+      if (ruled && chance(0.2)) o['elk.layered.layering.layerConstraint'] = pick(['NONE', 'FIRST', 'FIRST_SEPARATE', 'LAST', 'LAST_SEPARATE']);
       if (Object.keys(o).length) child.layoutOptions = o;
       if (withPorts && chance(0.2)) { child.x = int(-50, 200); child.y = next() * 200; }
       if (withPorts && chance(portShare)) addPorts(child, direction, p => `${p}${n}_${ids++}`);
@@ -211,7 +225,7 @@ function repair(node) {
 
 /** Gives a nested graph a size, and mostly ports with edges to its children. */
 function nest(graph, direction, newId) {
-  if (chance(0.7)) { graph.width = int(1, 200); graph.height = int(1, 200); }
+  if (chance(0.7) || withStrategies) { graph.width = int(1, 200); graph.height = int(1, 200); }
   if (chance(0.25)) return;
   if (withPorts || chance(0.3)) addPorts(graph, direction, newId);
   else graph.ports = Array.from({ length: int(1, 4) }, () => ({ id: newId('p'), width: pick([0, 5, 10]), height: pick([0, 5, 10]) }));

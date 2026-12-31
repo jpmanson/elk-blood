@@ -7,11 +7,11 @@ priv fn reverse_feedback_nodes(mut a: Arena, part: Part) {
     for node in part.nodes {
         let rule = a.nodes[node.i].placed()
         for port in a.nodes[node.i].ports.clone() {
-            if rule == .Before {
+            if rule == .Before || rule == .First {
                 for edge in a.ports[port.i].incoming.clone() {
                     if !a.edges[edge.i].reversed && a.nodes[a.source_node(edge).i].placed() != .Before { a.reverse(edge) }
                 }
-            } else if rule == .After {
+            } else if rule == .After || rule == .Last {
                 for edge in a.ports[port.i].outgoing.clone() {
                     if !a.edges[edge.i].reversed && a.nodes[a.target_node(edge).i].placed() != .After { a.reverse(edge) }
                 }
@@ -26,8 +26,8 @@ priv fn reverse_feedback_nodes(mut a: Arena, part: Part) {
             let out = a.ports[port.i].outgoing.len()
             let side = a.ports[port.i].side
             if !((side == .East && into > out) || (side == .West && into < out)) { backwards = false }
-            if a.ports[port.i].outgoing.any({ e => a.nodes[a.target_node(e).i].placed() == .After }) { backwards = false }
-            if a.ports[port.i].incoming.any({ e => a.nodes[a.source_node(e).i].placed() == .Before }) { backwards = false }
+            if a.ports[port.i].outgoing.any({ e => a.nodes[a.target_node(e).i].placed() == .Last || a.nodes[a.target_node(e).i].placed() == .After }) { backwards = false }
+            if a.ports[port.i].incoming.any({ e => a.nodes[a.source_node(e).i].placed() == .First || a.nodes[a.source_node(e).i].placed() == .Before }) { backwards = false }
         }
         if !backwards { continue }
         for k in 0..a.nodes[node.i].ports.len() {

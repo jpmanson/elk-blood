@@ -94,3 +94,39 @@ priv fn break_cycles(mut a: Arena, part: Part, mut random: elk.util.Random) {
         }
     }
 }
+
+/// `DepthFirstCycleBreaker`: reverses the edges that lead back to a node on the path to them.
+priv fn break_cycles_depth_first(mut a: Arena, part: Part) {
+    let visited = Vec.filled(a.nodes.len(), false)
+    let active = Vec.filled(a.nodes.len(), false)
+    let backwards: Vec<EdgeId> = []
+    let starts = [n for n in part.nodes if a.incoming(n).is_empty()]
+    for node in part.nodes { starts.push(node) }
+    for start in starts {
+        if visited[start.i] { continue }
+        visited[start.i] = true
+        active[start.i] = true
+        // The path to the current node, and which of its edges comes next.
+        let path: Vec<(NodeId, Vec<EdgeId>, u64)> = [(start, a.outgoing(start), 0u64)]
+        while !path.is_empty() {
+            let top = path.len() - 1
+            let (node, edges, next) = path[top].clone()
+            if next == edges.len() {
+                active[node.i] = false
+                let _ = try path.pop()
+                continue
+            }
+            path[top].2 += 1
+            let target = a.target_node(edges[next])
+            if target == node { continue }
+            if active[target.i] {
+                backwards.push(edges[next])
+            } else if !visited[target.i] {
+                visited[target.i] = true
+                active[target.i] = true
+                path.push((target, a.outgoing(target), 0u64))
+            }
+        }
+    }
+    for edge in backwards { a.reverse(edge) }
+}

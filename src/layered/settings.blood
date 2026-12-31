@@ -1,6 +1,12 @@
 /// The options ELK Layered reads, and a check for those this port does not handle.
 namespace elk.layered
 
+priv const CYCLE_BREAKING: str = "org.eclipse.elk.layered.cycleBreaking.strategy"
+priv const LAYERING: str = "org.eclipse.elk.layered.layering.strategy"
+priv const LAYER_CONSTRAINT: str = "org.eclipse.elk.layered.layering.layerConstraint"
+priv const LAYER_BOUND: str = "org.eclipse.elk.layered.layering.coffmanGraham.layerBound"
+priv const WIDTH_BOUND: str = "org.eclipse.elk.layered.layering.minWidth.upperBoundOnWidth"
+priv const WIDTH_SCALE: str = "org.eclipse.elk.layered.layering.minWidth.upperLayerEstimationScalingFactor"
 priv const THOROUGHNESS: str = "org.eclipse.elk.layered.thoroughness"
 priv const NODE_NODE_BETWEEN: str = "org.eclipse.elk.layered.spacing.nodeNodeBetweenLayers"
 priv const EDGE_NODE_BETWEEN: str = "org.eclipse.elk.layered.spacing.edgeNodeBetweenLayers"
@@ -53,15 +59,12 @@ org.eclipse.elk.layered.crossingMinimization.forceNodeModelOrder false
 org.eclipse.elk.layered.crossingMinimization.greedySwitchHierarchical.type OFF
 org.eclipse.elk.layered.crossingMinimization.semiInteractive false
 org.eclipse.elk.layered.crossingMinimization.strategy LAYER_SWEEP
-org.eclipse.elk.layered.cycleBreaking.strategy GREEDY
 org.eclipse.elk.layered.directionCongruency READING_DIRECTION
 org.eclipse.elk.layered.feedbackEdges false
 org.eclipse.elk.layered.generatePositionAndLayerIds false
 org.eclipse.elk.layered.highDegreeNodes.treatment false
 org.eclipse.elk.layered.layerUnzipping.strategy NONE
-org.eclipse.elk.layered.layering.layerConstraint NONE
 org.eclipse.elk.layered.layering.nodePromotion.strategy NONE
-org.eclipse.elk.layered.layering.strategy NETWORK_SIMPLEX
 org.eclipse.elk.layered.mergeEdges false
 org.eclipse.elk.layered.nodePlacement.bk.edgeStraightening IMPROVE_STRAIGHTNESS
 org.eclipse.elk.layered.nodePlacement.bk.fixedAlignment NONE
@@ -73,6 +76,12 @@ org.eclipse.elk.layered.wrapping.strategy OFF
 
 priv const HANDLED: str = """
 org.eclipse.elk.layered.thoroughness
+org.eclipse.elk.layered.cycleBreaking.strategy
+org.eclipse.elk.layered.layering.strategy
+org.eclipse.elk.layered.layering.layerConstraint
+org.eclipse.elk.layered.layering.coffmanGraham.layerBound
+org.eclipse.elk.layered.layering.minWidth.upperBoundOnWidth
+org.eclipse.elk.layered.layering.minWidth.upperLayerEstimationScalingFactor
 org.eclipse.elk.layered.spacing.nodeNodeBetweenLayers
 org.eclipse.elk.layered.spacing.edgeNodeBetweenLayers
 org.eclipse.elk.layered.spacing.edgeEdgeBetweenLayers
@@ -93,6 +102,8 @@ priv const HIERARCHY_HANDLING: str = "org.eclipse.elk.hierarchyHandling"
 priv const HIERARCHICAL_SWEEPINESS: str = "org.eclipse.elk.layered.crossingMinimization.hierarchicalSweepiness"
 priv const MERGE_HIERARCHY_EDGES: str = "org.eclipse.elk.layered.mergeHierarchyEdges"
 priv const INCLUDE_CHILDREN: u64 = 1
+
+priv const CYCLES_DEPTH_FIRST: u64 = 1
 
 priv const GREEDY_SWITCH_ONE_SIDED: u64 = 0
 priv const GREEDY_SWITCH_OFF: u64 = 2
@@ -146,6 +157,12 @@ pub struct Settings {
     priv label_layers: u64
     priv aspect: f64
     priv thoroughness: i64
+    /// The strategies for the first two phases, and what the second one's need.
+    priv cycles: u64
+    priv layering: u64
+    priv layer_bound: i64
+    priv width_bound: i64
+    priv width_scale: i64
     priv seed: i64
     priv separate: bool
     /// How the ports of the graph itself are labelled, and whether their labels count for its size.
@@ -166,6 +183,10 @@ priv fn read_settings(props: elk.options.Props, owner: str) -> Settings fails { 
     if props.has(elk.options.EDGE_ROUTING) && routing != elk.options.EDGE_ROUTING_ORTHOGONAL {
         fail elk.Error.Unsupported("Only orthogonal edge routing is ported (on '$owner').")
     }
+    let cycles = props.ordinal(CYCLE_BREAKING)
+    let layering = props.ordinal(LAYERING)
+    if cycles > CYCLES_DEPTH_FIRST { fail elk.Error.Unsupported("This cycle breaking strategy is not ported yet (on '$owner').") }
+    if layering == 4 || layering > LAYERS_MIN_WIDTH { fail elk.Error.Unsupported("This layering strategy is not ported yet (on '$owner').") }
     let aspect = props.double(elk.options.ASPECT_RATIO, LAYERED_ASPECT_RATIO)
     let direction = props.direction()
     if direction == .Undefined { direction = if aspect >= 1.0 { .Right } else { .Down } }
@@ -198,6 +219,10 @@ priv fn read_settings(props: elk.options.Props, owner: str) -> Settings fails { 
         label_port: props.double(elk.options.SPACING_LABEL_PORT_VERTICAL, 1.0)
         label_sides: if props.has(EDGE_LABEL_SIDES) { props.ordinal(EDGE_LABEL_SIDES) } else { SMART_DOWN }
         label_layers: props.ordinal(EDGE_LABEL_LAYERS)
+        cycles, layering
+        layer_bound: props.int(LAYER_BOUND, std.i32.MAX.to_i64())
+        width_bound: props.int(WIDTH_BOUND, 4)
+        width_scale: props.int(WIDTH_SCALE, 2)
         thoroughness: props.int(THOROUGHNESS, 7)
         seed: props.int(elk.options.RANDOM_SEED, 1)
         separate: !props.has(SEPARATE_COMPONENTS) || props.flag(SEPARATE_COMPONENTS)

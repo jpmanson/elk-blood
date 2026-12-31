@@ -35,8 +35,7 @@ priv fn hide_outermost(mut a: Arena, mut part: Part) -> Vec<NodeId> fails { elk.
 
 /// `LayerConstraintPostprocessor`.
 priv fn restore_outermost(mut a: Arena, mut part: Part, hidden: Vec<NodeId>) fails { elk.Error } {
-    let ruled = part.layers.any({ layer => layer.any({ n => a.nodes[n.i].placed() == .First || a.nodes[n.i].placed() == .Last }) })
-    if ruled { move_to_ends(mut a, mut part)? }
+    if !part.layers.is_empty() { move_to_ends(mut a, mut part)? }
     if hidden.is_empty() { return }
     let first: Vec<NodeId> = []
     let last: Vec<NodeId> = []
@@ -85,6 +84,8 @@ priv fn move_to_ends(mut a: Arena, mut part: Part) fails { elk.Error } {
                     fail elk.Error.InvalidGraph("An edge leads out of the first or last layer in the wrong direction.")
                 }
                 for j in 0..part.layers.len() { part.layers[j] = [n for n in part.layers[j] if n != other] }
+                // A node that moved to a later layer comes up again there.
+                if first_labels.contains(other) || last_labels.contains(other) { continue }
                 if rule == .First { first_labels.push(other) } else { last_labels.push(other) }
             }
         }

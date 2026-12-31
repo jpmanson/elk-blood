@@ -4,7 +4,7 @@ namespace elk.layered
 /// Stands for ports that have no position because they do not face the layer.
 priv const NOWHERE: u64 = std.u64.MAX
 
-/// Runs after crossing minimization, when the order of each node's ports is already fixed.
+/// Runs after crossing minimization, which mostly fixes the order of each node's ports.
 priv fn switch_greedily(mut a: Arena, mut part: Part, mut random: elk.util.Random) fails { elk.Error } {
     if is_trivial(part) { return }
     let _ = random.next_long()
@@ -12,6 +12,9 @@ priv fn switch_greedily(mut a: Arena, mut part: Part, mut random: elk.util.Rando
     let count = part.layers.len()
     let improved = true
     let counter = CrossingCounter.new(a, part.layers)
+    // The order of ports is still open if ELK could not count the crossings of any layout.
+    let loose = part.layers.any({ layer => layer.any({ n => !a.nodes[n.i].freedom.fixes_order() }) })
+    let port_counter = CrossingCounter.new(a, part.layers)
     while improved {
         improved = false
         for step in 0..count {
@@ -22,9 +25,77 @@ priv fn switch_greedily(mut a: Arena, mut part: Part, mut random: elk.util.Rando
                 improved = true
                 if step == 0 { break }
             }
+            if loose && switch_ports(mut a, part.layers, layer, forward, mut port_counter) { improved = true }
         }
         forward = !forward
     }
+    if loose {
+        for layer in part.layers {
+            for node in layer { if !a.nodes[node.i].freedom.fixes_order() { a.nodes[node.i].freedom = .OrderFixed } }
+        }
+        sort_owners_of_dummies(mut a, part.layers)
+    }
+}
+
+/// `GreedyPortDistributor`: swaps neighbouring ports on the side that the sweep comes from. Whether that helped.
+priv fn switch_ports(mut a: Arena, layers: Vec<Vec<NodeId>>, layer: u64, forward: bool, mut counter: CrossingCounter) -> bool {
+    let side: elk.options.PortSide = if forward { .West } else { .East }
+    let limit = 0u64
+    if if forward { layer > 0 } else { layer + 1 < layers.len() } {
+        let left = if forward { layer - 1 } else { layer }
+        limit = counter.number_between(a, layers[left], layers[left + 1]).len()
+    } else {
+        limit = counter.number_side(a, layers[layer], side).len()
+    }
+    let improved = false
+    for node in layers[layer] {
+        if a.nodes[node.i].freedom.fixes_order() { continue }
+        let ports = a.ports_down(node, side)
+        let again = true
+        while again {
+            again = false
+            for k in 1..ports.len() {
+                let upper = ports[k - 1]
+                let lower = ports[k]
+                if !swap_helps(a, mut counter, upper, lower, limit) { continue }
+                swap_port_positions(mut counter, upper, lower)
+                ports.swap(k - 1, k)
+                let i = a.nodes[node.i].ports.find_index({ p => p == upper }) ?? 0
+                let j = a.nodes[node.i].ports.find_index({ p => p == lower }) ?? 0
+                a.nodes[node.i].ports.swap(i, j)
+                improved = true
+                again = true
+            }
+        }
+    }
+    improved
+}
+
+priv fn swap_port_positions(mut counter: CrossingCounter, one: PortId, other: PortId) {
+    let old = counter.position[one.i]
+    counter.position[one.i] = counter.position[other.i]
+    counter.position[other.i] = old
+}
+
+/// `countCrossingsBetweenPortsInBothOrders`.
+priv fn swap_helps(a: Arena, mut counter: CrossingCounter, upper: PortId, lower: PortId, limit: u64) -> bool {
+    let ports: Vec<PortId> = []
+    let known: Set<u64> = Set.new()
+    for port in [upper, lower] {
+        if known.insert(counter.position[port.i]) { ports.push(port) }
+        for edge in a.port_edges(port) {
+            let other = a.opposite_port(edge, port)
+            if other != port && known.insert(counter.position[other.i]) { ports.push(other) }
+        }
+    }
+    counter.confused = false
+    ports.sort_by({ p, q => counter.position[p.i].cmp(counter.position[q.i]) })
+    let before = counter.count_on_ports(a, ports, limit)
+    swap_port_positions(mut counter, upper, lower)
+    ports.sort_by({ p, q => counter.position[p.i].cmp(counter.position[q.i]) })
+    let after = counter.count_on_ports(a, ports, limit)
+    swap_port_positions(mut counter, upper, lower)
+    before > after && !counter.confused
 }
 
 /// An edge end in a neighbouring layer. `same` counts it and the following ones at the same port.
@@ -38,6 +109,9 @@ pub struct SwitchJudge {
     /// Whether edges stay within the layer, on either side.
     priv loops_west: bool
     priv loops_east: bool
+    /// How many ports the layer has on either side.
+    priv ports_west: u64
+    priv ports_east: u64
     /// For northern and southern ports, their place along the side from left to right.
     priv along: Map<PortId, u64>
 }
@@ -46,7 +120,7 @@ pub fn SwitchJudge.new(a: Arena, layers: Vec<Vec<NodeId>>, layer: u64, mut count
     let position = Vec.filled(a.ports.len(), NOWHERE)
     if layer > 0 { number_ports(a, layers[layer - 1], .East, mut position) }
     if layer + 1 < layers.len() { number_ports(a, layers[layer + 1], .West, mut position) }
-    let judge = SwitchJudge { west: Map.new(), east: Map.new(), loops_west: false, loops_east: false, along: Map.new() }
+    let judge = SwitchJudge { west: Map.new(), east: Map.new(), loops_west: false, loops_east: false, ports_west: 0, ports_east: 0, along: Map.new() }
     for node in layers[layer] {
         for side in [elk.options.PortSide.North, elk.options.PortSide.South] {
             let ports = a.ports_along(node, side)
@@ -55,13 +129,13 @@ pub fn SwitchJudge.new(a: Arena, layers: Vec<Vec<NodeId>>, layer: u64, mut count
         judge.west.insert(node, adjacencies(a, node, .West, position))
         judge.east.insert(node, adjacencies(a, node, .East, position))
         for port in a.nodes[node.i].ports {
-            if a.ports[port.i].outgoing.any({ e => a.is_in_layer(e) }) {
+            if a.port_edges(port).any({ e => a.is_in_layer(e) }) {
                 if a.ports[port.i].side == .West { judge.loops_west = true } else { judge.loops_east = true }
             }
         }
     }
-    let _ = counter.number_side(a, layers[layer], .West)
-    let _ = counter.number_side(a, layers[layer], .East)
+    judge.ports_west = counter.number_side(a, layers[layer], .West).len()
+    judge.ports_east = counter.number_side(a, layers[layer], .East).len()
     judge
 }
 
@@ -107,9 +181,10 @@ pub fn SwitchJudge.switch_neighbours(j: SwitchJudge, a: Arena, mut layer: Vec<No
         if must_stay(a, upper, lower) { continue }
         let gain = crossing_gain(j.west, upper, lower)? + crossing_gain(j.east, upper, lower)?
         gain += j.lateral_gain(a, upper, lower)
-        if j.loops_west { gain += loop_gain(a, mut counter, upper, lower, .West) }
-        if j.loops_east { gain += loop_gain(a, mut counter, upper, lower, .East) }
-        if gain > 0 {
+        counter.confused = false
+        if j.loops_west { gain += loop_gain(a, mut counter, upper, lower, .West, j.ports_west) }
+        if j.loops_east { gain += loop_gain(a, mut counter, upper, lower, .East, j.ports_east) }
+        if gain > 0 && !counter.confused {
             if j.loops_west { swap_positions(a, mut counter, upper, lower, .West) }
             if j.loops_east { swap_positions(a, mut counter, upper, lower, .East) }
             layer.swap(k - 1, k)
@@ -214,20 +289,20 @@ priv fn fail_unplaced() -> i64 fails { elk.Error } {
 }
 
 /// `countInLayerCrossingsBetweenNodesInBothOrders`.
-priv fn loop_gain(a: Arena, mut counter: CrossingCounter, upper: NodeId, lower: NodeId, side: elk.options.PortSide) -> i64 {
+priv fn loop_gain(a: Arena, mut counter: CrossingCounter, upper: NodeId, lower: NodeId, side: elk.options.PortSide, limit: u64) -> i64 {
     let ports: Vec<PortId> = []
-    let known: Set<PortId> = Set.new()
+    // An edge can lead to a port on the other side of the layer. ELK leaves out ports with the same position.
+    let known: Set<u64> = Set.new()
     for node in [upper, lower] {
         for port in a.ports_down(node, side) {
             for edge in a.port_edges(port) {
-                if known.insert(port) { ports.push(port) }
+                if known.insert(counter.position[port.i]) { ports.push(port) }
                 let other = a.opposite_port(edge, port)
-                if a.is_in_layer(edge) && known.insert(other) { ports.push(other) }
+                if a.is_in_layer(edge) && known.insert(counter.position[other.i]) { ports.push(other) }
             }
         }
     }
     ports.sort_by({ p, q => counter.position[p.i].cmp(counter.position[q.i]) })
-    let limit = if ports.is_empty() { 0 } else { counter.position[ports[ports.len() - 1].i] + 1 }
     let before = counter.count_in_layer(a, ports, limit)
     swap_positions(a, mut counter, upper, lower, side)
     ports.sort_by({ p, q => counter.position[p.i].cmp(counter.position[q.i]) })

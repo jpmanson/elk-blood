@@ -106,6 +106,12 @@ pub fn CrossingCounter.count(mut c: CrossingCounter, a: Arena, layers: Vec<Vec<N
 
 /// `countCrossingsBetweenLayers`: takes the ports in a circle, down the left side and up the right one.
 pub fn CrossingCounter.count_between(mut c: CrossingCounter, a: Arena, left: Vec<NodeId>, right: Vec<NodeId>) -> u64 {
+    let ports = c.number_between(a, left, right)
+    c.count_on_ports(a, ports, ports.len())
+}
+
+/// `initPortPositionsCounterClockwise`.
+pub fn CrossingCounter.number_between(mut c: CrossingCounter, a: Arena, left: Vec<NodeId>, right: Vec<NodeId>) -> Vec<PortId> {
     let ports: Vec<PortId> = []
     for node in left { for port in a.ports_down(node, .East) { ports.push(port) } }
     for back in 0..right.len() {
@@ -113,7 +119,12 @@ pub fn CrossingCounter.count_between(mut c: CrossingCounter, a: Arena, left: Vec
         for k in 0..near.len() { ports.push(near[near.len() - 1 - k]) }
     }
     for k in 0..ports.len() { c.position[ports[k].i] = k }
-    let tree = RankTree.new(ports.len())
+    ports
+}
+
+/// `countCrossingsOnPorts`, for ports in the order of their positions.
+pub fn CrossingCounter.count_on_ports(mut c: CrossingCounter, a: Arena, ports: Vec<PortId>, limit: u64) -> u64 {
+    let tree = RankTree.new(limit)
     let total = 0u64
     for port in ports {
         let here = c.position[port.i]
@@ -122,7 +133,7 @@ pub fn CrossingCounter.count_between(mut c: CrossingCounter, a: Arena, left: Vec
         for edge in a.port_edges(port) {
             let end = c.position[a.opposite_port(edge, port).i]
             if end <= here { continue }
-            if end > ports.len() { c.confused = true }
+            if end > limit { c.confused = true }
             total += tree.below(end)
             ends.push(end)
         }
@@ -149,12 +160,14 @@ pub fn CrossingCounter.count_beside(mut c: CrossingCounter, a: Arena, layer: Vec
     c.count_in_layer(a, ports, ports.len())
 }
 
-/// `countInLayerCrossingsOnPorts`, for ports in the order of their positions, which are below `limit`.
+/// `countInLayerCrossingsOnPorts`, for ports in the order of their positions. For positions from `limit` on,
+/// elkjs calculates with `NaN`.
 pub fn CrossingCounter.count_in_layer(mut c: CrossingCounter, a: Arena, ports: Vec<PortId>, limit: u64) -> u64 {
     let tree = RankTree.new(limit)
     let total = 0u64
     for port in ports {
         let here = c.position[port.i]
+        if here >= limit { c.confused = true }
         tree.remove_all(here)
         let ends: Vec<u64> = []
         let leaving = 0u64
