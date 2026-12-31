@@ -1,0 +1,139 @@
+/// `ElkGraphImporter` for flat graphs, and `ElkGraphLayoutTransferrer`, its inverse.
+namespace elk.layered
+
+priv fn has_visible_label(g: elk.graph.Graph, labels: Vec<elk.graph.LabelId>) -> bool {
+    for label in labels {
+        if !g.labels[label.i].props.flag(elk.options.NO_LAYOUT) { return true }
+    }
+    false
+}
+
+/// Refuses graphs that need features outside this port's reach.
+priv fn check_graph(g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Error } {
+    let allowed = Allowed.new()
+    let top = g.nodes[parent.i].id
+    check_options(allowed, g.nodes[parent.i].props, top)?
+    if !g.nodes[parent.i].ports.is_empty() {
+        fail elk.Error.Unsupported("Ports on a laid out graph are not ported yet ('$top').")
+    }
+    if !g.nodes[parent.i].labels.is_empty() && g.nodes[parent.i].props.has("org.eclipse.elk.nodeLabels.placement") {
+        fail elk.Error.Unsupported("Placing the labels of a graph is not ported yet ('$top').")
+    }
+    let minimum = elk.options.SIZE_CONSTRAINT_MINIMUM_SIZE
+    let constraints = g.nodes[parent.i].props.bits(elk.options.NODE_SIZE_CONSTRAINTS, 0)
+    if g.nodes[parent.i].parent.is_some() && constraints != 0 && constraints != minimum {
+        fail elk.Error.Unsupported("Only the MINIMUM_SIZE constraint is ported ('$top').")
+    }
+    for child in g.nodes[parent.i].children {
+        let id = g.nodes[child.i].id
+        if g.nodes[child.i].props.flag(elk.options.NO_LAYOUT) { continue }
+        check_options(allowed, g.nodes[child.i].props, id)?
+        if !g.nodes[child.i].ports.is_empty() {
+            fail elk.Error.Unsupported("Ports are not ported yet ('$id').")
+        }
+        if has_visible_label(g, g.nodes[child.i].labels) {
+            fail elk.Error.Unsupported("Node labels are not ported yet ('$id').")
+        }
+        if g.nodes[child.i].props.bits(elk.options.NODE_SIZE_CONSTRAINTS, 0) != 0 {
+            fail elk.Error.Unsupported("Computing node sizes is not ported yet ('$id').")
+        }
+        if g.nodes[child.i].props.ordinal(elk.options.PORT_CONSTRAINTS) > elk.options.PORT_CONSTRAINTS_FREE {
+            fail elk.Error.Unsupported("Port constraints are not ported yet ('$id').")
+        }
+        let size_options = g.nodes[child.i].props.bits(elk.options.NODE_SIZE_OPTIONS, 0)
+        if size_options & SIZE_OPTION_PORTS_OVERHANG != 0 {
+            fail elk.Error.Unsupported("Overhanging ports are not ported yet ('$id').")
+        }
+    }
+}
+
+/// Fills the arena with the graph's direct children and the edges between them.
+priv fn import_graph(g: elk.graph.Graph, parent: elk.graph.NodeId) -> Arena fails { elk.Error } {
+    check_graph(g, parent)?
+    let allowed = Allowed.new()
+    let a = Arena.new()
+    let known: Map<elk.graph.NodeId, NodeId> = Map.new()
+    for child in g.nodes[parent.i].children {
+        if g.nodes[child.i].props.flag(elk.options.NO_LAYOUT) { continue }
+        let rect = g.nodes[child.i].rect
+        let node = a.add_node(.Normal, .Some(child), elk.graph.Point { x: rect.width, y: rect.height })
+        a.nodes[node.i].priority = g.nodes[child.i].props.int(PRIORITY, 0)
+        known.insert(child, node)
+    }
+    for i in 0..g.edges.len() {
+        if g.edges[i].container != parent || g.edges[i].props.flag(elk.options.NO_LAYOUT) { continue }
+        let id = g.edges[i].id
+        if g.edges[i].sources.len() != 1 || g.edges[i].targets.len() != 1 {
+            fail elk.Error.InvalidGraph("Hyperedges are not supported ('$id').")
+        }
+        let from = g.node_of(g.edges[i].sources[0])
+        let to = g.node_of(g.edges[i].targets[0])
+        let from_child = g.nodes[from.i].parent == .Some(parent)
+        let to_child = g.nodes[to.i].parent == .Some(parent)
+        let siblings = from_child && to_child
+        let to_graph = (from_child && to == parent) != (to_child && from == parent)
+        if !siblings && !to_graph { continue }
+        let .Some(source) = known.lookup(from) else {
+            fail elk.Error.InvalidGraph("The source or the target of edge '$id' could not be found.")
+        }
+        let .Some(target) = known.lookup(to) else {
+            fail elk.Error.InvalidGraph("The source or the target of edge '$id' could not be found.")
+        }
+        if source == target { fail elk.Error.Unsupported("Self loops are not ported yet ('$id').") }
+        if has_visible_label(g, g.edges[i].labels) {
+            fail elk.Error.Unsupported("Edge labels are not ported yet ('$id').")
+        }
+        check_options(allowed, g.edges[i].props, id)?
+        let out = a.add_port(source, .East)
+        let into = a.add_port(target, .West)
+        let edge = a.add_edge(.Some(elk.graph.EdgeId { i }), out, into)
+        a.edges[edge.i].priority_direction = g.edges[i].props.int(PRIORITY_DIRECTION, 0)
+        a.edges[edge.i].priority_shortness = g.edges[i].props.int(PRIORITY_SHORTNESS, 0)
+        a.edges[edge.i].priority_straightness = g.edges[i].props.int(PRIORITY_STRAIGHTNESS, 0)
+    }
+    a
+}
+
+priv fn shifted(p: elk.graph.Point, by: elk.graph.Point) -> elk.graph.Point {
+    elk.graph.Point { x: p.x + by.x, y: p.y + by.y }
+}
+
+/// Writes node positions and edge routes back to the input graph, then sizes the parent.
+priv fn export_graph(mut g: elk.graph.Graph, parent: elk.graph.NodeId, a: Arena, whole: Part, settings: Settings) {
+    let pad = settings.padding
+    let offset = elk.graph.Point { x: whole.offset.x + pad.left, y: whole.offset.y + pad.top }
+    for node in whole.nodes {
+        if a.nodes[node.i].origin is .Some(origin) {
+            let at = shifted(a.nodes[node.i].at, offset)
+            g.nodes[origin.i].rect.x = at.x
+            g.nodes[origin.i].rect.y = at.y
+        }
+        for edge in a.outgoing(node) { export_edge(mut g, a, edge, offset) }
+    }
+    if !g.nodes[parent.i].props.flag(elk.options.FIXED_GRAPH_SIZE) {
+        let width = whole.size.x + pad.left + pad.right
+        let height = whole.size.y + pad.top + pad.bottom
+        elk.core.resize_node(mut g, parent, width, height, true, true)
+    }
+    let port_labels = elk.options.SIZE_CONSTRAINT_PORT_LABELS
+    let kept = g.nodes[parent.i].props.bits(elk.options.NODE_SIZE_CONSTRAINTS, 0) & port_labels
+    g.nodes[parent.i].props.set(elk.options.NODE_SIZE_CONSTRAINTS, elk.options.Value.EnumSet(kept))
+}
+
+priv fn export_edge(mut g: elk.graph.Graph, a: Arena, edge: EdgeId, offset: elk.graph.Point) {
+    let .Some(origin) = a.edges[edge.i].origin else { return }
+    let section = elk.graph.Section.new()
+    section.start = shifted(a.anchor(a.edges[edge.i].source), offset)
+    section.end = shifted(a.anchor(a.edges[edge.i].target), offset)
+    for bend in a.edges[edge.i].bends { section.bends.push(shifted(bend, offset)) }
+    section.incoming_shape = .Some(g.edges[origin.i].sources[0])
+    section.outgoing_shape = .Some(g.edges[origin.i].targets[0])
+    g.edges[origin.i].sections = [move section]
+    if a.edges[edge.i].junctions.is_empty() {
+        g.edges[origin.i].props.unset(elk.options.JUNCTION_POINTS)
+    } else {
+        let points = [shifted(p, offset) for p in a.edges[edge.i].junctions]
+        g.edges[origin.i].props.set(elk.options.JUNCTION_POINTS, elk.options.Value.Chain(move points))
+    }
+    g.edges[origin.i].props.unset(elk.options.EDGE_ROUTING)
+}

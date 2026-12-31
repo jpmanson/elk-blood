@@ -1,11 +1,8 @@
 /// The parts of `ElkUtil` that resize and scale nodes.
 namespace elk.core
 
-/// `Math.max`, which unlike `std.f64.max` returns NaN if either side is NaN.
-priv fn java_max(a: f64, b: f64) -> f64 { std.f64.maximum(a, b) }
-
 /// `effectiveMinSizeConstraintFor`.
-priv fn minimum_size(props: elk.options.Props) -> elk.graph.Point {
+pub fn minimum_size(props: elk.options.Props) -> elk.graph.Point {
     if props.bits(elk.options.NODE_SIZE_CONSTRAINTS, 0) & elk.options.SIZE_CONSTRAINT_MINIMUM_SIZE == 0 {
         return elk.graph.Point {}
     }
@@ -44,8 +41,8 @@ priv fn port_side(node: elk.graph.Rect, port: elk.graph.Rect, direction: elk.opt
 pub fn resize_node(mut g: elk.graph.Graph, node: elk.graph.NodeId, width: f64, height: f64, move_ports: bool, move_labels: bool) {
     let old = g.nodes[node.i].rect
     let least = minimum_size(g.nodes[node.i].props)
-    let new_width = java_max(least.x, width)
-    let new_height = java_max(least.y, height)
+    let new_width = elk.util.java_max(least.x, width)
+    let new_height = elk.util.java_max(least.y, height)
     let width_ratio = new_width / old.width
     let height_ratio = new_height / old.height
     let width_diff = new_width - old.width

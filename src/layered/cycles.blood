@@ -1,0 +1,96 @@
+/// Phase 1, `GreedyCycleBreaker` (Eades, Lin and Smyth): reverses edges until no cycle is left.
+namespace elk.layered
+
+priv struct Ordering {
+    /// Weights of the edges from and to nodes without a mark yet.
+    priv incoming: Vec<i64>
+    priv outgoing: Vec<i64>
+    /// Position in the linear order; zero until assigned.
+    priv mark: Vec<i64>
+    priv sources: Vec<NodeId>
+    priv sinks: Vec<NodeId>
+}
+
+priv fn direction_weight(edge: Edge) -> i64 {
+    if edge.priority_direction > 0 { edge.priority_direction + 1 } else { 1 }
+}
+
+priv fn mark_node(mut o: Ordering, a: Arena, node: NodeId, mark: i64) {
+    o.mark[node.i] = mark
+    for edge in a.connected(node) {
+        let other = a.opposite(edge, node)
+        if o.mark[other.i] != 0 { continue }
+        let weight = direction_weight(a.edges[edge.i])
+        if a.target_node(edge) == other {
+            o.incoming[other.i] -= weight
+            if o.incoming[other.i] <= 0 && o.outgoing[other.i] > 0 { o.sources.push(other) }
+        } else {
+            o.outgoing[other.i] -= weight
+            if o.outgoing[other.i] <= 0 && o.incoming[other.i] > 0 { o.sinks.push(other) }
+        }
+    }
+}
+
+priv fn break_cycles(mut a: Arena, part: Part, mut random: elk.util.Random) {
+    let size = a.nodes.len()
+    let o = Ordering {
+        incoming: Vec.filled(size, 0i64), outgoing: Vec.filled(size, 0i64), mark: Vec.filled(size, 0i64)
+        sources: [], sinks: []
+    }
+    for node in part.nodes {
+        for edge in a.incoming(node) { o.incoming[node.i] += direction_weight(a.edges[edge.i]) }
+        for edge in a.outgoing(node) { o.outgoing[node.i] += direction_weight(a.edges[edge.i]) }
+        if o.outgoing[node.i] == 0 { o.sinks.push(node) } else if o.incoming[node.i] == 0 { o.sources.push(node) }
+    }
+
+    let left = part.nodes.len()
+    let next_right = -1i64
+    let next_left = 1i64
+    let sinks_done = 0u64
+    let sources_done = 0u64
+    while left > 0 {
+        while sinks_done < o.sinks.len() {
+            let sink = o.sinks[sinks_done]
+            sinks_done += 1
+            mark_node(mut o, a, sink, next_right)
+            next_right -= 1
+            left -= 1
+        }
+        while sources_done < o.sources.len() {
+            let source = o.sources[sources_done]
+            sources_done += 1
+            mark_node(mut o, a, source, next_left)
+            next_left += 1
+            left -= 1
+        }
+        if left == 0 { break }
+        // Only cycles remain. A node with the largest surplus of outgoing edges goes to the left.
+        let best = std.i64.MIN
+        let candidates: Vec<NodeId> = []
+        for node in part.nodes {
+            if o.mark[node.i] != 0 { continue }
+            let surplus = o.outgoing[node.i] - o.incoming[node.i]
+            if surplus > best {
+                candidates.clear()
+                best = surplus
+            }
+            if surplus == best { candidates.push(node) }
+        }
+        let chosen = candidates[random.next_int_below(candidates.len().to_i32()).to_u64()]
+        mark_node(mut o, a, chosen, next_left)
+        next_left += 1
+        left -= 1
+    }
+
+    // Sinks were marked from the right end.
+    let shift = part.nodes.len().to_i64() + 1
+    for node in part.nodes { if o.mark[node.i] < 0 { o.mark[node.i] += shift } }
+    for node in part.nodes {
+        for k in 0..a.nodes[node.i].ports.len() {
+            let port = a.nodes[node.i].ports[k]
+            for edge in a.ports[port.i].outgoing.clone() {
+                if o.mark[node.i] > o.mark[a.target_node(edge).i] { a.reverse(edge) }
+            }
+        }
+    }
+}

@@ -23,14 +23,14 @@ priv fn layout_random(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { 
     for child in children {
         edge_count += g.all_outgoing(child).len()
         let rect = g.nodes[child.i].rect
-        max_width = java_max(max_width, rect.width)
-        max_height = java_max(max_height, rect.height)
+        max_width = elk.util.java_max(max_width, rect.width)
+        max_height = elk.util.java_max(max_height, rect.height)
         area += rect.width * rect.height
     }
     let draw_area = area + 2.0 * spacing * spacing * edge_count.to_f64() * children.len().to_f64()
     let side = draw_area.sqrt()
-    let draw_width = java_max(side * aspect, max_width)
-    let draw_height = java_max(side / aspect, max_height)
+    let draw_width = elk.util.java_max(side * aspect, max_width)
+    let draw_height = elk.util.java_max(side / aspect, max_height)
 
     for child in children {
         let rect = g.nodes[child.i].rect

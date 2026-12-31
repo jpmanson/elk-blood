@@ -1,0 +1,171 @@
+/// The options ELK Layered reads, and a check for those this port does not handle.
+namespace elk.layered
+
+priv const THOROUGHNESS: str = "org.eclipse.elk.layered.thoroughness"
+priv const NODE_NODE_BETWEEN: str = "org.eclipse.elk.layered.spacing.nodeNodeBetweenLayers"
+priv const EDGE_NODE_BETWEEN: str = "org.eclipse.elk.layered.spacing.edgeNodeBetweenLayers"
+priv const EDGE_EDGE_BETWEEN: str = "org.eclipse.elk.layered.spacing.edgeEdgeBetweenLayers"
+priv const PRIORITY_DIRECTION: str = "org.eclipse.elk.layered.priority.direction"
+priv const PRIORITY_SHORTNESS: str = "org.eclipse.elk.layered.priority.shortness"
+priv const PRIORITY_STRAIGHTNESS: str = "org.eclipse.elk.layered.priority.straightness"
+priv const GREEDY_SWITCH: str = "org.eclipse.elk.layered.crossingMinimization.greedySwitch.type"
+priv const GREEDY_SWITCH_THRESHOLD: str = "org.eclipse.elk.layered.crossingMinimization.greedySwitch.activationThreshold"
+priv const EDGE_THICKNESS: str = "org.eclipse.elk.edge.thickness"
+priv const SPACING_EDGE_NODE: str = "org.eclipse.elk.spacing.edgeNode"
+priv const SPACING_EDGE_EDGE: str = "org.eclipse.elk.spacing.edgeEdge"
+priv const SPACING_PORT_PORT: str = "org.eclipse.elk.spacing.portPort"
+priv const SPACING_COMPONENTS: str = "org.eclipse.elk.spacing.componentComponent"
+priv const SEPARATE_COMPONENTS: str = "org.eclipse.elk.separateConnectedComponents"
+priv const PRIORITY: str = "org.eclipse.elk.priority"
+
+/// Java's `1.6f`, widened to double.
+priv const LAYERED_ASPECT_RATIO: f64 = 1.600_000_023_841_858
+
+/// Options that are only accepted with the value given here, which is ELK's default or, for a few,
+/// another that changes nothing. Any `layered` option in neither this list nor `HANDLED` is refused.
+priv const NEUTRAL: str = """
+org.eclipse.elk.alignment AUTOMATIC
+org.eclipse.elk.commentBox false
+org.eclipse.elk.contentAlignment []
+org.eclipse.elk.hierarchyHandling SEPARATE_CHILDREN
+org.eclipse.elk.hierarchyHandling INHERIT
+org.eclipse.elk.hypernode false
+org.eclipse.elk.insideSelfLoops.activate false
+org.eclipse.elk.interactive false
+org.eclipse.elk.interactiveLayout false
+org.eclipse.elk.partitioning.activate false
+org.eclipse.elk.portAlignment.default DISTRIBUTED
+org.eclipse.elk.spacing.individual -
+org.eclipse.elk.spacing.portsSurrounding -
+org.eclipse.elk.layered.allowNonFlowPortsToSwitchSides false
+org.eclipse.elk.layered.compaction.connectedComponents false
+org.eclipse.elk.layered.compaction.postCompaction.strategy NONE
+org.eclipse.elk.layered.considerModelOrder.strategy NONE
+org.eclipse.elk.layered.considerModelOrder.components NONE
+org.eclipse.elk.layered.crossingMinimization.forceNodeModelOrder false
+org.eclipse.elk.layered.crossingMinimization.semiInteractive false
+org.eclipse.elk.layered.crossingMinimization.strategy LAYER_SWEEP
+org.eclipse.elk.layered.cycleBreaking.strategy GREEDY
+org.eclipse.elk.layered.directionCongruency READING_DIRECTION
+org.eclipse.elk.layered.feedbackEdges false
+org.eclipse.elk.layered.generatePositionAndLayerIds false
+org.eclipse.elk.layered.highDegreeNodes.treatment false
+org.eclipse.elk.layered.layerUnzipping.strategy NONE
+org.eclipse.elk.layered.layering.layerConstraint NONE
+org.eclipse.elk.layered.layering.nodePromotion.strategy NONE
+org.eclipse.elk.layered.layering.strategy NETWORK_SIMPLEX
+org.eclipse.elk.layered.mergeEdges false
+org.eclipse.elk.layered.mergeHierarchyEdges true
+org.eclipse.elk.layered.nodePlacement.bk.edgeStraightening IMPROVE_STRAIGHTNESS
+org.eclipse.elk.layered.nodePlacement.bk.fixedAlignment NONE
+org.eclipse.elk.layered.nodePlacement.favorStraightEdges true
+org.eclipse.elk.layered.nodePlacement.strategy BRANDES_KOEPF
+org.eclipse.elk.layered.unnecessaryBendpoints false
+org.eclipse.elk.layered.wrapping.strategy OFF
+"""
+
+priv const HANDLED: str = """
+org.eclipse.elk.layered.thoroughness
+org.eclipse.elk.layered.spacing.nodeNodeBetweenLayers
+org.eclipse.elk.layered.spacing.edgeNodeBetweenLayers
+org.eclipse.elk.layered.spacing.edgeEdgeBetweenLayers
+org.eclipse.elk.layered.priority.direction
+org.eclipse.elk.layered.priority.shortness
+org.eclipse.elk.layered.priority.straightness
+org.eclipse.elk.layered.crossingMinimization.greedySwitch.type
+org.eclipse.elk.layered.crossingMinimization.greedySwitch.activationThreshold
+"""
+
+priv const GREEDY_SWITCH_ONE_SIDED: u64 = 0
+priv const GREEDY_SWITCH_OFF: u64 = 2
+priv const SIZE_OPTION_PORTS_OVERHANG: u64 = 16
+
+/// What `check_options` allows, parsed once per layout.
+pub struct Allowed { priv neutral: Vec<Vec<str>>, priv handled: Vec<str> }
+
+pub fn Allowed.new() -> Allowed {
+    let neutral: Vec<Vec<str>> = []
+    for line in NEUTRAL.lines() { if !line.is_empty() { neutral.push(line.split(" ")) } }
+    Allowed { neutral: move neutral, handled: HANDLED.lines() }
+}
+
+/// Refuses options that would change the layout in ways this port does not implement.
+priv fn check_options(allowed: Allowed, props: elk.options.Props, owner: str) fails { elk.Error } {
+    for id in props.ids() {
+        let listed = false
+        let neutral = false
+        for pair in allowed.neutral {
+            if pair[0] == id {
+                listed = true
+                if props.shows_as(id, pair[1]) { neutral = true }
+            }
+        }
+        if neutral || allowed.handled.contains(id) { continue }
+        if listed || id.starts_with("org.eclipse.elk.layered.") || id.starts_with("org.eclipse.elk.portAlignment.") {
+            fail elk.Error.Unsupported("Option '$id' is not ported yet for this value (on '$owner').")
+        }
+    }
+}
+
+pub struct Settings {
+    priv direction: elk.options.Direction
+    priv padding: elk.options.Spacing
+    priv node_node: f64
+    priv edge_node: f64
+    priv edge_edge: f64
+    priv node_node_between: f64
+    priv edge_node_between: f64
+    priv edge_edge_between: f64
+    priv port_port: f64
+    priv components: f64
+    priv aspect: f64
+    priv thoroughness: i64
+    priv seed: i64
+    priv separate: bool
+    /// Whether greedy switching follows crossing minimization, for a graph of up to this many nodes.
+    priv greedy_switch_limit: u64
+}
+
+priv fn read_settings(props: elk.options.Props, owner: str) -> Settings fails { elk.Error } {
+    let routing = props.ordinal(elk.options.EDGE_ROUTING)
+    if props.has(elk.options.EDGE_ROUTING) && routing != elk.options.EDGE_ROUTING_ORTHOGONAL {
+        fail elk.Error.Unsupported("Only orthogonal edge routing is ported (on '$owner').")
+    }
+    let aspect = props.double(elk.options.ASPECT_RATIO, LAYERED_ASPECT_RATIO)
+    let direction = props.direction()
+    if direction == .Undefined { direction = if aspect >= 1.0 { .Right } else { .Down } }
+    let limit = std.u64.MAX
+    let threshold = props.int(GREEDY_SWITCH_THRESHOLD, 40)
+    if threshold > 0 { limit = threshold.to_u64() - 1 }
+    if props.has(GREEDY_SWITCH) {
+        match props.ordinal(GREEDY_SWITCH) {
+            GREEDY_SWITCH_ONE_SIDED => fail elk.Error.Unsupported("One-sided greedy switching is not ported yet (on '$owner').")
+            GREEDY_SWITCH_OFF => { limit = 0 }
+            _ => {}
+        }
+    }
+    if threshold < 0 { limit = 0 }
+    Settings {
+        direction, aspect
+        padding: props.spacing(elk.options.PADDING, elk.options.Spacing { top: 12.0, right: 12.0, bottom: 12.0, left: 12.0 })
+        node_node: props.double(elk.options.SPACING_NODE_NODE, 20.0)
+        edge_node: props.double(SPACING_EDGE_NODE, 10.0)
+        edge_edge: elk.util.java_max(2.0, props.double(SPACING_EDGE_EDGE, 10.0))
+        node_node_between: props.double(NODE_NODE_BETWEEN, 20.0)
+        edge_node_between: props.double(EDGE_NODE_BETWEEN, 10.0)
+        edge_edge_between: props.double(EDGE_EDGE_BETWEEN, 10.0)
+        port_port: props.double(SPACING_PORT_PORT, 10.0)
+        components: props.double(SPACING_COMPONENTS, 20.0)
+        thoroughness: props.int(THOROUGHNESS, 7)
+        seed: props.int(elk.options.RANDOM_SEED, 1)
+        separate: !props.has(SEPARATE_COMPONENTS) || props.flag(SEPARATE_COMPONENTS)
+        greedy_switch_limit: limit
+    }
+}
+
+/// `Spacings.getVerticalSpacing`: the gap to keep between two neighbours in a layer.
+pub fn Settings.gap(s: Settings, a: Node, b: Node) -> f64 {
+    if a.kind == .Normal && b.kind == .Normal { return s.node_node }
+    if a.kind == .LongEdge && b.kind == .LongEdge { return s.edge_edge }
+    s.edge_node
+}

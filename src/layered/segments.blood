@@ -1,0 +1,386 @@
+/// The vertical parts of the edges between two layers (`HyperEdgeSegment`), and in which order from
+/// left to right they have to run.
+namespace elk.layered
+
+priv const TOLERANCE: f64 = 1e-3
+priv const CROSSING_PENALTY: i64 = 16
+
+/// Where a segment's edges join it: from the left layer, and to the right one. Both lists are sorted.
+pub struct Reach {
+    priv incoming: Vec<f64>
+    priv outgoing: Vec<f64>
+    priv start: f64
+    priv end: f64
+}
+
+pub fn Reach.of(move incoming: Vec<f64>, move outgoing: Vec<f64>) -> Reach {
+    let r = Reach { incoming: move incoming, outgoing: move outgoing, start: std.f64.NAN, end: std.f64.NAN }
+    r.measure()
+    r
+}
+
+pub fn Reach.measure(mut r: Reach) {
+    r.start = std.f64.NAN
+    r.end = std.f64.NAN
+    if !r.incoming.is_empty() {
+        r.start = r.incoming[0]
+        r.end = r.incoming[r.incoming.len() - 1]
+    }
+    if !r.outgoing.is_empty() {
+        let first = r.outgoing[0]
+        let last = r.outgoing[r.outgoing.len() - 1]
+        r.start = if r.start.is_nan() { first } else { elk.util.java_min(r.start, first) }
+        r.end = if r.end.is_nan() { last } else { elk.util.java_max(r.end, last) }
+    }
+}
+
+/// Whether the segment is so short that its edges are drawn as straight lines.
+pub fn Reach.is_straight(r: Reach) -> bool { (r.start - r.end).abs() < TOLERANCE }
+
+pub struct Segment {
+    priv ports: Vec<PortId>
+    priv reach: Reach
+    /// Position in the order that decides which dependencies form cycles.
+    priv mark: i64
+    priv slot: i64
+    priv leaving: Vec<u64>
+    priv entering: Vec<u64>
+    priv out_weight: i64
+    priv in_weight: i64
+    priv critical_out: i64
+    priv critical_in: i64
+    /// The other half, if the segment was split, and the segment that runs between the halves.
+    priv partner: Option<u64>
+    priv split_by: Option<u64>
+}
+
+/// `source` wants to run to the left of `target`; if the dependency is critical, it has to.
+@derive(Copy) priv struct Dependency { priv source: u64, priv target: u64, priv weight: i64, priv critical: bool }
+
+/// All segments between two layers.
+pub struct Channel {
+    priv segments: Vec<Segment>
+    priv dependencies: Vec<Dependency>
+    /// Two edges closer than this look like one, or are merely hard to tell apart.
+    priv critical_distance: f64
+    priv distance: f64
+}
+
+pub fn Channel.new(spacing: f64) -> Channel {
+    Channel { segments: [], dependencies: [], critical_distance: 0.0, distance: 0.5 * spacing }
+}
+
+pub fn Channel.add_segment(mut c: Channel, move ports: Vec<PortId>, move reach: Reach) -> u64 {
+    c.segments.push(Segment {
+        ports: move ports, reach: move reach, mark: 0, slot: 0, leaving: [], entering: []
+        out_weight: 0, in_weight: 0, critical_out: 0, critical_in: 0, partner: .None, split_by: .None
+    })
+    c.segments.len() - 1
+}
+
+priv fn insert_sorted(mut list: Vec<f64>, value: f64) {
+    if list.contains(value) { return }
+    list.push(value)
+    list.sort_by({ a, b => elk.util.order(a, b) })
+}
+
+priv fn port_height(a: Arena, port: PortId) -> f64 { a.anchor(port).y }
+
+/// `createHyperEdgeSegments`: one segment for each group of ports that edges connect.
+pub fn Channel.collect(mut c: Channel, a: Arena, nodes: Vec<NodeId>, side: elk.options.PortSide, mut taken: Vec<bool>) {
+    for node in nodes {
+        for port in a.nodes[node.i].ports {
+            if a.ports[port.i].side != side || a.ports[port.i].outgoing.is_empty() || taken[port.i] { continue }
+            let ports: Vec<PortId> = []
+            let incoming: Vec<f64> = []
+            let outgoing: Vec<f64> = []
+            gather_ports(a, port, mut taken, mut ports, mut incoming, mut outgoing)
+            let _ = c.add_segment(move ports, Reach.of(move incoming, move outgoing))
+        }
+    }
+}
+
+priv fn gather_ports(a: Arena, port: PortId, mut taken: Vec<bool>, mut ports: Vec<PortId>, mut incoming: Vec<f64>, mut outgoing: Vec<f64>) {
+    taken[port.i] = true
+    ports.push(port)
+    if a.ports[port.i].side == .East {
+        insert_sorted(mut incoming, port_height(a, port))
+    } else {
+        insert_sorted(mut outgoing, port_height(a, port))
+    }
+    for edge in a.ports[port.i].incoming {
+        let other = a.edges[edge.i].source
+        if !taken[other.i] { gather_ports(a, other, mut taken, mut ports, mut incoming, mut outgoing) }
+    }
+    for edge in a.ports[port.i].outgoing {
+        let other = a.edges[edge.i].target
+        if !taken[other.i] { gather_ports(a, other, mut taken, mut ports, mut incoming, mut outgoing) }
+    }
+}
+
+/// The smallest gap between two different numbers.
+priv fn smallest_gap(move values: Vec<f64>) -> f64 {
+    values.sort_by({ a, b => elk.util.order(a, b) })
+    let least = std.f64.MAX
+    for k in 1..values.len() {
+        if values[k] != values[k - 1] { least = elk.util.java_min(least, values[k] - values[k - 1]) }
+    }
+    least
+}
+
+/// Assigns a slot, counted from the left, to every segment. Splits segments where only that helps.
+pub fn Channel.arrange(mut c: Channel, mut random: elk.util.Random) {
+    let incoming: Vec<f64> = []
+    let outgoing: Vec<f64> = []
+    for segment in c.segments {
+        for y in segment.reach.incoming { incoming.push(y) }
+        for y in segment.reach.outgoing { outgoing.push(y) }
+    }
+    c.critical_distance = 0.2 * elk.util.java_min(smallest_gap(move incoming), smallest_gap(move outgoing))
+    let critical = 0u64
+    for first in 0..c.segments.len() {
+        for second in first + 1..c.segments.len() { critical += c.relate(first, second) }
+    }
+    if critical >= 2 {
+        let cycles = c.find_cycles(true, mut random)
+        c.split_segments(cycles)
+    }
+    for dependency in c.find_cycles(false, mut random) {
+        let old = c.dependencies[dependency]
+        c.disconnect(dependency)
+        if old.weight != 0 { c.connect(dependency, old.target, old.source) }
+    }
+    c.assign_slots()
+}
+
+pub fn Channel.connect(mut c: Channel, dependency: u64, source: u64, target: u64) {
+    c.dependencies[dependency].source = source
+    c.dependencies[dependency].target = target
+    c.segments[source].leaving.push(dependency)
+    c.segments[target].entering.push(dependency)
+}
+
+pub fn Channel.disconnect(mut c: Channel, dependency: u64) {
+    let source = c.dependencies[dependency].source
+    let target = c.dependencies[dependency].target
+    drop_edge(mut c.segments[source].leaving, dependency)
+    drop_edge(mut c.segments[target].entering, dependency)
+}
+
+pub fn Channel.depend(mut c: Channel, source: u64, target: u64, weight: i64, critical: bool) {
+    c.dependencies.push(Dependency { source, target, weight, critical })
+    c.connect(c.dependencies.len() - 1, source, target)
+}
+
+/// `createDependencyIfNecessary`. Returns how many critical dependencies it made.
+pub fn Channel.relate(mut c: Channel, first: u64, second: u64) -> u64 {
+    if c.segments[first].reach.is_straight() || c.segments[second].reach.is_straight() { return 0 }
+    let first_left = c.count_conflicts(c.segments[first].reach.outgoing, c.segments[second].reach.incoming)
+    let second_left = c.count_conflicts(c.segments[second].reach.outgoing, c.segments[first].reach.incoming)
+    if first_left.is_none() || second_left.is_none() {
+        let made = 0u64
+        if first_left.is_none() {
+            c.depend(second, first, 1, true)
+            made += 1
+        }
+        if second_left.is_none() {
+            c.depend(first, second, 1, true)
+            made += 1
+        }
+        return made
+    }
+    let first_cost = (first_left ?? 0) + CROSSING_PENALTY * crossings_if_left(c.segments[first].reach, c.segments[second].reach)
+    let second_cost = (second_left ?? 0) + CROSSING_PENALTY * crossings_if_left(c.segments[second].reach, c.segments[first].reach)
+    if first_cost < second_cost {
+        c.depend(first, second, second_cost - first_cost, false)
+    } else if first_cost > second_cost {
+        c.depend(second, first, first_cost - second_cost, false)
+    } else if first_cost > 0 {
+        c.depend(first, second, 0, false)
+        c.depend(second, first, 0, false)
+    }
+    0
+}
+
+/// Pairs of horizontal parts that come close to each other, or `None` if two would overlap.
+pub fn Channel.count_conflicts(c: Channel, from: Vec<f64>, to: Vec<f64>) -> Option<i64> {
+    let conflicts = 0i64
+    if from.is_empty() || to.is_empty() { return .Some(0) }
+    let i = 0u64
+    let j = 0u64
+    while true {
+        let p = from[i]
+        let q = to[j]
+        if p > q - c.critical_distance && p < q + c.critical_distance { return .None }
+        if p > q - c.distance && p < q + c.distance { conflicts += 1 }
+        if p <= q && i + 1 < from.len() {
+            i += 1
+        } else if q <= p && j + 1 < to.len() {
+            j += 1
+        } else {
+            break
+        }
+    }
+    .Some(conflicts)
+}
+
+priv fn count_within(values: Vec<f64>, start: f64, end: f64) -> i64 {
+    let count = 0i64
+    for y in values {
+        if y > end { break }
+        if y >= start { count += 1 }
+    }
+    count
+}
+
+/// Crossings between two segments if the first runs to the left of the second.
+priv fn crossings_if_left(left: Reach, right: Reach) -> i64 {
+    count_within(left.outgoing, right.start, right.end) + count_within(right.incoming, left.start, left.end)
+}
+
+/// `HyperEdgeCycleDetector`: the dependencies to turn around so that no cycle is left.
+pub fn Channel.find_cycles(mut c: Channel, critical_only: bool, mut random: elk.util.Random) -> Vec<u64> {
+    let sources: Vec<u64> = []
+    let sinks: Vec<u64> = []
+    let count = c.segments.len()
+    for k in 0..count {
+        c.segments[k].mark = -1 - k.to_i64()
+        let (into, critical_in) = c.total_weight(c.segments[k].entering)
+        let (out, critical_out) = c.total_weight(c.segments[k].leaving)
+        c.segments[k].critical_in = critical_in
+        c.segments[k].critical_out = critical_out
+        c.segments[k].in_weight = if critical_only { critical_in } else { into }
+        c.segments[k].out_weight = if critical_only { critical_out } else { out }
+        if c.segments[k].out_weight == 0 {
+            sinks.push(k)
+        } else if c.segments[k].in_weight == 0 {
+            sources.push(k)
+        }
+    }
+    // Sinks are numbered down from the middle, sources up; at the end all sinks move to the right.
+    let middle = count.to_i64()
+    let next_sink = middle - 1
+    let next_source = middle + 1
+    let sinks_done = 0u64
+    let sources_done = 0u64
+    while true {
+        while sinks_done < sinks.len() {
+            let sink = sinks[sinks_done]
+            sinks_done += 1
+            c.segments[sink].mark = next_sink
+            next_sink -= 1
+            c.release_neighbours(sink, critical_only, mut sources, mut sinks)
+        }
+        while sources_done < sources.len() {
+            let source = sources[sources_done]
+            sources_done += 1
+            c.segments[source].mark = next_source
+            next_source += 1
+            c.release_neighbours(source, critical_only, mut sources, mut sinks)
+        }
+        // ELK keeps the rest sorted by mark, which is the reverse of their order here.
+        let best = std.i64.MIN
+        let candidates: Vec<u64> = []
+        for back in 0..count {
+            let k = count - 1 - back
+            if c.segments[k].mark >= 0 { continue }
+            if !critical_only && c.segments[k].critical_out > 0 && c.segments[k].critical_in <= 0 {
+                candidates = [k]
+                break
+            }
+            let surplus = c.segments[k].out_weight - c.segments[k].in_weight
+            if surplus > best {
+                best = surplus
+                candidates.clear()
+            }
+            if surplus == best { candidates.push(k) }
+        }
+        if candidates.is_empty() { break }
+        let chosen = candidates[random.next_int_below(candidates.len().to_i32()).to_u64()]
+        c.segments[chosen].mark = next_source
+        next_source += 1
+        c.release_neighbours(chosen, critical_only, mut sources, mut sinks)
+    }
+    for k in 0..count {
+        if c.segments[k].mark < middle { c.segments[k].mark += middle + 1 }
+    }
+    let against: Vec<u64> = []
+    for segment in c.segments {
+        for dependency in segment.leaving {
+            if critical_only && !c.dependencies[dependency].critical { continue }
+            if segment.mark > c.segments[c.dependencies[dependency].target].mark { against.push(dependency) }
+        }
+    }
+    against
+}
+
+/// The weight of all dependencies in the list, and that of the critical ones.
+pub fn Channel.total_weight(c: Channel, list: Vec<u64>) -> (i64, i64) {
+    let all = 0i64
+    let critical = 0i64
+    for dependency in list {
+        all += c.dependencies[dependency].weight
+        if c.dependencies[dependency].critical { critical += c.dependencies[dependency].weight }
+    }
+    (all, critical)
+}
+
+/// `updateNeighbors`: takes a marked segment's dependencies off its unmarked neighbours.
+pub fn Channel.release_neighbours(mut c: Channel, segment: u64, critical_only: bool, mut sources: Vec<u64>, mut sinks: Vec<u64>) {
+    for id in c.segments[segment].leaving.clone() {
+        let d = c.dependencies[id]
+        let k = d.target
+        if (critical_only && !d.critical) || c.segments[k].mark >= 0 || d.weight <= 0 { continue }
+        c.segments[k].in_weight -= d.weight
+        if d.critical { c.segments[k].critical_in -= d.weight }
+        if c.segments[k].in_weight <= 0 && c.segments[k].out_weight > 0 { sources.push(k) }
+    }
+    for id in c.segments[segment].entering.clone() {
+        let d = c.dependencies[id]
+        let k = d.source
+        if (critical_only && !d.critical) || c.segments[k].mark >= 0 || d.weight <= 0 { continue }
+        c.segments[k].out_weight -= d.weight
+        if d.critical { c.segments[k].critical_out -= d.weight }
+        if c.segments[k].out_weight <= 0 && c.segments[k].in_weight > 0 { sinks.push(k) }
+    }
+}
+
+/// `topologicalNumbering`.
+pub fn Channel.assign_slots(mut c: Channel) {
+    let sources: Vec<u64> = []
+    let rightward: Vec<u64> = []
+    for k in 0..c.segments.len() {
+        c.segments[k].in_weight = c.segments[k].entering.len().to_i64()
+        c.segments[k].out_weight = c.segments[k].leaving.len().to_i64()
+        if c.segments[k].in_weight == 0 { sources.push(k) }
+        if c.segments[k].out_weight == 0 && c.segments[k].reach.incoming.is_empty() { rightward.push(k) }
+    }
+    let highest = -1i64
+    let next = 0u64
+    while next < sources.len() {
+        let segment = sources[next]
+        next += 1
+        for id in c.segments[segment].leaving.clone() {
+            let target = c.dependencies[id].target
+            c.segments[target].slot = std.num.max(c.segments[target].slot, c.segments[segment].slot + 1)
+            highest = std.num.max(highest, c.segments[target].slot)
+            c.segments[target].in_weight -= 1
+            if c.segments[target].in_weight == 0 { sources.push(target) }
+        }
+    }
+    if highest < 0 { return }
+    // Segments without edges from the left layer move as far right as they can.
+    for k in rightward { c.segments[k].slot = highest }
+    next = 0
+    while next < rightward.len() {
+        let segment = rightward[next]
+        next += 1
+        for id in c.segments[segment].entering.clone() {
+            let source = c.dependencies[id].source
+            if !c.segments[source].reach.incoming.is_empty() { continue }
+            c.segments[source].slot = std.num.min(c.segments[source].slot, c.segments[segment].slot - 1)
+            c.segments[source].out_weight -= 1
+            if c.segments[source].out_weight == 0 { rightward.push(source) }
+        }
+    }
+}

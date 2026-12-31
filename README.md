@@ -9,7 +9,8 @@ Lee y escribe el mismo JSON que `elkjs`.
 |---|---|
 | Grafo, JSON, opciones, motor recursivo | hecho |
 | `fixed`, `random` | hecho |
-| `layered` (el algoritmo por defecto) | pendiente |
+| `layered` (el algoritmo por defecto), grafos planos con opciones por defecto | hecho |
+| `layered`: puertos, etiquetas, self loops, hiperaristas, `INCLUDE_CHILDREN` y demás estrategias | pendiente: devuelven `Error.Unsupported` |
 | Resto de algoritmos | pendiente: devuelven `Error.Unsupported` |
 
 ## Uso
@@ -32,6 +33,13 @@ node compare.js 5000 1    # cantidad y semilla; exige build/elk al día
 ```
 
 `compare.js` genera grafos al azar, los calcula con `elkjs` 0.12.2 y con este port, y compara todos los campos.
+Por defecto prueba `fixed` y `random`. Para `layered`:
+
+```sh
+GENERATOR=generate_layered.js SIZE=30 node compare.js 1000 1  # SIZE: máximo de nodos
+GENERATOR=generate_layered.js DENSE=1 node compare.js 1000 1  # grafos densos, con segmentos divididos
+```
+
 `TOLERANCE=0` exige igualdad exacta; `REASONS=1` muestra los errores en que coinciden ambos.
 
 ## Diferencias deliberadas
@@ -46,6 +54,11 @@ node compare.js 5000 1    # cantidad y semilla; exige build/elk al día
 
 `Graph` guarda nodos, puertos, aristas y etiquetas en `Vec`s, y los relaciona con índices tipados (`NodeId`,
 `PortId`, `EdgeId`, `LabelId`), porque Blood no tiene referencias compartidas implícitas.
+
+`src/layered` trabaja sobre su propio modelo (`Arena`), como el `LGraph` de ELK. `layout.blood` encadena las fases:
+ciclos (`cycles`), capas (`layering`), cruces (`crossings`, `greedy_switch`), posición (`placement`) y trazado
+(`routing`, `segments`, `splitting`). Además de `direction`, espaciados, `padding`, prioridades y semilla, admite las
+opciones de `HANDLED` en `settings.blood`; cualquier otra que cambiaría el resultado se rechaza.
 
 ## Licencia
 

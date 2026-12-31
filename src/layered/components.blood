@@ -1,0 +1,82 @@
+/// `ComponentsProcessor`: lays out connected components apart and packs them into rows.
+namespace elk.layered
+
+priv fn visit_component(a: Arena, node: NodeId, mut seen: Vec<bool>, mut found: Vec<NodeId>) {
+    if seen[node.i] { return }
+    seen[node.i] = true
+    found.push(node)
+    for edge in a.connected(node) { visit_component(a, a.opposite(edge, node), mut seen, mut found) }
+}
+
+/// The connected components of `nodes`, each in depth-first order.
+priv fn connected_components(a: Arena, nodes: Vec<NodeId>) -> Vec<Vec<NodeId>> {
+    let seen = Vec.filled(a.nodes.len(), false)
+    let all: Vec<Vec<NodeId>> = []
+    for node in nodes {
+        if seen[node.i] { continue }
+        let found: Vec<NodeId> = []
+        visit_component(a, node, mut seen, mut found)
+        all.push(move found)
+    }
+    all
+}
+
+/// Order in which components are packed: highest priority first, then smallest area.
+@derive(Copy) priv struct Rank { priv index: u64, priv priority: i64, priv area: f64 }
+
+/// `SimpleRowGraphPlacer`: one graph out of all the parts.
+priv fn combine(mut a: Arena, move parts: Vec<Part>, settings: Settings) -> Part {
+    let whole = Part.new([])
+    if parts.is_empty() { return whole }
+    if parts.len() == 1 {
+        whole.size = parts[0].size
+        move_part(mut a, parts[0], parts[0].offset, mut whole)
+        return whole
+    }
+    let ranks: Vec<Rank> = []
+    let row_width = 0.0
+    let area = 0.0
+    for i in 0..parts.len() {
+        let priority = 0i64
+        for node in parts[i].nodes { priority += a.nodes[node.i].priority }
+        let size = parts[i].size
+        ranks.push(Rank { index: i, priority, area: size.x * size.y })
+        row_width = elk.util.java_max(row_width, size.x)
+        area += size.x * size.y
+    }
+    row_width = elk.util.java_max(row_width, area.sqrt() * settings.aspect)
+    ranks.sort_by({ r, s =>
+        if r.priority != s.priority { s.priority.cmp(r.priority) } else { elk.util.order(r.area, s.area) }
+    })
+
+    let at = elk.graph.Point {}
+    let highest = 0.0
+    let broadest = settings.components
+    for rank in ranks {
+        let size = parts[rank.index].size
+        if at.x + size.x > row_width {
+            at.x = 0.0
+            at.y += highest + settings.components
+            highest = 0.0
+        }
+        move_part(mut a, parts[rank.index], shifted(at, parts[rank.index].offset), mut whole)
+        broadest = elk.util.java_max(broadest, at.x + size.x)
+        highest = elk.util.java_max(highest, size.y)
+        at.x += size.x + settings.components
+    }
+    whole.size = elk.graph.Point { x: broadest, y: at.y + highest }
+    whole
+}
+
+priv fn move_part(mut a: Arena, part: Part, by: elk.graph.Point, mut whole: Part) {
+    transform(mut a, part, { p, _ => shifted(p, by) })
+    for node in part.nodes { whole.nodes.push(node) }
+}
+
+/// `ElkLayered.resizeGraph`. `minimum` is zero unless the MINIMUM_SIZE constraint is set.
+priv fn grow_to_minimum(mut whole: Part, settings: Settings, minimum: elk.graph.Point) {
+    let pad = settings.padding
+    // One term at a time, as ELK does even if nothing grows: that settles the last digit.
+    whole.size.x = elk.util.java_max(whole.size.x + pad.left + pad.right, minimum.x) - pad.left - pad.right
+    whole.size.y = elk.util.java_max(whole.size.y + pad.top + pad.bottom, minimum.y) - pad.top - pad.bottom
+}

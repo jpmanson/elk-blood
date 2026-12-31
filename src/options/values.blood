@@ -35,6 +35,8 @@ priv fn enum_names(id: str) -> Option<Vec<str>> {
             .Some("UNDEFINED FREE FIXED_SIDE FIXED_ORDER FIXED_RATIO FIXED_POS".split(" "))
         "org.eclipse.elk.direction" => .Some("UNDEFINED RIGHT LEFT DOWN UP".split(" "))
         "org.eclipse.elk.edgeRouting" => .Some("UNDEFINED POLYLINE ORTHOGONAL SPLINES".split(" "))
+        "org.eclipse.elk.layered.crossingMinimization.greedySwitch.type" =>
+            .Some("ONE_SIDED TWO_SIDED OFF".split(" "))
         "org.eclipse.elk.json.shapeCoords" => .Some("INHERIT PARENT ROOT".split(" "))
         "org.eclipse.elk.json.edgeCoords" => .Some("INHERIT CONTAINER PARENT ROOT".split(" "))
         "org.eclipse.elk.nodeSize.constraints" =>

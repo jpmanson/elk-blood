@@ -1,7 +1,7 @@
 /// `RecursiveGraphLayoutEngine`: lays out nested graphs from the inside out.
 namespace elk.core
 
-@derive(Copy, Eq) priv enum Algorithm { Fixed, Random }
+@derive(Copy, Eq) priv enum Algorithm { Fixed, Layered, Random }
 
 /// The algorithm for a node's children. ELK falls back to `layered` when none is named.
 priv fn algorithm_of(registry: elk.options.Registry, node: elk.graph.Node) -> Algorithm fails { elk.Error } {
@@ -12,6 +12,7 @@ priv fn algorithm_of(registry: elk.options.Registry, node: elk.graph.Node) -> Al
     }
     match id {
         "org.eclipse.elk.fixed" => .Fixed
+        "org.eclipse.elk.layered" => .Layered
         "org.eclipse.elk.random" => .Random
         _ => fail elk.Error.Unsupported("Layout algorithm '$id' is not ported yet (node '${node.id}').")
     }
@@ -41,6 +42,7 @@ priv fn layout_node(mut g: elk.graph.Graph, registry: elk.options.Registry, node
     }
     match algorithm {
         .Fixed => layout_fixed(mut g, node)?
+        .Layered => elk.layered.layout(mut g, node)?
         .Random => layout_random(mut g, node)?
     }
 }

@@ -1,0 +1,131 @@
+/// `HyperEdgeSegmentSplitter`: resolves critical cycles by leading a segment around the one in its way.
+namespace elk.layered
+
+/// A stretch without horizontal edge parts, where a split segment can cross over.
+@derive(Copy) priv struct FreeArea { priv start: f64, priv end: f64 }
+
+pub fn FreeArea.center(f: FreeArea) -> f64 { (f.start + f.end) / 2.0 }
+pub fn FreeArea.size(f: FreeArea) -> f64 { f.end - f.start }
+
+pub fn Channel.split_segments(mut c: Channel, cycles: Vec<u64>) {
+    if cycles.is_empty() { return }
+    let areas = c.find_free_areas()
+    let chosen: Vec<u64> = []
+    for dependency in cycles {
+        let source = c.dependencies[dependency].source
+        let target = c.dependencies[dependency].target
+        if chosen.contains(source) || chosen.contains(target) { continue }
+        let split_source = !c.joins_several(source) || c.joins_several(target)
+        let (segment, cause) = if split_source { (source, target) } else { (target, source) }
+        chosen.push(segment)
+        c.segments[segment].split_by = .Some(cause)
+    }
+    // Short segments have the least choice, so they go first.
+    let lengths = [segment.reach.end - segment.reach.start for segment in c.segments]
+    chosen.sort_by({ m, n => elk.util.order(lengths[m], lengths[n]) })
+    for segment in chosen { c.split(segment, mut areas) }
+}
+
+/// Whether more than two edge ends meet at the segment.
+pub fn Channel.joins_several(c: Channel, segment: u64) -> bool {
+    c.segments[segment].reach.incoming.len() + c.segments[segment].reach.outgoing.len() > 2
+}
+
+pub fn Channel.find_free_areas(c: Channel) -> Vec<FreeArea> {
+    let heights: Vec<f64> = []
+    for segment in c.segments {
+        for y in segment.reach.incoming { heights.push(y) }
+        for y in segment.reach.outgoing { heights.push(y) }
+    }
+    heights.sort_by({ a, b => elk.util.order(a, b) })
+    let areas: Vec<FreeArea> = []
+    for k in 1..heights.len() {
+        if heights[k] - heights[k - 1] >= 2.0 * c.critical_distance {
+            areas.push(FreeArea { start: heights[k - 1] + c.critical_distance, end: heights[k] - c.critical_distance })
+        }
+    }
+    areas
+}
+
+pub fn Channel.split(mut c: Channel, segment: u64, mut areas: Vec<FreeArea>) {
+    let .Some(cause) = c.segments[segment].split_by else { return }
+    let at = c.take_split_position(segment, cause, mut areas)
+    let partner = c.add_segment([], Reach.of([at], c.segments[segment].reach.outgoing.clone()))
+    c.segments[segment].reach.outgoing = [at]
+    c.segments[segment].reach.measure()
+    c.segments[segment].partner = .Some(partner)
+    c.segments[partner].partner = .Some(segment)
+    for dependency in c.segments[segment].entering.clone() { c.disconnect(dependency) }
+    for dependency in c.segments[segment].leaving.clone() { c.disconnect(dependency) }
+
+    c.depend(segment, cause, 1, true)
+    c.depend(cause, partner, 1, true)
+    for other in 0..c.segments.len() {
+        if other == cause || other == segment || other == partner { continue }
+        let _ = c.relate(other, segment)
+        let _ = c.relate(other, partner)
+    }
+}
+
+/// Picks the height at which to split, and takes the space it needs from the free areas.
+pub fn Channel.take_split_position(c: Channel, segment: u64, cause: u64, mut areas: Vec<FreeArea>) -> f64 {
+    let start = c.segments[segment].reach.start
+    let end = c.segments[segment].reach.end
+    let best: Option<u64> = .None
+    let best_rating = (0i64, 0i64)
+    for k in 0..areas.len() {
+        if areas[k].start > end { break }
+        if areas[k].end < start { continue }
+        let rating = c.rate_split(segment, cause, areas[k].center())
+        if best is .Some(chosen) {
+            let (crossings, dependencies) = rating
+            let (least_crossings, least_dependencies) = best_rating
+            let better = if crossings != least_crossings { crossings < least_crossings
+            } else if dependencies != least_dependencies { dependencies < least_dependencies
+            } else { areas[k].size() > areas[chosen].size() }
+            if !better { continue }
+        }
+        best = .Some(k)
+        best_rating = rating
+    }
+    let .Some(chosen) = best else { return (start + end) / 2.0 }
+    let area = areas[chosen]
+    let center = area.center()
+    let rest: Vec<FreeArea> = []
+    for k in 0..areas.len() {
+        if k != chosen {
+            rest.push(areas[k])
+        } else if area.size() / 2.0 >= c.critical_distance {
+            let above = center - c.critical_distance
+            let below = center + c.critical_distance
+            if area.start <= above { rest.push(FreeArea { start: area.start, end: above }) }
+            if below <= area.end { rest.push(FreeArea { start: below, end: area.end }) }
+        }
+    }
+    areas = move rest
+    center
+}
+
+/// The crossings and dependencies that splitting at this height would cause.
+pub fn Channel.rate_split(c: Channel, segment: u64, cause: u64, at: f64) -> (i64, i64) {
+    // ELK measures both halves before it joins them, so their extents leave out the split itself.
+    let left = Reach.of(c.segments[segment].reach.incoming.clone(), [])
+    let right = Reach.of([], c.segments[segment].reach.outgoing.clone())
+    left.outgoing = [at]
+    right.incoming = [at]
+    let crossings = 0i64
+    let dependencies = 2i64
+    let others = [c.dependencies[d].source for d in c.segments[segment].entering]
+    for d in c.segments[segment].leaving { others.push(c.dependencies[d].target) }
+    for other in others {
+        for half in [left.clone(), right.clone()] {
+            let before = crossings_if_left(half, c.segments[other].reach)
+            let after = crossings_if_left(c.segments[other].reach, half)
+            crossings += std.num.min(before, after)
+            if before != after { dependencies += 1 } else if before > 0 { dependencies += 2 }
+        }
+    }
+    crossings += crossings_if_left(left, c.segments[cause].reach)
+    crossings += crossings_if_left(c.segments[cause].reach, right)
+    (crossings, dependencies)
+}

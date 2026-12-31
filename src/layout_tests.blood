@@ -39,6 +39,28 @@ priv fn failure(text: str) -> str { layout_json(text) catch { e => return "$e" }
 test "bad input and unported algorithms fail with a reason" {
     assert failure("{").starts_with("Error.InvalidJson")
     assert failure(r#"{"id":"r","children":[{"id":"r"}]}"#).contains("Duplicate id")
-    assert failure(r#"{"id":"r","children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
+    assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"force"},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
+    assert failure(r#"{"id":"r","children":[{"id":"a","ports":[{"id":"p"}]}]}"#).starts_with("Error.Unsupported")
+    assert failure(r#"{"id":"r","layoutOptions":{"elk.layered.mergeEdges":true},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
     assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"nope"},"children":[{"id":"a"}]}"#).contains("not found")
+}
+
+test "layered handles a cycle, a long edge and a separate component" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","children":[{"id":"a","width":30,"height":30},{"id":"b","width":50,"height":20},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":30}],"edges":[{"id":"1","sources":["a"],"targets":["b"]},{"id":"2","sources":["b"],"targets":["c"]},{"id":"3","sources":["a"],"targets":["c"]},{"id":"4","sources":["c"],"targets":["a"]}]}"#)?)?
+    assert at(out, "width")? == 184.0
+    assert at(out, "height")? == 120.0
+    assert at(out, "children/1/y")? == 88.0
+    assert at(out, "children/2/x")? == 142.0
+    assert at(out, "children/3/y")? == 12.0
+    assert at(out, "edges/3/sections/0/startPoint/x")? == 142.0
+    assert at(out, "edges/3/sections/0/bendPoints/1/y")? == 66.0
+    assert at(out, "edges/3/sections/0/endPoint/y")? == 69.5
+}
+
+test "layered splits a segment that would overlap another" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.direction":"DOWN"},"children":[{"id":"a","width":30,"height":30},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":30},{"id":"d","width":30,"height":30}],"edges":[{"id":"1","sources":["a"],"targets":["c"]},{"id":"2","sources":["a"],"targets":["d"]},{"id":"3","sources":["b"],"targets":["c"]},{"id":"4","sources":["b"],"targets":["d"]}]}"#)?)?
+    assert at(out, "height")? == 124.0
+    assert at(out, "children/0/x")? == 62.0
+    assert at(out, "edges/3/sections/0/bendPoints/1/x")? == 52.0
+    assert at(out, "edges/3/sections/0/bendPoints/2/y")? == 72.0
 }

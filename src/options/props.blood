@@ -24,7 +24,9 @@ pub const SPACING_NODE_NODE: str = "org.eclipse.elk.spacing.nodeNode"
 pub const TOPDOWN_LAYOUT: str = "org.eclipse.elk.topdownLayout"
 
 pub const EDGE_ROUTING_ORTHOGONAL: u64 = 2
+pub const PORT_CONSTRAINTS_FREE: u64 = 1
 pub const PORT_CONSTRAINTS_FIXED_POS: u64 = 5
+pub const SIZE_CONSTRAINT_PORT_LABELS: u64 = 2
 pub const SIZE_CONSTRAINT_MINIMUM_SIZE: u64 = 8
 pub const SIZE_OPTION_DEFAULT_MINIMUM_SIZE: u64 = 1
 
@@ -38,6 +40,19 @@ pub fn Props.has(p: Props, id: str) -> bool { p.values.contains_str(id) }
 pub fn Props.set(mut p: Props, id: str, move value: Value) { p.values.insert(id.clone(), move value) }
 
 pub fn Props.unset(mut p: Props, id: str) { let _ = p.values.shift_remove(id) }
+
+/// The ids of the options that are set, in the order they were first set.
+pub fn Props.ids(p: Props) -> Vec<str> { p.values.keys() }
+
+/// Whether the option is set to the value that `text` spells.
+pub fn Props.shows_as(p: Props, id: str, text: str) -> bool {
+    let .Some(v) = p.values.get_view_str(id) else { return false }
+    match v {
+        .Bool(b) => "$b" == text
+        .Raw(raw) => raw == text
+        _ => false
+    }
+}
 
 pub fn Props.flag(p: Props, id: str) -> bool {
     if p.values.get_view_str(id) is .Some(v) { if v is .Bool(b) { return b } }

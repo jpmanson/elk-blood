@@ -1,0 +1,174 @@
+/// ELK Layered's working graph (`LGraph`) as an index arena. Inside, layers run left to right:
+/// `import.blood` and `direction.blood` map other directions onto that.
+namespace elk.layered
+
+@derive(Copy, Eq, Hash, Show) pub struct NodeId { pub i: u64 }
+@derive(Copy, Eq, Hash, Show) pub struct PortId { pub i: u64 }
+@derive(Copy, Eq, Hash, Show) pub struct EdgeId { pub i: u64 }
+
+/// What a node stands for: a node of the input, or a bend of an edge that spans several layers.
+@derive(Copy, Eq) pub enum Kind { Normal, LongEdge }
+
+/// How much freedom is left in arranging a node's ports.
+@derive(Copy, Eq) pub enum PortFreedom { Free, SideFixed, OrderFixed }
+
+pub struct Node {
+    pub kind: Kind
+    pub origin: Option<elk.graph.NodeId>
+    pub at: elk.graph.Point
+    pub size: elk.graph.Point
+    /// Clockwise once sorted, so western ports are listed from bottom to top.
+    pub ports: Vec<PortId>
+    pub freedom: PortFreedom
+    /// Index of the layer that holds the node.
+    pub layer: u64
+    pub priority: i64
+}
+
+/// Ports have no size yet: each one is the point where a single edge meets its node.
+pub struct Port {
+    pub node: NodeId
+    pub at: elk.graph.Point
+    pub side: elk.options.PortSide
+    pub incoming: Vec<EdgeId>
+    pub outgoing: Vec<EdgeId>
+}
+
+pub struct Edge {
+    pub origin: Option<elk.graph.EdgeId>
+    pub source: PortId
+    pub target: PortId
+    pub reversed: bool
+    pub bends: Vec<elk.graph.Point>
+    pub junctions: Vec<elk.graph.Point>
+    pub priority_direction: i64
+    pub priority_shortness: i64
+    pub priority_straightness: i64
+}
+
+/// Every node, port and edge of one layout run.
+pub struct Arena {
+    pub nodes: Vec<Node>
+    pub ports: Vec<Port>
+    pub edges: Vec<Edge>
+}
+
+/// A part of the arena that is laid out on its own.
+pub struct Part {
+    /// The nodes, while they are not in layers.
+    pub nodes: Vec<NodeId>
+    pub layers: Vec<Vec<NodeId>>
+    pub layer_sizes: Vec<elk.graph.Point>
+    pub size: elk.graph.Point
+    pub offset: elk.graph.Point
+}
+
+pub fn Part.new(move nodes: Vec<NodeId>) -> Part {
+    Part { nodes: move nodes, layers: [], layer_sizes: [], size: elk.graph.Point {}, offset: elk.graph.Point {} }
+}
+
+pub fn Arena.new() -> Arena { Arena { nodes: [], ports: [], edges: [] } }
+
+pub fn Arena.add_node(mut a: Arena, kind: Kind, origin: Option<elk.graph.NodeId>, size: elk.graph.Point) -> NodeId {
+    let node = NodeId { i: a.nodes.len() }
+    a.nodes.push(Node { kind, origin, at: elk.graph.Point {}, size, ports: [], freedom: .Free, layer: 0, priority: 0 })
+    node
+}
+
+pub fn Arena.add_port(mut a: Arena, node: NodeId, side: elk.options.PortSide) -> PortId {
+    let port = PortId { i: a.ports.len() }
+    a.ports.push(Port { node, at: elk.graph.Point {}, side, incoming: [], outgoing: [] })
+    a.nodes[node.i].ports.push(port)
+    port
+}
+
+pub fn Arena.add_edge(mut a: Arena, origin: Option<elk.graph.EdgeId>, source: PortId, target: PortId) -> EdgeId {
+    let edge = EdgeId { i: a.edges.len() }
+    a.edges.push(Edge {
+        origin, source, target, reversed: false, bends: [], junctions: [],
+        priority_direction: 0, priority_shortness: 0, priority_straightness: 0
+    })
+    a.ports[source.i].outgoing.push(edge)
+    a.ports[target.i].incoming.push(edge)
+    edge
+}
+
+priv fn detach(mut edges: Vec<EdgeId>, edge: EdgeId) {
+    if edges.find_index({ e => e == edge }) is .Some(k) { let _ = edges.try_remove(k) }
+}
+
+/// Moves the edge's head to `port`, after the edges already there.
+pub fn Arena.set_target(mut a: Arena, edge: EdgeId, port: PortId) {
+    let old = a.edges[edge.i].target
+    detach(mut a.ports[old.i].incoming, edge)
+    a.edges[edge.i].target = port
+    a.ports[port.i].incoming.push(edge)
+}
+
+/// `LEdge.reverse`.
+pub fn Arena.reverse(mut a: Arena, edge: EdgeId) {
+    let source = a.edges[edge.i].source
+    let target = a.edges[edge.i].target
+    detach(mut a.ports[source.i].outgoing, edge)
+    detach(mut a.ports[target.i].incoming, edge)
+    a.edges[edge.i].source = target
+    a.edges[edge.i].target = source
+    a.ports[target.i].outgoing.push(edge)
+    a.ports[source.i].incoming.push(edge)
+    a.edges[edge.i].reversed = !a.edges[edge.i].reversed
+    a.edges[edge.i].bends.reverse()
+}
+
+pub fn Arena.source_node(a: Arena, edge: EdgeId) -> NodeId { a.ports[a.edges[edge.i].source.i].node }
+pub fn Arena.target_node(a: Arena, edge: EdgeId) -> NodeId { a.ports[a.edges[edge.i].target.i].node }
+
+/// Where edges meet the port, in the graph's coordinates.
+pub fn Arena.anchor(a: Arena, port: PortId) -> elk.graph.Point {
+    let node = a.nodes[a.ports[port.i].node.i].at
+    let at = a.ports[port.i].at
+    elk.graph.Point { x: node.x + at.x, y: node.y + at.y }
+}
+
+/// Incoming edges, port by port.
+pub fn Arena.incoming(a: Arena, node: NodeId) -> Vec<EdgeId> {
+    let all: Vec<EdgeId> = []
+    for port in a.nodes[node.i].ports {
+        for edge in a.ports[port.i].incoming { all.push(edge) }
+    }
+    all
+}
+
+/// Outgoing edges, port by port.
+pub fn Arena.outgoing(a: Arena, node: NodeId) -> Vec<EdgeId> {
+    let all: Vec<EdgeId> = []
+    for port in a.nodes[node.i].ports {
+        for edge in a.ports[port.i].outgoing { all.push(edge) }
+    }
+    all
+}
+
+/// For each port in turn, its incoming and then its outgoing edges.
+pub fn Arena.connected(a: Arena, node: NodeId) -> Vec<EdgeId> {
+    let all: Vec<EdgeId> = []
+    for port in a.nodes[node.i].ports {
+        for edge in a.ports[port.i].incoming { all.push(edge) }
+        for edge in a.ports[port.i].outgoing { all.push(edge) }
+    }
+    all
+}
+
+/// The node at the edge's other end.
+pub fn Arena.opposite(a: Arena, edge: EdgeId, node: NodeId) -> NodeId {
+    let source = a.source_node(edge)
+    if source == node { a.target_node(edge) } else { source }
+}
+
+/// The node's ports on one side, from top to bottom.
+pub fn Arena.ports_down(a: Arena, node: NodeId, side: elk.options.PortSide) -> Vec<PortId> {
+    let found: Vec<PortId> = []
+    for port in a.nodes[node.i].ports {
+        if a.ports[port.i].side == side { found.push(port) }
+    }
+    if side == .West { found.reverse() }
+    found
+}

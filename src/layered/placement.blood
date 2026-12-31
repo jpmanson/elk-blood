@@ -1,0 +1,440 @@
+/// Phase 4, `BKNodePlacer` (Brandes and Köpf): aligns nodes along edges into blocks, packs the blocks
+/// in four different ways, and keeps the lowest of the four layouts.
+namespace elk.layered
+
+@derive(Copy) priv struct Neighbour { priv node: NodeId, priv edge: EdgeId }
+
+/// What the four layouts have in common. Lists go by node index.
+pub struct Surroundings {
+    priv position: Vec<u64>
+    priv left: Vec<Vec<Neighbour>>
+    priv right: Vec<Vec<Neighbour>>
+    /// Edges that cross a long edge's straight middle part and must give way to it.
+    priv marked: Set<EdgeId>
+}
+
+/// A block end that may still be moved to straighten one of its edges.
+@derive(Copy) priv struct Pending { priv node: NodeId, priv is_root: bool, priv edge: Option<EdgeId>, priv has_edges: bool }
+
+/// The gap that one class of blocks has to keep from another.
+@derive(Copy) priv struct ClassEdge { priv target: u64, priv separation: f64 }
+priv struct Class { priv sink: NodeId, priv shift: Option<f64>, priv outgoing: Vec<ClassEdge>, priv waiting: u64 }
+
+/// One of the four layouts. `up` and `leftward` give the directions in which it was built.
+pub struct Alignment {
+    priv up: bool
+    priv leftward: bool
+    /// First node of each node's block, and the next one; the last node links back to the first.
+    priv root: Vec<NodeId>
+    priv align: Vec<NodeId>
+    /// Distance from the top of the block to the node.
+    priv inner: Vec<f64>
+    priv block_size: Vec<f64>
+    priv sink: Vec<NodeId>
+    priv shift: Vec<f64>
+    priv y: Vec<f64>
+    priv placed: Vec<bool>
+    priv finished: Vec<bool>
+    /// Blocks that already have an edge straightened by their position.
+    priv straightened: Vec<bool>
+    priv only_dummies: Vec<bool>
+    priv pending: Vec<Pending>
+    priv classes: Vec<Class>
+}
+
+/// Sets the y coordinate of every node.
+priv fn place_nodes(mut a: Arena, part: Part, settings: Settings) {
+    let around = survey(a, part)
+    let chosen: Option<Alignment> = .None
+    let least = 0.0
+    let fallback: Option<Alignment> = .None
+    for (leftward, up) in [(false, false), (false, true), (true, false), (true, true)] {
+        let b = Alignment.new(a.nodes.len(), leftward, up)
+        b.align_nodes(a, part, around)
+        b.shift_inside_blocks(a, part)
+        b.compact(a, part, around, settings)
+        if b.keeps_order(a, part) {
+            let size = b.height(part)
+            if chosen.is_none() || least > size {
+                least = size
+                chosen = .Some(move b)
+            }
+        } else if fallback.is_none() && !leftward && !up {
+            fallback = .Some(move b)
+        }
+    }
+    if chosen.is_none() { chosen = move fallback }
+    let .Some(best) = chosen else { return }
+    for layer in part.layers {
+        for node in layer { a.nodes[node.i].at.y = best.y[node.i] + best.inner[node.i] }
+    }
+}
+
+priv fn survey(a: Arena, part: Part) -> Surroundings {
+    let around = Surroundings {
+        position: Vec.filled(a.nodes.len(), 0u64), left: Vec.filled(a.nodes.len(), [])
+        right: Vec.filled(a.nodes.len(), []), marked: Set.new()
+    }
+    for layer in part.layers {
+        for k in 0..layer.len() { around.position[layer[k].i] = k }
+    }
+    for layer in part.layers {
+        for node in layer {
+            around.left[node.i] = straightest(a, around.position, a.incoming(node), node)
+            around.right[node.i] = straightest(a, around.position, a.outgoing(node), node)
+        }
+    }
+    mark_conflicts(a, part, mut around)
+    around
+}
+
+/// The nodes at the other end of the edges with the highest straightness priority, from top to bottom.
+priv fn straightest(a: Arena, position: Vec<u64>, edges: Vec<EdgeId>, node: NodeId) -> Vec<Neighbour> {
+    let found: Vec<Neighbour> = []
+    let highest = 0i64
+    for edge in edges {
+        let priority = a.edges[edge.i].priority_straightness
+        if priority > highest {
+            highest = priority
+            found.clear()
+        }
+        if priority == highest { found.push(Neighbour { node: a.opposite(edge, node), edge }) }
+    }
+    found.sort_by({ m, n => position[m.node.i].cmp(position[n.node.i]) })
+    found
+}
+
+/// Whether the node continues a long edge from the layer to its left.
+priv fn is_inner(a: Arena, node: NodeId) -> bool {
+    if a.nodes[node.i].kind != .LongEdge { return false }
+    for edge in a.incoming(node) {
+        if a.nodes[a.source_node(edge).i].kind == .LongEdge { return true }
+    }
+    false
+}
+
+priv fn mark_conflicts(a: Arena, part: Part, mut around: Surroundings) {
+    for i in 2..part.layers.len() {
+        let layer = part.layers[i]
+        let from = 0u64
+        let next = 0u64
+        for k in 0..layer.len() {
+            let inner = is_inner(a, layer[k])
+            if !inner && k + 1 != layer.len() { continue }
+            let to = part.layers[i - 1].len() - 1
+            if inner { to = around.position[around.left[layer[k].i][0].node.i] }
+            while next <= k {
+                if !is_inner(a, layer[next]) {
+                    for m in 0..around.left[layer[next].i].len() {
+                        let at = around.position[around.left[layer[next].i][m].node.i]
+                        if at < from || at > to {
+                            let _ = around.marked.insert(around.left[layer[next].i][m].edge)
+                        }
+                    }
+                }
+                next += 1
+            }
+            from = to
+        }
+    }
+}
+
+pub fn Alignment.new(count: u64, leftward: bool, up: bool) -> Alignment {
+    let own = [NodeId { i } for i in 0..count]
+    let far = if up { std.f64.NEG_INFINITY } else { std.f64.INFINITY }
+    Alignment {
+        up, leftward, root: own.clone(), align: own.clone(), sink: own.clone()
+        inner: Vec.filled(count, 0.0), block_size: Vec.filled(count, 0.0), shift: Vec.filled(count, far)
+        y: Vec.filled(count, 0.0), placed: Vec.filled(count, false), finished: Vec.filled(count, false)
+        straightened: Vec.filled(count, false), only_dummies: Vec.filled(count, true), pending: [], classes: []
+    }
+}
+
+/// Layer indices in the order this layout goes through them.
+pub fn Alignment.layer_order(b: Alignment, count: u64) -> Vec<u64> {
+    let order = [i for i in 0..count]
+    if b.leftward { order.reverse() }
+    order
+}
+
+/// `verticalAlignment`: joins each node to the block of a median neighbour, unless edges would cross.
+pub fn Alignment.align_nodes(mut b: Alignment, a: Arena, part: Part, around: Surroundings) {
+    for i in b.layer_order(part.layers.len()) {
+        let nodes = part.layers[i].clone()
+        if b.up { nodes.reverse() }
+        let last = if b.up { std.i64.MAX } else { -1 }
+        for node in nodes {
+            let count = if b.leftward { around.right[node.i].len() } else { around.left[node.i].len() }
+            if count == 0 { continue }
+            let low = (count + 1) / 2 - 1
+            let high = (count + 2) / 2 - 1
+            for m in if b.up { [high, low] } else { [low, high] } {
+                if b.align[node.i] != node { continue }
+                let near = if b.leftward { around.right[node.i][m].node } else { around.left[node.i][m].node }
+                let edge = if b.leftward { around.right[node.i][m].edge } else { around.left[node.i][m].edge }
+                let at = around.position[near.i].to_i64()
+                if around.marked.contains(edge) || (if b.up { last <= at } else { last >= at }) { continue }
+                let root = b.root[near.i]
+                b.align[near.i] = node
+                b.root[node.i] = root
+                b.align[node.i] = root
+                if a.nodes[node.i].kind != .LongEdge { b.only_dummies[root.i] = false }
+                last = at
+            }
+        }
+    }
+}
+
+/// `insideBlockShift`: lines up the ports along each block, and measures the block.
+pub fn Alignment.shift_inside_blocks(mut b: Alignment, a: Arena, part: Part) {
+    for layer in part.layers {
+        for root in layer {
+            if b.root[root.i] != root { continue }
+            let above = 0.0
+            let below = a.nodes[root.i].size.y
+            let current = root
+            while b.align[current.i] != root {
+                let next = b.align[current.i]
+                let edge = connecting_edge(a, current, next)
+                let source = a.ports[a.edges[edge.i].source.i].at.y
+                let target = a.ports[a.edges[edge.i].target.i].at.y
+                let inner = b.inner[current.i] + (if b.leftward { target - source } else { source - target })
+                b.inner[next.i] = inner
+                above = elk.util.java_max(above, -inner)
+                below = elk.util.java_max(below, inner + a.nodes[next.i].size.y)
+                current = next
+            }
+            for node in b.block(root) { b.inner[node.i] = b.inner[node.i] + above }
+            b.block_size[root.i] = above + below
+        }
+    }
+}
+
+/// The first edge between two nodes that share one.
+priv fn connecting_edge(a: Arena, node: NodeId, other: NodeId) -> EdgeId {
+    let edges = a.connected(node)
+    for edge in edges { if a.opposite(edge, node) == other { return edge } }
+    edges[0]
+}
+
+/// The nodes of the block, starting at `first`, which can be any of them.
+pub fn Alignment.block(b: Alignment, first: NodeId) -> Vec<NodeId> {
+    let nodes: Vec<NodeId> = [first]
+    let current = b.align[first.i]
+    while current != first {
+        nodes.push(current)
+        current = b.align[current.i]
+    }
+    nodes
+}
+
+/// `horizontalCompaction`: gives each block a y coordinate.
+pub fn Alignment.compact(mut b: Alignment, a: Arena, part: Part, around: Surroundings, settings: Settings) {
+    for i in b.layer_order(part.layers.len()) {
+        let nodes = part.layers[i].clone()
+        if b.up { nodes.reverse() }
+        for node in nodes {
+            if b.root[node.i] == node { b.place_block(a, part, around, settings, node) }
+        }
+    }
+    b.place_classes()
+    for i in b.layer_order(part.layers.len()) {
+        for node in part.layers[i] {
+            let root = b.root[node.i]
+            b.y[node.i] = b.y[root.i]
+            if root == node {
+                let shift = b.shift[b.sink[node.i].i]
+                if if b.up { shift > std.f64.NEG_INFINITY } else { shift < std.f64.INFINITY } {
+                    b.y[node.i] = b.y[node.i] + shift
+                }
+            }
+        }
+    }
+    b.straighten_pending(a, part, around, settings)
+}
+
+pub fn Alignment.place_block(mut b: Alignment, a: Arena, part: Part, around: Surroundings, settings: Settings, root: NodeId) {
+    if b.placed[root.i] { return }
+    b.placed[root.i] = true
+    b.y[root.i] = 0.0
+    let is_first = true
+    let threshold = if b.up { std.f64.INFINITY } else { std.f64.NEG_INFINITY }
+    for node in b.block(root) {
+        let layer = a.nodes[node.i].layer
+        let at = around.position[node.i]
+        let is_outermost = if b.up { at + 1 == part.layers[layer].len() } else { at == 0 }
+        if is_outermost {
+            threshold = b.straight_position(a, threshold, root, node)
+            continue
+        }
+        let near = part.layers[layer][if b.up { at + 1 } else { at - 1 }]
+        let near_root = b.root[near.i]
+        b.place_block(a, part, around, settings, near_root)
+        threshold = b.straight_position(a, threshold, root, node)
+        if b.sink[root.i] == root { b.sink[root.i] = b.sink[near_root.i] }
+        let height = a.nodes[node.i].size.y
+        let near_height = a.nodes[near.i].size.y
+        if b.sink[root.i] == b.sink[near_root.i] {
+            let gap = settings.gap(a.nodes[node.i], a.nodes[near.i])
+            if b.up {
+                let y = b.y[near_root.i] + b.inner[near.i] - gap - height - b.inner[node.i]
+                y = elk.util.java_min(y, threshold)
+                b.y[root.i] = if is_first { y } else { elk.util.java_min(b.y[root.i], y) }
+            } else {
+                let y = b.y[near_root.i] + b.inner[near.i] + near_height + gap - b.inner[node.i]
+                y = elk.util.java_max(y, threshold)
+                b.y[root.i] = if is_first { y } else { elk.util.java_max(b.y[root.i], y) }
+            }
+            is_first = false
+        } else {
+            let gap = settings.node_node
+            let here = b.y[root.i] + b.inner[node.i]
+            let near_y = b.y[near_root.i]
+            let near_inner = b.inner[near.i]
+            // In ELK's order of operations, because rounding can decide between equally high layouts.
+            let separation = here - near_y - near_inner - near_height - gap
+            if b.up { separation = here + height + gap - (near_y + near_inner) }
+            let from = b.class_of(b.sink[root.i])
+            let to = b.class_of(b.sink[near_root.i])
+            b.classes[from].outgoing.push(ClassEdge { target: to, separation })
+            b.classes[to].waiting += 1
+        }
+    }
+    b.finished[root.i] = true
+}
+
+pub fn Alignment.class_of(mut b: Alignment, sink: NodeId) -> u64 {
+    if b.classes.find_index({ c => c.sink == sink }) is .Some(k) { return k }
+    b.classes.push(Class { sink, shift: .None, outgoing: [], waiting: 0 })
+    b.classes.len() - 1
+}
+
+/// Moves the classes, groups of blocks that lean on each other, as close together as they may be.
+pub fn Alignment.place_classes(mut b: Alignment) {
+    let ready = [k for k in 0..b.classes.len() if b.classes[k].waiting == 0]
+    let next = 0u64
+    while next < ready.len() {
+        let class = ready[next]
+        next += 1
+        let shift = b.classes[class].shift ?? 0.0
+        b.classes[class].shift = .Some(shift)
+        for k in 0..b.classes[class].outgoing.len() {
+            let target = b.classes[class].outgoing[k].target
+            let moved = shift + b.classes[class].outgoing[k].separation
+            if b.classes[target].shift is .Some(old) {
+                moved = if b.up { elk.util.java_max(old, moved) } else { elk.util.java_min(old, moved) }
+            }
+            b.classes[target].shift = .Some(moved)
+            b.classes[target].waiting -= 1
+            if b.classes[target].waiting == 0 { ready.push(target) }
+        }
+    }
+    for k in 0..b.classes.len() {
+        let sink = b.classes[k].sink
+        b.shift[sink.i] = b.classes[k].shift ?? 0.0
+    }
+}
+
+/// `calculateThreshold`: how far the block may go before an edge at one of its ends stops being
+/// straight; infinite if no edge says so.
+pub fn Alignment.straight_position(mut b: Alignment, a: Arena, old: f64, root: NodeId, node: NodeId) -> f64 {
+    let is_last = b.align[node.i] == root
+    let threshold = old
+    if node == root { threshold = b.bound(a, node, true) }
+    if is_last && threshold.is_infinite() { threshold = b.bound(a, node, false) }
+    threshold
+}
+
+pub fn Alignment.bound(mut b: Alignment, a: Arena, node: NodeId, is_root: bool) -> f64 {
+    let pick = b.pick_edge(a, node, is_root)
+    let .Some(edge) = pick.edge else {
+        if pick.has_edges { b.pending.push(move pick) }
+        return if b.up { std.f64.INFINITY } else { std.f64.NEG_INFINITY }
+    }
+    let other = a.opposite(edge, node)
+    b.straightened[b.root[node.i].i] = true
+    b.straightened[b.root[other.i].i] = true
+    b.y[b.root[other.i].i] + b.inner[other.i] + port_y(a, edge, other) - b.inner[node.i] - port_y(a, edge, node)
+}
+
+/// Where on the node the edge meets it.
+priv fn port_y(a: Arena, edge: EdgeId, node: NodeId) -> f64 {
+    let source = a.edges[edge.i].source
+    let port = if a.ports[source.i].node == node { source } else { a.edges[edge.i].target }
+    a.ports[port.i].at.y
+}
+
+/// Looks for an edge from the end of a block to one that already has its place.
+pub fn Alignment.pick_edge(b: Alignment, a: Arena, node: NodeId, is_root: bool) -> Pending {
+    let edges = if is_root == b.leftward { a.outgoing(node) } else { a.incoming(node) }
+    let free = !b.straightened[b.root[node.i].i]
+    if free {
+        for edge in edges {
+            if b.finished[b.root[a.opposite(edge, node).i].i] {
+                return Pending { node, is_root, edge: .Some(edge), has_edges: true }
+            }
+        }
+    }
+    Pending { node, is_root, edge: .None, has_edges: free && !edges.is_empty() }
+}
+
+/// `postProcess`: with all blocks in place, moves those that could not be lined up before.
+pub fn Alignment.straighten_pending(mut b: Alignment, a: Arena, part: Part, around: Surroundings, settings: Settings) {
+    let again: Vec<(NodeId, EdgeId)> = []
+    for k in 0..b.pending.len() {
+        let node = b.pending[k].node
+        let pick = b.pick_edge(a, node, b.pending[k].is_root)
+        let .Some(edge) = pick.edge else { continue }
+        if !b.straighten(a, part, around, settings, node, edge) { again.push((node, edge)) }
+    }
+    again.reverse()
+    for (node, edge) in again { let _ = b.straighten(a, part, around, settings, node, edge) }
+}
+
+/// Moves the node's block towards making the edge straight, as far as its neighbours let it.
+pub fn Alignment.straighten(mut b: Alignment, a: Arena, part: Part, around: Surroundings, settings: Settings, node: NodeId, edge: EdgeId) -> bool {
+    let other = a.opposite(edge, node)
+    let delta = (b.y[node.i] + b.inner[node.i] + port_y(a, edge, node)) - (b.y[other.i] + b.inner[other.i] + port_y(a, edge, other))
+    if delta == 0.0 { return false }
+    let upwards = delta > 0.0
+    let room = if upwards { delta } else { -delta }
+    let block = b.block(node)
+    for member in block {
+        let layer = a.nodes[member.i].layer
+        let at = around.position[member.i]
+        if if upwards { at == 0 } else { at + 1 == part.layers[layer].len() } { continue }
+        let near = part.layers[layer][if upwards { at - 1 } else { at + 1 }]
+        let gap = settings.gap(a.nodes[member.i], a.nodes[near.i])
+        let (above, below) = if upwards { (near, member) } else { (member, near) }
+        let bottom = b.y[b.root[above.i].i] + b.inner[above.i] + a.nodes[above.i].size.y
+        room = elk.util.java_min(room, b.y[b.root[below.i].i] + b.inner[below.i] - (bottom + gap))
+    }
+    for member in block { b.y[member.i] = b.y[member.i] + (if upwards { -room } else { room }) }
+    room > 0.0
+}
+
+pub fn Alignment.height(b: Alignment, part: Part) -> f64 {
+    let top = std.f64.INFINITY
+    let bottom = std.f64.NEG_INFINITY
+    for layer in part.layers {
+        for node in layer {
+            top = elk.util.java_min(top, b.y[node.i])
+            bottom = elk.util.java_max(bottom, b.y[node.i] + b.block_size[b.root[node.i].i])
+        }
+    }
+    bottom - top
+}
+
+/// `checkOrderConstraint`: whether each node lies wholly below the one before it.
+pub fn Alignment.keeps_order(b: Alignment, a: Arena, part: Part) -> bool {
+    for layer in part.layers {
+        let end = std.f64.NEG_INFINITY
+        for node in layer {
+            let top = b.y[node.i] + b.inner[node.i]
+            let bottom = top + a.nodes[node.i].size.y
+            if !(top > end && bottom > end) { return false }
+            end = bottom
+        }
+    }
+    true
+}

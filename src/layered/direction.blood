@@ -1,0 +1,85 @@
+/// `GraphTransformer`: maps layouts that do not run left to right onto one that does, and back.
+/// Before layout only node sizes matter, so the first step just swaps them for vertical layouts.
+namespace elk.layered
+
+priv fn is_vertical(direction: elk.options.Direction) -> bool { direction == .Down || direction == .Up }
+
+priv fn swapped(p: elk.graph.Point) -> elk.graph.Point { elk.graph.Point { x: p.y, y: p.x } }
+
+priv fn turn_sizes(mut a: Arena, part: Part, direction: elk.options.Direction) {
+    if !is_vertical(direction) { return }
+    for node in part.nodes { a.nodes[node.i].size = swapped(a.nodes[node.i].size) }
+}
+
+/// Applies `change` to every point of the part: `extent` is the size of the box placed at it.
+priv fn transform(mut a: Arena, part: Part, change: |elk.graph.Point, elk.graph.Point| -> elk.graph.Point) {
+    let dot = elk.graph.Point {}
+    for node in part.nodes {
+        a.nodes[node.i].at = change(a.nodes[node.i].at, a.nodes[node.i].size)
+        for edge in a.outgoing(node) {
+            for k in 0..a.edges[edge.i].bends.len() {
+                a.edges[edge.i].bends[k] = change(a.edges[edge.i].bends[k], dot)
+            }
+            for k in 0..a.edges[edge.i].junctions.len() {
+                a.edges[edge.i].junctions[k] = change(a.edges[edge.i].junctions[k], dot)
+            }
+        }
+    }
+}
+
+priv fn transpose(mut a: Arena, mut part: Part) {
+    transform(mut a, part, { p, _ => swapped(p) })
+    for node in part.nodes {
+        a.nodes[node.i].size = swapped(a.nodes[node.i].size)
+        for k in 0..a.nodes[node.i].ports.len() {
+            let port = a.nodes[node.i].ports[k]
+            a.ports[port.i].at = swapped(a.ports[port.i].at)
+        }
+    }
+    part.size = swapped(part.size)
+    part.offset = swapped(part.offset)
+}
+
+/// The coordinate that mirroring subtracts from. ELK takes the offset off twice when the size is known.
+priv fn mirror_axis(size: f64, offset: f64, nodes_end: f64) -> f64 {
+    if size == 0.0 { nodes_end - offset } else { size - offset - offset }
+}
+
+priv fn mirror_x(mut a: Arena, part: Part) {
+    let end = 0.0
+    for node in part.nodes { end = elk.util.java_max(end, a.nodes[node.i].at.x + a.nodes[node.i].size.x) }
+    let axis = mirror_axis(part.size.x, part.offset.x, end)
+    transform(mut a, part, { p, size => elk.graph.Point { x: axis - size.x - p.x, y: p.y } })
+    for node in part.nodes {
+        for k in 0..a.nodes[node.i].ports.len() {
+            let port = a.nodes[node.i].ports[k]
+            a.ports[port.i].at.x = a.nodes[node.i].size.x - a.ports[port.i].at.x
+        }
+    }
+}
+
+priv fn mirror_y(mut a: Arena, part: Part) {
+    let end = 0.0
+    for node in part.nodes { end = elk.util.java_max(end, a.nodes[node.i].at.y + a.nodes[node.i].size.y) }
+    let axis = mirror_axis(part.size.y, part.offset.y, end)
+    transform(mut a, part, { p, size => elk.graph.Point { x: p.x, y: axis - size.y - p.y } })
+    for node in part.nodes {
+        for k in 0..a.nodes[node.i].ports.len() {
+            let port = a.nodes[node.i].ports[k]
+            a.ports[port.i].at.y = a.nodes[node.i].size.y - a.ports[port.i].at.y
+        }
+    }
+}
+
+/// Turns a finished left-to-right layout into the requested direction.
+priv fn turn_layout(mut a: Arena, mut part: Part, direction: elk.options.Direction) {
+    match direction {
+        .Left => mirror_x(mut a, part)
+        .Down => transpose(mut a, mut part)
+        .Up => {
+            transpose(mut a, mut part)
+            mirror_y(mut a, part)
+        }
+        .Right | .Undefined => {}
+    }
+}

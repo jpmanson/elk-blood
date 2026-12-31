@@ -1,0 +1,141 @@
+/// Phase 2 and the steps around it: assigns layers, and splits edges that span more than two.
+namespace elk.layered
+
+/// `NetworkSimplexLayerer`.
+priv fn assign_layers(mut a: Arena, mut part: Part, thoroughness: i64) {
+    // The largest component goes first; the others fill the gaps it leaves.
+    let components: Vec<Vec<NodeId>> = []
+    for component in connected_components(a, part.nodes) {
+        if components.is_empty() || components[0].len() < component.len() {
+            components.reverse()
+            components.push(component.clone())
+            components.reverse()
+        } else {
+            components.push(component.clone())
+        }
+    }
+    let index_of = Vec.filled(a.nodes.len(), 0u64)
+    for component in components {
+        for k in 0..component.len() { index_of[component[k].i] = k }
+        let simplex = Simplex.new(component.len())
+        for node in component {
+            for edge in a.outgoing(node) {
+                let weight = std.num.max(1i64, a.edges[edge.i].priority_shortness).to_f64()
+                simplex.add_edge(index_of[node.i], index_of[a.target_node(edge).i], weight)
+            }
+        }
+        let earlier = [layer.len().to_i64() for layer in part.layers]
+        let root = component.len().to_f64().sqrt().floor().to_i64()
+        for k in simplex.solve(thoroughness * 4 * root, earlier) {
+            let layer = simplex.layer_of(k)
+            while part.layers.len() <= layer { part.layers.push([]) }
+            a.nodes[component[k].i].layer = layer
+            part.layers[layer].push(component[k])
+        }
+    }
+    part.nodes.clear()
+}
+
+/// `LongEdgeSplitter`: puts a dummy node in every layer an edge crosses.
+priv fn split_long_edges(mut a: Arena, mut part: Part, g: elk.graph.Graph) {
+    if part.layers.len() <= 2 { return }
+    for layer in 0..part.layers.len() - 1 {
+        // The loop leaves out the dummies it adds, which belong to the next layer.
+        for node in part.layers[layer].clone() {
+            for edge in a.outgoing(node) {
+                let target = a.target_node(edge)
+                if a.nodes[target.i].layer <= layer + 1 { continue }
+                let thickness = 1.0
+                if a.edges[edge.i].origin is .Some(origin) {
+                    thickness = elk.util.java_max(0.0, g.edges[origin.i].props.double(EDGE_THICKNESS, 1.0))
+                }
+                let dummy = split_edge(mut a, edge, thickness)
+                a.nodes[dummy.i].layer = layer + 1
+                part.layers[layer + 1].push(dummy)
+            }
+        }
+    }
+}
+
+priv fn split_edge(mut a: Arena, edge: EdgeId, thickness: f64) -> NodeId {
+    let old_target = a.edges[edge.i].target
+    let dummy = a.add_node(.LongEdge, .None, elk.graph.Point { x: 0.0, y: thickness })
+    a.nodes[dummy.i].freedom = .OrderFixed
+    let into = a.add_port(dummy, .West)
+    let out = a.add_port(dummy, .East)
+    a.ports[into.i].at.y = (thickness / 2.0).floor()
+    a.ports[out.i].at.y = (thickness / 2.0).floor()
+    a.set_target(edge, into)
+    let rest = a.add_edge(a.edges[edge.i].origin, out, old_target)
+    a.edges[rest.i].reversed = a.edges[edge.i].reversed
+    a.edges[rest.i].priority_direction = a.edges[edge.i].priority_direction
+    a.edges[rest.i].priority_shortness = a.edges[edge.i].priority_shortness
+    a.edges[rest.i].priority_straightness = a.edges[edge.i].priority_straightness
+    dummy
+}
+
+/// `LongEdgeJoiner`: removes the dummies and joins their edges' bend points.
+priv fn join_long_edges(mut a: Arena, mut part: Part) {
+    for layer in 0..part.layers.len() {
+        for node in part.layers[layer].clone() {
+            if a.nodes[node.i].kind != .LongEdge { continue }
+            let incoming = a.incoming(node)[0]
+            let outgoing = a.outgoing(node)[0]
+            let target = a.edges[outgoing.i].target
+            // The joined edge takes the place of the one it absorbs.
+            for k in 0..a.ports[target.i].incoming.len() {
+                if a.ports[target.i].incoming[k] == outgoing { a.ports[target.i].incoming[k] = incoming }
+            }
+            a.edges[incoming.i].target = target
+            for bend in a.edges[outgoing.i].bends.clone() { a.edges[incoming.i].bends.push(bend) }
+            for point in a.edges[outgoing.i].junctions.clone() { a.edges[incoming.i].junctions.push(point) }
+        }
+        part.layers[layer] = [n for n in part.layers[layer] if a.nodes[n.i].kind == .Normal]
+    }
+}
+
+/// `ReversedEdgeRestorer`.
+priv fn restore_reversed_edges(mut a: Arena, part: Part) {
+    for layer in part.layers {
+        for node in layer {
+            for k in 0..a.nodes[node.i].ports.len() {
+                let port = a.nodes[node.i].ports[k]
+                for edge in a.ports[port.i].outgoing.clone() {
+                    if a.edges[edge.i].reversed { a.reverse(edge) }
+                }
+            }
+        }
+    }
+}
+
+/// `PortSideProcessor`: ports with more edges going out than in face east, the others west.
+priv fn assign_port_sides(mut a: Arena, part: Part) {
+    for layer in part.layers {
+        for node in layer {
+            if a.nodes[node.i].freedom != .Free { continue }
+            for k in 0..a.nodes[node.i].ports.len() {
+                let port = a.nodes[node.i].ports[k]
+                let leaves = a.ports[port.i].outgoing.len() > a.ports[port.i].incoming.len()
+                a.ports[port.i].side = if leaves { .East } else { .West }
+            }
+            a.nodes[node.i].freedom = .SideFixed
+        }
+    }
+}
+
+/// `PortListSorter`: eastern ports, then western ports from bottom to top, as far as ELK gets with
+/// that: its search for the end of a side stops one port early, and it skips ranges of up to two.
+priv fn sort_ports(mut a: Arena, part: Part) {
+    for layer in part.layers {
+        for node in layer {
+            let east = [p for p in a.nodes[node.i].ports if a.ports[p.i].side == .East]
+            let west = [p for p in a.nodes[node.i].ports if a.ports[p.i].side == .West]
+            let reach = if west.is_empty() { 0 } else { west.len() - 1 }
+            let turned = a.nodes[node.i].freedom == .SideFixed && reach > 2
+            for k in 0..west.len() {
+                east.push(if turned && k < reach { west[reach - 1 - k] } else { west[k] })
+            }
+            a.nodes[node.i].ports = move east
+        }
+    }
+}

@@ -1,10 +1,11 @@
 // Lays out random graphs with elkjs 0.12.2 and with the Blood port, and compares every field.
 // Usage: node compare.js [count] [seed] [path to the elk binary]
+// GENERATOR=generate_layered.js picks the graphs, and SIZE how many nodes they have at most.
 const { execFileSync } = require('child_process'), path = require('path'), ELK = require('elkjs');
 const count = process.argv[2] ?? '1000', seed = process.argv[3] ?? '1';
 const binary = process.argv[4] ?? path.join(__dirname, '../../build/elk');
 const TOLERANCE = +(process.env.TOLERANCE ?? 1e-9);
-const run = (cmd, args, input) => execFileSync(cmd, args, { input, encoding: 'utf8', maxBuffer: 1 << 30 });
+const run = (cmd, args, input) => execFileSync(cmd, args, { input, encoding: 'utf8', maxBuffer: 1 << 30, timeout: 60000 });
 
 function differences(want, got, at, found) {
   if (typeof want === 'number' && typeof got === 'number') {
@@ -17,7 +18,7 @@ function differences(want, got, at, found) {
 }
 
 (async () => {
-  const input = run('node', [path.join(__dirname, 'generate.js'), count, seed]);
+  const input = run('node', [path.join(__dirname, process.env.GENERATOR ?? 'generate.js'), count, seed, process.env.SIZE ?? '12']);
   const graphs = input.trim().split('\n');
   const ours = run(binary, ['--lines'], input).trim().split('\n').map(l => JSON.parse(l));
   if (ours.length !== graphs.length) throw new Error(`expected ${graphs.length} results, got ${ours.length}`);

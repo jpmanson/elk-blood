@@ -1,0 +1,109 @@
+/// Phase 5, `OrthogonalEdgeRouter`: places the layers from left to right, with just enough room for
+/// the edges between them, and bends the edges.
+namespace elk.layered
+
+/// `LayerSizeAndGraphHeightCalculator`.
+priv fn measure_layers(a: Arena, mut part: Part) {
+    let top = std.f64.INFINITY
+    let bottom = std.f64.NEG_INFINITY
+    part.layer_sizes = []
+    for k in 0..part.layers.len() {
+        let width = 0.0
+        for node in part.layers[k] { width = elk.util.java_max(width, a.nodes[node.i].size.x) }
+        let first = a.nodes[part.layers[k][0].i]
+        let last = a.nodes[part.layers[k][part.layers[k].len() - 1].i]
+        let end = last.at.y + last.size.y
+        part.layer_sizes.push(elk.graph.Point { x: width, y: end - first.at.y })
+        top = elk.util.java_min(top, first.at.y)
+        bottom = elk.util.java_max(bottom, end)
+    }
+    part.size.y = bottom - top
+    part.offset.y -= top
+}
+
+/// `placeNodesHorizontally`: a node with more outgoing ports goes further right in its layer.
+priv fn place_layer(mut a: Arena, layer: Vec<NodeId>, width: f64, x: f64) {
+    for node in layer {
+        let into = 0u64
+        let out = 0u64
+        for port in a.nodes[node.i].ports {
+            if !a.ports[port.i].incoming.is_empty() { into += 1 }
+            if !a.ports[port.i].outgoing.is_empty() { out += 1 }
+        }
+        let ratio = if into + out == 0 { 0.5 } else { out.to_f64() / (into + out).to_f64() }
+        a.nodes[node.i].at.x = x + (width - a.nodes[node.i].size.x) * ratio
+    }
+}
+
+priv fn route_edges(mut a: Arena, mut part: Part, settings: Settings, mut random: elk.util.Random) {
+    let x = 0.0
+    let taken = Vec.filled(a.ports.len(), false)
+    for k in 0..part.layers.len() {
+        place_layer(mut a, part.layers[k], part.layer_sizes[k].x, x)
+        x += part.layer_sizes[k].x
+        let is_last = k + 1 == part.layers.len()
+        let channel = Channel.new(settings.edge_edge_between)
+        channel.collect(a, part.layers[k], .East, mut taken)
+        if !is_last { channel.collect(a, part.layers[k + 1], .West, mut taken) }
+        channel.arrange(mut random)
+        let slots = channel.bend_edges(mut a, x + settings.edge_node_between, settings.edge_edge_between)
+        if slots > 0 {
+            let width = (slots - 1).to_f64() * settings.edge_edge_between + settings.edge_node_between
+            if !is_last {
+                width += settings.edge_node_between
+                if width < settings.node_node_between { width = settings.node_node_between }
+            }
+            x += width
+        } else if !is_last {
+            x += settings.node_node_between
+        }
+    }
+    part.size.x = x
+}
+
+/// `calculateBendPoints` for every segment. Returns the number of slots in use.
+pub fn Channel.bend_edges(c: Channel, mut a: Arena, x: f64, spacing: f64) -> u64 {
+    let slots = 0u64
+    let junctions: Vec<elk.graph.Point> = []
+    for segment in c.segments {
+        if segment.reach.is_straight() { continue }
+        slots = std.num.max(slots, segment.slot.to_u64() + 1)
+        // The second half of a split segment is drawn along with the first.
+        if segment.partner.is_some() && segment.split_by.is_none() { continue }
+        let left = x + segment.slot.to_f64() * spacing
+        for port in segment.ports {
+            let from = port_height(a, port)
+            for edge in a.ports[port.i].outgoing.clone() {
+                let to = port_height(a, a.edges[edge.i].target)
+                if !((from - to).abs() > TOLERANCE) { continue }
+                bend(mut a, edge, segment.reach, elk.graph.Point { x: left, y: from }, mut junctions)
+                if segment.partner is .Some(partner) {
+                    let crossing = c.segments[partner].reach.incoming[0]
+                    let right = x + c.segments[partner].slot.to_f64() * spacing
+                    bend(mut a, edge, segment.reach, elk.graph.Point { x: left, y: crossing }, mut junctions)
+                    bend(mut a, edge, c.segments[partner].reach, elk.graph.Point { x: right, y: crossing }, mut junctions)
+                    bend(mut a, edge, c.segments[partner].reach, elk.graph.Point { x: right, y: to }, mut junctions)
+                } else {
+                    bend(mut a, edge, segment.reach, elk.graph.Point { x: left, y: to }, mut junctions)
+                }
+            }
+        }
+    }
+    slots
+}
+
+/// Adds a bend point, which is also a junction point if other edges go on past it.
+priv fn bend(mut a: Arena, edge: EdgeId, reach: Reach, at: elk.graph.Point, mut junctions: Vec<elk.graph.Point>) {
+    a.edges[edge.i].bends.push(at)
+    if junctions.contains(at) { return }
+    let inside = at.y > reach.start && at.y < reach.end
+    let both = !reach.incoming.is_empty() && !reach.outgoing.is_empty()
+    let at_border = both && (is_near(at.y, reach.incoming[0], reach.outgoing[0])
+        || is_near(at.y, reach.incoming[reach.incoming.len() - 1], reach.outgoing[reach.outgoing.len() - 1]))
+    if inside || at_border {
+        junctions.push(at)
+        a.edges[edge.i].junctions.push(at)
+    }
+}
+
+priv fn is_near(y: f64, a: f64, b: f64) -> bool { (y - a).abs() < TOLERANCE && (y - b).abs() < TOLERANCE }
