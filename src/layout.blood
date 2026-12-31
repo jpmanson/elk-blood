@@ -1,0 +1,9 @@
+namespace elk
+
+/// Lays out a graph in ELK JSON and returns the same document with coordinates filled in.
+pub fn layout_json(text: str) -> str fails { Error } {
+    let json = std.json.Value.parse(text) catch { e => fail Error.InvalidJson("$e") }
+    let state = elk.json.import(json)?
+    elk.core.layout(mut state.graph, state.registry, state.root)?
+    elk.json.export(json, state)
+}

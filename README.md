@@ -1,0 +1,52 @@
+# elk (Blood)
+
+Port del [Eclipse Layout Kernel](https://eclipse.dev/elk/) 0.12.2 a [Blood](https://blood-lang.org) 0.0.28.
+Lee y escribe el mismo JSON que `elkjs`.
+
+## Estado
+
+| Parte | Estado |
+|---|---|
+| Grafo, JSON, opciones, motor recursivo | hecho |
+| `fixed`, `random` | hecho |
+| `layered` (el algoritmo por defecto) | pendiente |
+| Resto de algoritmos | pendiente: devuelven `Error.Unsupported` |
+
+## Uso
+
+```sh
+export PATH="$HOME/.blood/bin:$PATH"
+blood build -o build/elk
+./build/elk < grafo.json          # un grafo
+./build/elk --lines < grafos.jsonl  # uno por línea
+```
+
+Desde Blood: `elk.layout_json(texto)`.
+
+## Tests
+
+```sh
+blood test
+cd tests/oracle && npm ci --ignore-scripts
+node compare.js 5000 1    # cantidad y semilla; exige build/elk al día
+```
+
+`compare.js` genera grafos al azar, los calcula con `elkjs` 0.12.2 y con este port, y compara todos los campos.
+`TOLERANCE=0` exige igualdad exacta; `REASONS=1` muestra los errores en que coinciden ambos.
+
+## Diferencias deliberadas
+
+- **`float`:** Java redondea algunas opciones a 32 bits y `elkjs` no. Este port sigue a `elkjs`, así que puede
+  diferir de Java en torno a 1e-8.
+- **`randomSeed: 0`:** ELK usa el reloj; aquí es una semilla más, para que el resultado se repita.
+- **Sin portar aún:** `individualSpacings`, layout topdown, self loops interiores, ids de opciones antiguos
+  (`de.cau.cs.kieler.*`) y las referencias entre secciones de una arista (se copian sin validar).
+
+## Diseño
+
+`Graph` guarda nodos, puertos, aristas y etiquetas en `Vec`s, y los relaciona con índices tipados (`NodeId`,
+`PortId`, `EdgeId`, `LabelId`), porque Blood no tiene referencias compartidas implícitas.
+
+## Licencia
+
+EPL-2.0, como ELK, del que este código deriva. Véase `LICENSE.md`.

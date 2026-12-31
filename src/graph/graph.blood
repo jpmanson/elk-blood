@@ -1,0 +1,237 @@
+/// ELK's graph model (`org.eclipse.elk.graph`) as an index arena: elements live in the `Vec`s of
+/// one `Graph` and refer to each other by typed ids, so the cyclic model needs no shared ownership.
+namespace elk.graph
+
+@derive(Copy, Eq, Hash, Show) pub struct NodeId { pub i: u64 }
+@derive(Copy, Eq, Hash, Show) pub struct PortId { pub i: u64 }
+@derive(Copy, Eq, Hash, Show) pub struct EdgeId { pub i: u64 }
+@derive(Copy, Eq, Hash, Show) pub struct LabelId { pub i: u64 }
+
+/// What an edge can connect to (`ElkConnectableShape`).
+@derive(Copy, Eq, Show) pub enum End { Node { id: NodeId }, Port { id: PortId } }
+
+/// What a label can belong to.
+@derive(Copy, Eq, Show) pub enum LabelOwner { Node { id: NodeId }, Port { id: PortId }, Edge { id: EdgeId } }
+
+@derive(Copy, Eq, Show) pub struct Point { pub x: f64 = 0.0, pub y: f64 = 0.0 }
+
+@derive(Copy, Eq, Show) pub struct Rect {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+}
+
+pub struct Node {
+    pub id: str
+    pub parent: Option<NodeId>
+    pub rect: Rect
+    pub children: Vec<NodeId>
+    pub ports: Vec<PortId>
+    pub labels: Vec<LabelId>
+    pub outgoing: Vec<EdgeId>
+    pub incoming: Vec<EdgeId>
+    pub props: elk.options.Props
+}
+
+pub struct Port {
+    pub id: str
+    pub parent: NodeId
+    pub rect: Rect
+    pub labels: Vec<LabelId>
+    pub outgoing: Vec<EdgeId>
+    pub incoming: Vec<EdgeId>
+    pub props: elk.options.Props
+}
+
+pub struct Label {
+    pub owner: LabelOwner
+    pub rect: Rect
+    pub props: elk.options.Props
+}
+
+pub struct Section {
+    pub start: Point
+    pub end: Point
+    pub bends: Vec<Point>
+    pub incoming_shape: Option<End>
+    pub outgoing_shape: Option<End>
+}
+
+pub fn Section.new() -> Section {
+    Section { start: Point {}, end: Point {}, bends: [], incoming_shape: .None, outgoing_shape: .None }
+}
+
+/// Start point, bend points and end point, in order.
+pub fn Section.points(s: Section) -> Vec<Point> {
+    let all: Vec<Point> = [s.start]
+    for bend in s.bends { all.push(bend) }
+    all.push(s.end)
+    all
+}
+
+pub struct Edge {
+    pub id: str
+    /// The node whose `edges` declared this edge.
+    pub declared_in: NodeId
+    /// The node whose coordinate system the edge uses: the lowest common ancestor of its ends.
+    pub container: NodeId
+    pub sources: Vec<End>
+    pub targets: Vec<End>
+    pub sections: Vec<Section>
+    pub labels: Vec<LabelId>
+    pub props: elk.options.Props
+}
+
+pub struct Graph {
+    pub nodes: Vec<Node>
+    pub ports: Vec<Port>
+    pub edges: Vec<Edge>
+    pub labels: Vec<Label>
+}
+
+pub fn Graph.new() -> Graph { Graph { nodes: [], ports: [], edges: [], labels: [] } }
+
+pub fn Graph.add_node(mut g: Graph, id: str, parent: Option<NodeId>) -> NodeId {
+    let node = NodeId { i: g.nodes.len() }
+    g.nodes.push(Node {
+        id: id.clone(), parent, rect: Rect {}, children: [], ports: [], labels: [],
+        outgoing: [], incoming: [], props: elk.options.Props.new()
+    })
+    if parent is .Some(p) { g.nodes[p.i].children.push(node) }
+    node
+}
+
+pub fn Graph.add_port(mut g: Graph, id: str, parent: NodeId) -> PortId {
+    let port = PortId { i: g.ports.len() }
+    g.ports.push(Port {
+        id: id.clone(), parent, rect: Rect {}, labels: [], outgoing: [], incoming: [],
+        props: elk.options.Props.new()
+    })
+    g.nodes[parent.i].ports.push(port)
+    port
+}
+
+pub fn Graph.add_label(mut g: Graph, owner: LabelOwner) -> LabelId {
+    let label = LabelId { i: g.labels.len() }
+    g.labels.push(Label { owner, rect: Rect {}, props: elk.options.Props.new() })
+    match owner {
+        .Node(id) => g.nodes[id.i].labels.push(label)
+        .Port(id) => g.ports[id.i].labels.push(label)
+        .Edge(id) => g.edges[id.i].labels.push(label)
+    }
+    label
+}
+
+pub fn Graph.add_edge(mut g: Graph, id: str, declared_in: NodeId) -> EdgeId {
+    let edge = EdgeId { i: g.edges.len() }
+    g.edges.push(Edge {
+        id: id.clone(), declared_in, container: declared_in, sources: [], targets: [],
+        sections: [], labels: [], props: elk.options.Props.new()
+    })
+    edge
+}
+
+/// Adds a source once; like ELK's unique lists, a repeat is ignored.
+pub fn Graph.add_source(mut g: Graph, edge: EdgeId, end: End) {
+    if g.edges[edge.i].sources.contains(end) { return }
+    g.edges[edge.i].sources.push(end)
+    match end {
+        .Node(id) => g.nodes[id.i].outgoing.push(edge)
+        .Port(id) => g.ports[id.i].outgoing.push(edge)
+    }
+}
+
+pub fn Graph.add_target(mut g: Graph, edge: EdgeId, end: End) {
+    if g.edges[edge.i].targets.contains(end) { return }
+    g.edges[edge.i].targets.push(end)
+    match end {
+        .Node(id) => g.nodes[id.i].incoming.push(edge)
+        .Port(id) => g.ports[id.i].incoming.push(edge)
+    }
+}
+
+/// `connectableShapeToNode`: the node itself, or the port's node.
+pub fn Graph.node_of(g: Graph, end: End) -> NodeId {
+    match end {
+        .Node(id) => id
+        .Port(id) => g.ports[id.i].parent
+    }
+}
+
+pub fn Graph.rect_of(g: Graph, end: End) -> Rect {
+    match end {
+        .Node(id) => g.nodes[id.i].rect
+        .Port(id) => g.ports[id.i].rect
+    }
+}
+
+/// Edges leaving the node, then those leaving each of its ports.
+pub fn Graph.all_outgoing(g: Graph, node: NodeId) -> Vec<EdgeId> {
+    let all = g.nodes[node.i].outgoing.clone()
+    for port in g.nodes[node.i].ports {
+        for edge in g.ports[port.i].outgoing { all.push(edge) }
+    }
+    all
+}
+
+pub fn Graph.all_incoming(g: Graph, node: NodeId) -> Vec<EdgeId> {
+    let all = g.nodes[node.i].incoming.clone()
+    for port in g.nodes[node.i].ports {
+        for edge in g.ports[port.i].incoming { all.push(edge) }
+    }
+    all
+}
+
+/// Whether the edge's ends lie in more than one parent.
+pub fn Graph.is_hierarchical(g: Graph, edge: EdgeId) -> bool {
+    let first = g.nodes[g.node_of(g.edges[edge.i].sources[0]).i].parent
+    for end in g.edges[edge.i].sources {
+        if g.nodes[g.node_of(end).i].parent != first { return true }
+    }
+    for end in g.edges[edge.i].targets {
+        if g.nodes[g.node_of(end).i].parent != first { return true }
+    }
+    false
+}
+
+/// The node and its ancestors, from the root down.
+priv fn lineage(g: Graph, node: NodeId) -> Vec<NodeId> {
+    let line: Vec<NodeId> = [node]
+    let at = node
+    while g.nodes[at.i].parent is .Some(up) {
+        line.push(up)
+        at = up
+    }
+    line.reverse()
+    line
+}
+
+/// `findBestEdgeContainment`: `None` when no node contains the edge, as for a self loop on the root.
+pub fn Graph.best_container(g: Graph, edge: EdgeId) -> Option<NodeId> {
+    let ends: Vec<NodeId> = []
+    for end in g.edges[edge.i].sources { ends.push(g.node_of(end)) }
+    for end in g.edges[edge.i].targets { ends.push(g.node_of(end)) }
+    if ends.len() == 2 {
+        let source_parent = g.nodes[ends[0].i].parent
+        if source_parent == g.nodes[ends[1].i].parent { return source_parent }
+    }
+    let common = ends[0]
+    for node in ends {
+        if node == common { continue }
+        let a = lineage(g, common)
+        let b = lineage(g, node)
+        // The new node is a descendant of the common ancestor: nothing changes.
+        if b.len() > a.len() && b[a.len() - 1] == common { continue }
+        if g.nodes[node.i].parent == g.nodes[common.i].parent {
+            let .Some(up) = g.nodes[node.i].parent else { return .None }
+            common = up
+            continue
+        }
+        let depth = 0
+        while depth < a.len() && depth < b.len() && a[depth] == b[depth] { depth += 1 }
+        if depth == 0 { return .None }
+        common = a[depth - 1]
+    }
+    .Some(common)
+}

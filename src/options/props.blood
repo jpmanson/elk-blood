@@ -1,0 +1,167 @@
+/// The options set on one graph element, and the registry that resolves option names.
+namespace elk.options
+
+pub const ALGORITHM: str = "org.eclipse.elk.algorithm"
+pub const ASPECT_RATIO: str = "org.eclipse.elk.aspectRatio"
+pub const BEND_POINTS: str = "org.eclipse.elk.bendPoints"
+pub const DIRECTION: str = "org.eclipse.elk.direction"
+pub const EDGE_ROUTING: str = "org.eclipse.elk.edgeRouting"
+pub const FIXED_GRAPH_SIZE: str = "org.eclipse.elk.nodeSize.fixedGraphSize"
+pub const JSON_EDGE_COORDS: str = "org.eclipse.elk.json.edgeCoords"
+pub const JSON_SHAPE_COORDS: str = "org.eclipse.elk.json.shapeCoords"
+pub const JUNCTION_POINTS: str = "org.eclipse.elk.junctionPoints"
+pub const NO_LAYOUT: str = "org.eclipse.elk.noLayout"
+pub const NODE_SIZE_CONSTRAINTS: str = "org.eclipse.elk.nodeSize.constraints"
+pub const NODE_SIZE_MINIMUM: str = "org.eclipse.elk.nodeSize.minimum"
+pub const NODE_SIZE_OPTIONS: str = "org.eclipse.elk.nodeSize.options"
+pub const PADDING: str = "org.eclipse.elk.padding"
+pub const PORT_CONSTRAINTS: str = "org.eclipse.elk.portConstraints"
+pub const PORT_SIDE: str = "org.eclipse.elk.port.side"
+pub const POSITION: str = "org.eclipse.elk.position"
+pub const RANDOM_SEED: str = "org.eclipse.elk.randomSeed"
+pub const SCALE_FACTOR: str = "org.eclipse.elk.scaleFactor"
+pub const SPACING_NODE_NODE: str = "org.eclipse.elk.spacing.nodeNode"
+pub const TOPDOWN_LAYOUT: str = "org.eclipse.elk.topdownLayout"
+
+pub const EDGE_ROUTING_ORTHOGONAL: u64 = 2
+pub const PORT_CONSTRAINTS_FIXED_POS: u64 = 5
+pub const SIZE_CONSTRAINT_MINIMUM_SIZE: u64 = 8
+pub const SIZE_OPTION_DEFAULT_MINIMUM_SIZE: u64 = 1
+
+/// Option values by full option id. Each getter takes the default its caller's algorithm declares.
+pub struct Props { priv values: Map<str, Value> }
+
+pub fn Props.new() -> Props { Props { values: Map.new() } }
+
+pub fn Props.has(p: Props, id: str) -> bool { p.values.contains_str(id) }
+
+pub fn Props.set(mut p: Props, id: str, move value: Value) { p.values.insert(id.clone(), move value) }
+
+pub fn Props.unset(mut p: Props, id: str) { let _ = p.values.shift_remove(id) }
+
+pub fn Props.flag(p: Props, id: str) -> bool {
+    if p.values.get_view_str(id) is .Some(v) { if v is .Bool(b) { return b } }
+    false
+}
+
+pub fn Props.int(p: Props, id: str, fallback: i64) -> i64 {
+    if p.values.get_view_str(id) is .Some(v) { if v is .Int(n) { return n } }
+    fallback
+}
+
+pub fn Props.double(p: Props, id: str, fallback: f64) -> f64 {
+    if p.values.get_view_str(id) is .Some(v) { if v is .Double(n) { return n } }
+    fallback
+}
+
+pub fn Props.text(p: Props, id: str) -> str {
+    if p.values.get_view_str(id) is .Some(v) { if v is .Str(s) { return s.clone() } }
+    ""
+}
+
+pub fn Props.vector(p: Props, id: str) -> Option<elk.graph.Point> {
+    if p.values.get_view_str(id) is .Some(v) { if v is .Vector(at) { return .Some(at) } }
+    .None
+}
+
+pub fn Props.chain(p: Props, id: str) -> Vec<elk.graph.Point> {
+    if p.values.get_view_str(id) is .Some(v) { if v is .Chain(points) { return points.clone() } }
+    []
+}
+
+pub fn Props.spacing(p: Props, id: str, fallback: Spacing) -> Spacing {
+    if p.values.get_view_str(id) is .Some(v) { if v is .Spacing(s) { return s } }
+    fallback
+}
+
+pub fn Props.ordinal(p: Props, id: str) -> u64 {
+    if p.values.get_view_str(id) is .Some(v) { if v is .Enum(n) { return n } }
+    0
+}
+
+pub fn Props.bits(p: Props, id: str, fallback: u64) -> u64 {
+    if p.values.get_view_str(id) is .Some(v) { if v is .EnumSet(b) { return b } }
+    fallback
+}
+
+pub fn Props.port_side(p: Props) -> PortSide {
+    match p.ordinal(PORT_SIDE) { 1 => .North, 2 => .East, 3 => .South, 4 => .West, _ => .Undefined }
+}
+
+pub fn Props.set_port_side(mut p: Props, side: PortSide) {
+    let ordinal = match side { .Undefined => 0u64, .North => 1, .East => 2, .South => 3, .West => 4 }
+    p.set(PORT_SIDE, Value.Enum(ordinal))
+}
+
+pub fn Props.direction(p: Props) -> Direction {
+    match p.ordinal(DIRECTION) { 1 => .Right, 2 => .Left, 3 => .Down, 4 => .Up, _ => .Undefined }
+}
+
+priv struct Known { priv id: str, priv kind: str }
+
+/// Resolves the option and algorithm names a graph uses to full ids.
+pub struct Registry {
+    priv options: Vec<Known>
+    priv algorithms: Vec<str>
+    /// Names seen so far, with their index in `options`.
+    priv resolved: Map<str, Option<u64>>
+}
+
+pub fn Registry.new() -> Registry {
+    let options: Vec<Known> = []
+    for line in OPTION_TABLE.lines() {
+        let parts = line.split(" ")
+        if parts.len() == 2 { options.push(Known { id: parts[1].clone(), kind: parts[0].clone() }) }
+    }
+    let algorithms = [line.clone() for line in ALGORITHM_TABLE.lines() if !line.is_empty()]
+    Registry { options, algorithms, resolved: Map.new() }
+}
+
+priv fn is_suffix(id: str, suffix: str) -> bool {
+    if !id.ends_with(suffix) { return false }
+    id.len() == suffix.len() || id.byte(id.len() - suffix.len() - 1) == '.'
+}
+
+/// The option with this id, else the only one whose id ends in `.name`.
+priv fn find_option(options: Vec<Known>, name: str) -> Option<u64> {
+    if name.is_empty() { return .None }
+    let found: Option<u64> = .None
+    for i in 0..options.len() {
+        if options[i].id == name { return .Some(i) }
+    }
+    for i in 0..options.len() {
+        if is_suffix(options[i].id, name) {
+            if found.is_some() { return .None }
+            found = .Some(i)
+        }
+    }
+    found
+}
+
+/// Sets an option from its text; unknown names and malformed values are ignored, as ELK does.
+pub fn Registry.apply(mut r: Registry, mut props: Props, name: str, text: str) {
+    let index: Option<u64> = .None
+    if r.resolved.get_cloned_str(name) is .Some(known) {
+        index = known
+    } else {
+        index = find_option(r.options, name)
+        r.resolved.insert(name.clone(), index)
+    }
+    let .Some(i) = index else { return }
+    let .Some(value) = parse_value(r.options[i].kind, r.options[i].id, text) else { return }
+    props.set(r.options[i].id, move value)
+}
+
+/// The full id of an algorithm, if exactly one matches.
+pub fn Registry.algorithm(r: Registry, name: str) -> Option<str> {
+    if name.is_empty() { return .None }
+    let found: Option<str> = .None
+    for id in r.algorithms {
+        if id == name { return .Some(id.clone()) }
+        if is_suffix(id, name) {
+            if found.is_some() { return .None }
+            found = .Some(id.clone())
+        }
+    }
+    found
+}

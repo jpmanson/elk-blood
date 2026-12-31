@@ -1,0 +1,83 @@
+/// `ElkUtil.determineJunctionPoints`: where edges sharing a port part ways.
+namespace elk.core
+
+priv fn junction_points(g: elk.graph.Graph, edge: elk.graph.EdgeId) -> Vec<elk.graph.Point> fails { elk.Error } {
+    if g.edges[edge.i].sections.len() != 1 {
+        fail elk.Error.InvalidGraph("Edge '${g.edges[edge.i].id}' needs exactly one section to find junction points.")
+    }
+    let points: Vec<elk.graph.Point> = []
+    if g.edges[edge.i].sources[0] is .Port(port) { junctions_at(g, edge, port, false, mut points)? }
+    if g.edges[edge.i].targets[0] is .Port(port) { junctions_at(g, edge, port, true, mut points)? }
+    points
+}
+
+/// `getPoints`: drops every point in the middle of a horizontal or vertical run.
+priv fn corners(all: Vec<elk.graph.Point>) -> Vec<elk.graph.Point> {
+    let kept: Vec<elk.graph.Point> = [all[0]]
+    for i in 1..all.len() - 1 {
+        let before = kept[kept.len() - 1]
+        let at = all[i]
+        let after = all[i + 1]
+        let straight = before.x == at.x && at.x == after.x || before.y == at.y && at.y == after.y
+        if !straight { kept.push(at) }
+    }
+    kept.push(all[all.len() - 1])
+    kept
+}
+
+/// The edge's corners as seen from the shared port.
+priv fn points_from(g: elk.graph.Graph, edge: elk.graph.EdgeId, reverse: bool) -> Vec<elk.graph.Point> {
+    let points = corners(g.edges[edge.i].sections[0].points())
+    if reverse { points.reverse() }
+    points
+}
+
+priv struct Companion { priv points: Vec<elk.graph.Point>, priv dx: f64, priv dy: f64, priv together: bool }
+
+priv fn junctions_at(g: elk.graph.Graph, edge: elk.graph.EdgeId, port: elk.graph.PortId, reverse: bool, mut found: Vec<elk.graph.Point>) fails { elk.Error } {
+    let own = points_from(g, edge, reverse)
+    let incident = g.ports[port.i].incoming.clone()
+    for other in g.ports[port.i].outgoing { incident.push(other) }
+    let others: Vec<Companion> = []
+    for other in incident {
+        if other == edge { continue }
+        if g.edges[other.i].sections.is_empty() {
+            fail elk.Error.InvalidGraph("Edge '${g.edges[other.i].id}' has no section to find junction points with.")
+        }
+        let points = points_from(g, other, reverse)
+        // Edges in different containers use different origins; the shared port gives the offset.
+        let dx = own[0].x - points[0].x
+        let dy = own[0].y - points[0].y
+        others.push(Companion { points: move points, dx, dy, together: true })
+    }
+    if others.is_empty() { return }
+    let p1 = own[0]
+    for i in 1..own.len() {
+        let p2 = own[i]
+        for other in mut others {
+            if !other.together { continue }
+            if other.points.len() <= i {
+                other.together = false
+                continue
+            }
+            let x3 = other.points[i].x + other.dx
+            let y3 = other.points[i].y + other.dy
+            if p2.x == x3 && p2.y == y3 { continue }
+            let dx2 = p2.x - p1.x
+            let dy2 = p2.y - p1.y
+            let dx3 = x3 - p1.x
+            let dy3 = y3 - p1.y
+            let aligned = dx3 * dy2 == dy3 * dx2 && sign(dx2) == sign(dx3) && sign(dy2) == sign(dy3)
+            if aligned {
+                if dx2.abs() < dx3.abs() || dy2.abs() < dy3.abs() { found.push(p2) }
+            } else if i > 1 {
+                found.push(p1)
+            }
+            other.together = false
+        }
+        p1 = p2
+    }
+}
+
+/// `Math.signum`.
+priv fn sign(x: f64) -> i64 { if x > 0.0 { 1 } else if x < 0.0 { -1 } else { 0 } }

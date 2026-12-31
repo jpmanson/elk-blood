@@ -1,0 +1,132 @@
+/// The parts of `ElkUtil` that resize and scale nodes.
+namespace elk.core
+
+/// `Math.max`, which unlike `std.f64.max` returns NaN if either side is NaN.
+priv fn java_max(a: f64, b: f64) -> f64 { std.f64.maximum(a, b) }
+
+/// `effectiveMinSizeConstraintFor`.
+priv fn minimum_size(props: elk.options.Props) -> elk.graph.Point {
+    if props.bits(elk.options.NODE_SIZE_CONSTRAINTS, 0) & elk.options.SIZE_CONSTRAINT_MINIMUM_SIZE == 0 {
+        return elk.graph.Point {}
+    }
+    let size = props.vector(elk.options.NODE_SIZE_MINIMUM) ?? elk.graph.Point {}
+    let default_bits = elk.options.SIZE_OPTION_DEFAULT_MINIMUM_SIZE
+    if props.bits(elk.options.NODE_SIZE_OPTIONS, default_bits) & default_bits != 0 {
+        if size.x <= 0.0 { size.x = 20.0 }
+        if size.y <= 0.0 { size.y = 20.0 }
+    }
+    size
+}
+
+/// `calcPortSide`: the side a port without one sits on, judged by its position.
+priv fn port_side(node: elk.graph.Rect, port: elk.graph.Rect, direction: elk.options.Direction) -> elk.options.PortSide {
+    if node.width <= 0.0 && node.height <= 0.0 { return .Undefined }
+    match direction {
+        .Left | .Right => {
+            if port.x < 0.0 { return .West }
+            if port.x + port.width > node.width { return .East }
+        }
+        .Up | .Down => {
+            if port.y < 0.0 { return .North }
+            if port.y + port.height > node.height { return .South }
+        }
+        .Undefined => {}
+    }
+    let across = (port.x + port.width / 2.0) / node.width
+    let down = (port.y + port.height / 2.0) / node.height
+    if across + down <= 1.0 && across - down <= 0.0 { return .West }
+    if across + down >= 1.0 && across - down >= 0.0 { return .East }
+    if down < 0.5 { .North } else { .South }
+}
+
+/// `resizeNode`: grows the node to at least its minimum size, keeping ports and labels in place
+/// relative to its borders.
+pub fn resize_node(mut g: elk.graph.Graph, node: elk.graph.NodeId, width: f64, height: f64, move_ports: bool, move_labels: bool) {
+    let old = g.nodes[node.i].rect
+    let least = minimum_size(g.nodes[node.i].props)
+    let new_width = java_max(least.x, width)
+    let new_height = java_max(least.y, height)
+    let width_ratio = new_width / old.width
+    let height_ratio = new_height / old.height
+    let width_diff = new_width - old.width
+    let height_diff = new_height - old.height
+
+    if move_ports {
+        let above = g.nodes[node.i].parent ?? node
+        let direction = g.nodes[above.i].props.direction()
+        let fixed = g.nodes[node.i].props.ordinal(elk.options.PORT_CONSTRAINTS) == elk.options.PORT_CONSTRAINTS_FIXED_POS
+        for k in 0..g.nodes[node.i].ports.len() {
+            let port = g.nodes[node.i].ports[k]
+            let rect = g.ports[port.i].rect
+            let side = g.ports[port.i].props.port_side()
+            if side == .Undefined {
+                side = port_side(old, rect, direction)
+                g.ports[port.i].props.set_port_side(side)
+            }
+            match side {
+                .North => { if !fixed { rect.x = rect.x * width_ratio } }
+                .East => {
+                    rect.x = rect.x + width_diff
+                    if !fixed { rect.y = rect.y * height_ratio }
+                }
+                .South => {
+                    if !fixed { rect.x = rect.x * width_ratio }
+                    rect.y = rect.y + height_diff
+                }
+                .West => { if !fixed { rect.y = rect.y * height_ratio } }
+                .Undefined => {}
+            }
+            g.ports[port.i].rect = rect
+        }
+    }
+
+    g.nodes[node.i].rect.width = new_width
+    g.nodes[node.i].rect.height = new_height
+
+    if move_labels {
+        for k in 0..g.nodes[node.i].labels.len() {
+            let label = g.nodes[node.i].labels[k]
+            let rect = g.labels[label.i].rect
+            let mid_x = rect.x + rect.width / 2.0
+            let mid_y = rect.y + rect.height / 2.0
+            let across = mid_x / old.width
+            let down = mid_y / old.height
+            if across + down >= 1.0 {
+                if across - down > 0.0 && mid_y >= 0.0 {
+                    rect.x = rect.x + width_diff
+                    rect.y = rect.y + height_diff * down
+                } else if across - down < 0.0 && mid_x >= 0.0 {
+                    rect.x = rect.x + width_diff * across
+                    rect.y = rect.y + height_diff
+                }
+            }
+            g.labels[label.i].rect = rect
+        }
+    }
+    // The size now counts as decided.
+    g.nodes[node.i].props.set(elk.options.NODE_SIZE_CONSTRAINTS, elk.options.Value.EnumSet(0))
+}
+
+priv fn scaled(r: elk.graph.Rect, by: f64) -> elk.graph.Rect {
+    elk.graph.Rect { x: by * r.x, y: by * r.y, width: by * r.width, height: by * r.height }
+}
+
+/// `applyConfiguredNodeScaling`.
+priv fn apply_scale_factor(mut g: elk.graph.Graph, node: elk.graph.NodeId) {
+    let by = g.nodes[node.i].props.double(elk.options.SCALE_FACTOR, 1.0)
+    if by == 1.0 { return }
+    g.nodes[node.i].rect.width = by * g.nodes[node.i].rect.width
+    g.nodes[node.i].rect.height = by * g.nodes[node.i].rect.height
+    for k in 0..g.nodes[node.i].labels.len() {
+        let label = g.nodes[node.i].labels[k]
+        g.labels[label.i].rect = scaled(g.labels[label.i].rect, by)
+    }
+    for k in 0..g.nodes[node.i].ports.len() {
+        let port = g.nodes[node.i].ports[k]
+        g.ports[port.i].rect = scaled(g.ports[port.i].rect, by)
+        for j in 0..g.ports[port.i].labels.len() {
+            let label = g.ports[port.i].labels[j]
+            g.labels[label.i].rect = scaled(g.labels[label.i].rect, by)
+        }
+    }
+}

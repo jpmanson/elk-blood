@@ -1,0 +1,109 @@
+/// `RandomLayoutProvider`: scatters nodes and bends edges at random.
+namespace elk.core
+
+priv const MAX_BENDS: i32 = 5
+// Java's `0.2f` and `1.6f`, widened to double.
+priv const DEVIATION: f64 = 0.200_000_002_980_232_24
+priv const RANDOM_ASPECT_RATIO: f64 = 1.600_000_023_841_858
+
+/// Unlike ELK, a seed of 0 does not read the clock: it is a seed like any other, so layouts repeat.
+priv fn layout_random(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Error } {
+    let props = g.nodes[parent.i].props.clone()
+    let random = elk.util.Random.new(props.int(elk.options.RANDOM_SEED, 0))
+    // Java rounds these two to `float`; elkjs has only doubles. This port follows elkjs.
+    let aspect = props.double(elk.options.ASPECT_RATIO, RANDOM_ASPECT_RATIO)
+    let spacing = props.double(elk.options.SPACING_NODE_NODE, 15.0)
+    let pad = props.spacing(elk.options.PADDING, elk.options.Spacing { top: 15.0, right: 15.0, bottom: 15.0, left: 15.0 })
+    let children = g.nodes[parent.i].children.clone()
+
+    let area = 0.0
+    let max_width = 0.0
+    let max_height = 0.0
+    let edge_count = 1u64
+    for child in children {
+        edge_count += g.all_outgoing(child).len()
+        let rect = g.nodes[child.i].rect
+        max_width = java_max(max_width, rect.width)
+        max_height = java_max(max_height, rect.height)
+        area += rect.width * rect.height
+    }
+    let draw_area = area + 2.0 * spacing * spacing * edge_count.to_f64() * children.len().to_f64()
+    let side = draw_area.sqrt()
+    let draw_width = java_max(side * aspect, max_width)
+    let draw_height = java_max(side / aspect, max_height)
+
+    for child in children {
+        let rect = g.nodes[child.i].rect
+        // Both axes use the left padding, as in ELK.
+        rect.x = pad.left + random.next_double() * (draw_width - rect.width)
+        rect.y = pad.left + random.next_double() * (draw_height - rect.height)
+        g.nodes[child.i].rect = rect
+    }
+
+    let total_width = draw_width + (pad.left + pad.right)
+    let total_height = draw_height + (pad.top + pad.bottom)
+    for child in children {
+        for edge in g.all_outgoing(child) {
+            if !g.is_hierarchical(edge) {
+                scatter_bends(mut g, edge, mut random, total_width, total_height)?
+            }
+        }
+    }
+    // ELK adds the padding a second time here.
+    total_width += pad.left + pad.right
+    total_height += pad.top + pad.bottom
+    resize_node(mut g, parent, total_width, total_height, false, true)
+}
+
+/// Routes the edge from its source back to its source: ELK reads the source's position for both
+/// ends, and adds a port's node's x twice and its y never.
+priv fn scatter_bends(mut g: elk.graph.Graph, edge: elk.graph.EdgeId, mut random: elk.util.Random, draw_width: f64, draw_height: f64) fails { elk.Error } {
+    let end = g.edges[edge.i].sources[0]
+    let rect = g.rect_of(end)
+    let half_width = rect.width / 2.0
+    let half_height = rect.height / 2.0
+    let x = rect.x
+    if end is .Port(port) {
+        let node_x = g.nodes[g.ports[port.i].parent.i].rect.x
+        x += node_x
+        x += node_x
+    }
+    x += half_width
+    let y = rect.y + half_height
+
+    ensure_single_section(mut g.edges[edge.i])?
+
+    let start = elk.graph.Point { x, y }
+    let finish = elk.graph.Point { x, y }
+    // Written out because a NaN coordinate must make it false.
+    let inside_x = x > x - half_width && x < x + half_width
+    let inside_y = y > y - half_height && y < y + half_height
+    if inside_x && inside_y {
+        start.x = x + half_width
+        finish.y = y + half_height
+    }
+
+    // Source and target are the same shape here, so there is always at least one bend.
+    let bends = random.next_int_below(MAX_BENDS) + 1
+    let dx = finish.x - start.x
+    let dy = finish.y - start.y
+    let reach = (dx * dx + dy * dy).sqrt() * DEVIATION
+    let step_x = dx / (bends + 1).to_f64()
+    let step_y = dy / (bends + 1).to_f64()
+    let at = start
+    let points: Vec<elk.graph.Point> = []
+    for _ in 0..bends {
+        at.x += step_x
+        at.y += step_y
+        let bend_x = keep_inside(at.x + random.next_float() * reach - reach / 2.0, draw_width)
+        let bend_y = keep_inside(at.y + random.next_float() * reach - reach / 2.0, draw_height)
+        points.push(elk.graph.Point { x: bend_x, y: bend_y })
+    }
+    g.edges[edge.i].sections[0].start = start
+    g.edges[edge.i].sections[0].end = finish
+    g.edges[edge.i].sections[0].bends = move points
+}
+
+priv fn keep_inside(x: f64, limit: f64) -> f64 {
+    if x < 0.0 { 1.0 } else if x > limit { limit - 1.0 } else { x }
+}

@@ -1,0 +1,268 @@
+/// `JsonImporter`: ELK JSON to `Graph`.
+namespace elk.json
+
+/// Ids and element lookups gathered while importing. Keys are the JSON text of the id, so the
+/// string `"1"` and the number `1` stay different, as they are in ELK.
+pub struct Import {
+    pub graph: elk.graph.Graph
+    pub registry: elk.options.Registry
+    pub root: elk.graph.NodeId
+    priv ends: Map<str, elk.graph.End>
+    /// The edges each node declared, by node index and in document order.
+    pub declared: Vec<Vec<elk.graph.EdgeId>>
+    /// The id text of each node and port, for `incomingShape` and `outgoingShape`.
+    pub node_keys: Vec<str>
+    pub port_keys: Vec<str>
+}
+
+priv fn invalid(message: str) -> elk.Error { elk.Error.InvalidGraph(message.clone()) }
+
+/// The JSON text of an id, which must be a string or an integer.
+priv fn id_key(json: std.json.Value) -> str fails { elk.Error } {
+    let .Some(id) = json.get_view("id") else { fail invalid("Every element must have an id.") }
+    reference_key(id)?
+}
+
+priv fn reference_key(id: std.json.Value) -> str fails { elk.Error } {
+    if id.is_str() { return id.encode() }
+    if id.as_f64() is .Some(n) {
+        if n == n.floor() && n.abs() < 9.0e15 { return "${n.to_i64()}" }
+    }
+    let text = id.encode()
+    fail invalid("Id must be a string or an integer: '$text'.")
+}
+
+/// A scalar as the string JavaScript would make of it; `None` for null, arrays and objects.
+priv fn scalar_text(json: std.json.Value) -> Option<str> {
+    if json.as_str_view() is .Some(s) { return .Some(s.to_owned()) }
+    if json.as_bool() is .Some(b) { return .Some(if b { "true" } else { "false" }) }
+    if json.as_f64() is .Some(n) {
+        if n == n.floor() && n.abs() < 9.0e15 { return .Some("${n.to_i64()}") }
+        return .Some(json.encode())
+    }
+    .None
+}
+
+priv fn field_number(json: std.json.Value, key: str) -> f64 {
+    let .Some(v) = json.get_view(key) else { return 0.0 }
+    let n = v.as_f64() ?? 0.0
+    if n.is_finite() { n } else { 0.0 }
+}
+
+priv fn read_rect(json: std.json.Value) -> elk.graph.Rect {
+    elk.graph.Rect {
+        x: field_number(json, "x"), y: field_number(json, "y")
+        width: field_number(json, "width"), height: field_number(json, "height")
+    }
+}
+
+priv fn read_point(json: std.json.Value) -> elk.graph.Point {
+    elk.graph.Point { x: field_number(json, "x"), y: field_number(json, "y") }
+}
+
+priv fn read_points(json: std.json.Value) -> Vec<elk.graph.Point> {
+    let points: Vec<elk.graph.Point> = []
+    for i in 0..json.len() {
+        if json.at_view(i) is .Some(point) { points.push(read_point(point)) }
+    }
+    points
+}
+
+/// Reads `layoutOptions`, or the older `properties`.
+priv fn read_options(mut registry: elk.options.Registry, mut props: elk.options.Props, json: std.json.Value) {
+    let key = if json.get_view("layoutOptions").is_some() { "layoutOptions" } else { "properties" }
+    let .Some(options) = json.get_view(key) else { return }
+    if options is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if scalar_text(values[i]) is .Some(text) { registry.apply(mut props, keys[i], text) }
+        }
+    }
+}
+
+/// Parses ELK JSON and builds its graph.
+pub fn import(json: std.json.Value) -> Import fails { elk.Error } {
+    if !json.is_object() { fail invalid("The graph must be a JSON object.") }
+    let state = Import {
+        graph: elk.graph.Graph.new(), registry: elk.options.Registry.new(), root: elk.graph.NodeId { i: 0 },
+        ends: Map.new(), declared: [], node_keys: [], port_keys: []
+    }
+    let root = read_node(mut state, json, .None)?
+    state.root = root
+    read_edges(mut state, json, root)?
+    state
+}
+
+priv fn read_node(mut s: Import, json: std.json.Value, parent: Option<elk.graph.NodeId>) -> elk.graph.NodeId fails { elk.Error } {
+    let key = id_key(json)?
+    let node = s.graph.add_node(id_text(json), parent)
+    s.declared.push([])
+    s.node_keys.push(key.clone())
+    if s.ends.contains_str(key) { fail invalid("Duplicate id: $key.") }
+    s.ends.insert(move key, elk.graph.End.Node(node))
+    read_options(mut s.registry, mut s.graph.nodes[node.i].props, json)
+    s.graph.nodes[node.i].rect = read_rect(json)
+    if json.get_view("ports") is .Some(ports) {
+        for i in 0..ports.len() {
+            if ports.at_view(i) is .Some(port) { if port.is_object() { read_port(mut s, port, node)? } }
+        }
+    }
+    read_labels(mut s, json, elk.graph.LabelOwner.Node(node))
+    if json.get_view("children") is .Some(children) {
+        for i in 0..children.len() {
+            if children.at_view(i) is .Some(child) {
+                if child.is_object() { let _ = read_node(mut s, child, .Some(node))? }
+            }
+        }
+    }
+    node
+}
+
+priv fn id_text(json: std.json.Value) -> str {
+    let .Some(id) = json.get_view("id") else { return "" }
+    scalar_text(id) ?? ""
+}
+
+priv fn read_port(mut s: Import, json: std.json.Value, parent: elk.graph.NodeId) fails { elk.Error } {
+    let key = id_key(json)?
+    let port = s.graph.add_port(id_text(json), parent)
+    s.port_keys.push(key.clone())
+    if s.ends.contains_str(key) { fail invalid("Duplicate id: $key.") }
+    s.ends.insert(move key, elk.graph.End.Port(port))
+    read_options(mut s.registry, mut s.graph.ports[port.i].props, json)
+    s.graph.ports[port.i].rect = read_rect(json)
+    read_labels(mut s, json, elk.graph.LabelOwner.Port(port))
+}
+
+priv fn read_labels(mut s: Import, json: std.json.Value, owner: elk.graph.LabelOwner) {
+    let .Some(labels) = json.get_view("labels") else { return }
+    for i in 0..labels.len() {
+        if labels.at_view(i) is .Some(item) {
+            if !item.is_object() { continue }
+            let label = s.graph.add_label(owner)
+            read_options(mut s.registry, mut s.graph.labels[label.i].props, item)
+            s.graph.labels[label.i].rect = read_rect(item)
+        }
+    }
+}
+
+/// Reads the edges this node declares, then those of its children.
+priv fn read_edges(mut s: Import, json: std.json.Value, node: elk.graph.NodeId) fails { elk.Error } {
+    if json.get_view("edges") is .Some(edges) {
+        for i in 0..edges.len() {
+            if edges.at_view(i) is .Some(edge) { if edge.is_object() { read_edge(mut s, edge, node)? } }
+        }
+    }
+    if json.get_view("children") is .Some(children) {
+        let nth = 0
+        for i in 0..children.len() {
+            if children.at_view(i) is .Some(child) {
+                if !child.is_object() { continue }
+                let id = s.graph.nodes[node.i].children[nth]
+                read_edges(mut s, child, id)?
+                nth += 1
+            }
+        }
+    }
+}
+
+priv fn find_end(s: Import, id: std.json.Value) -> elk.graph.End fails { elk.Error } {
+    let key = reference_key(id)?
+    let .Some(end) = s.ends.get_cloned_str(key) else { fail invalid("Referenced shape does not exist: $key.") }
+    end
+}
+
+priv fn read_edge(mut s: Import, json: std.json.Value, node: elk.graph.NodeId) fails { elk.Error } {
+    let _ = id_key(json)?
+    let name = id_text(json)
+    let edge = s.graph.add_edge(name, node)
+    s.declared[node.i].push(edge)
+    let extended = json.get_view("sources").is_some() || json.get_view("targets").is_some()
+    if extended {
+        if json.get_view("sources") is .Some(sources) {
+            for i in 0..sources.len() {
+                if sources.at_view(i) is .Some(id) {
+                    let end = find_end(s, id)?
+                    s.graph.add_source(edge, end)
+                }
+            }
+        }
+        if json.get_view("targets") is .Some(targets) {
+            for i in 0..targets.len() {
+                if targets.at_view(i) is .Some(id) {
+                    let end = find_end(s, id)?
+                    s.graph.add_target(edge, end)
+                }
+            }
+        }
+    } else {
+        let source = primitive_end(s, json, "source", "sourcePort", name)?
+        s.graph.add_source(edge, source)
+        let target = primitive_end(s, json, "target", "targetPort", name)?
+        s.graph.add_target(edge, target)
+    }
+    if s.graph.edges[edge.i].sources.is_empty() || s.graph.edges[edge.i].targets.is_empty() {
+        fail invalid("An edge must have at least one source and one target (edge id: '$name').")
+    }
+    read_options(mut s.registry, mut s.graph.edges[edge.i].props, json)
+    if extended { read_sections(mut s, json, edge)? } else { read_primitive_route(mut s, json, edge) }
+    read_labels(mut s, json, elk.graph.LabelOwner.Edge(edge))
+    let .Some(container) = s.graph.best_container(edge) else {
+        fail invalid("No node contains edge '$name'.")
+    }
+    s.graph.edges[edge.i].container = container
+}
+
+/// The end of an edge in the older `source`/`sourcePort` form.
+priv fn primitive_end(s: Import, json: std.json.Value, node_field: str, port_field: str, edge: str) -> elk.graph.End fails { elk.Error } {
+    let .Some(id) = json.get_view(node_field) else {
+        fail invalid("An edge must have a $node_field node (edge id: '$edge').")
+    }
+    let end = find_end(s, id)?
+    let .Node(node) = end else { fail invalid("The $node_field of an edge must be a node (edge id: '$edge').") }
+    if json.get_view(port_field) is .Some(port_id) {
+        let port_end = find_end(s, port_id)?
+        if s.graph.node_of(port_end) != node {
+            fail invalid("The $port_field of an edge must belong to its $node_field node (edge id: '$edge').")
+        }
+        return port_end
+    }
+    end
+}
+
+priv fn read_primitive_route(mut s: Import, json: std.json.Value, edge: elk.graph.EdgeId) {
+    let section = elk.graph.Section.new()
+    let any = false
+    if json.get_view("sourcePoint") is .Some(p) { section.start = read_point(p); any = true }
+    if json.get_view("targetPoint") is .Some(p) { section.end = read_point(p); any = true }
+    if json.get_view("bendPoints") is .Some(p) { section.bends = read_points(p); any = true }
+    if any { s.graph.edges[edge.i].sections.push(move section) }
+}
+
+priv fn read_sections(mut s: Import, json: std.json.Value, edge: elk.graph.EdgeId) fails { elk.Error } {
+    let .Some(sections) = json.get_view("sections") else { return }
+    let name = s.graph.edges[edge.i].id.clone()
+    for i in 0..sections.len() {
+        let .Some(item) = sections.at_view(i) else { continue }
+        let _ = id_key(item)?
+        let .Some(start) = item.get_view("startPoint") else { fail invalid("All edge sections need a start point (edge id: '$name').") }
+        let .Some(end) = item.get_view("endPoint") else { fail invalid("All edge sections need an end point (edge id: '$name').") }
+        let section = elk.graph.Section.new()
+        section.start = read_point(start)
+        section.end = read_point(end)
+        if item.get_view("bendPoints") is .Some(bends) { section.bends = read_points(bends) }
+        if item.get_view("incomingShape") is .Some(id) { section.incoming_shape = .Some(find_end(s, id)?) }
+        if item.get_view("outgoingShape") is .Some(id) { section.outgoing_shape = .Some(find_end(s, id)?) }
+        s.graph.edges[edge.i].sections.push(move section)
+    }
+    // A simple edge's only section runs from its source to its target.
+    let simple = s.graph.edges[edge.i].sources.len() == 1 && s.graph.edges[edge.i].targets.len() == 1
+    if simple && s.graph.edges[edge.i].sections.len() == 1 {
+        let source = s.graph.edges[edge.i].sources[0]
+        let target = s.graph.edges[edge.i].targets[0]
+        let known = s.graph.edges[edge.i].sections[0].incoming_shape.is_some() || s.graph.edges[edge.i].sections[0].outgoing_shape.is_some()
+        if !known {
+            s.graph.edges[edge.i].sections[0].incoming_shape = .Some(source)
+            s.graph.edges[edge.i].sections[0].outgoing_shape = .Some(target)
+        }
+    }
+}

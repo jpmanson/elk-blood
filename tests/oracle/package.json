@@ -1,0 +1,11 @@
+{
+  "name": "elk-blood-oracle",
+  "private": true,
+  "scripts": {
+    "compare": "node compare.js",
+    "table": "node gen_table.js"
+  },
+  "dependencies": {
+    "elkjs": "0.12.2"
+  }
+}

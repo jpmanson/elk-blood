@@ -1,0 +1,119 @@
+/// `FixedLayoutProvider`: puts elements where their `position` and `bendPoints` options say.
+namespace elk.core
+
+priv fn place_label(mut g: elk.graph.Graph, label: elk.graph.LabelId) -> elk.graph.Rect {
+    if g.labels[label.i].props.vector(elk.options.POSITION) is .Some(at) {
+        g.labels[label.i].rect.x = at.x
+        g.labels[label.i].rect.y = at.y
+    }
+    g.labels[label.i].rect
+}
+
+priv fn layout_fixed(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Error } {
+    let orthogonal = g.nodes[parent.i].props.ordinal(elk.options.EDGE_ROUTING) == elk.options.EDGE_ROUTING_ORTHOGONAL
+    let children = g.nodes[parent.i].children.clone()
+    let max_x = 0.0
+    let max_y = 0.0
+    for child in children {
+        if g.nodes[child.i].props.vector(elk.options.POSITION) is .Some(at) {
+            g.nodes[child.i].rect.x = at.x
+            g.nodes[child.i].rect.y = at.y
+            let constraints = g.nodes[child.i].props.bits(elk.options.NODE_SIZE_CONSTRAINTS, 0)
+            if constraints & elk.options.SIZE_CONSTRAINT_MINIMUM_SIZE != 0 {
+                let least = g.nodes[child.i].props.vector(elk.options.NODE_SIZE_MINIMUM) ?? elk.graph.Point {}
+                if least.x > 0.0 && least.y > 0.0 {
+                    resize_node(mut g, child, least.x, least.y, true, true)
+                }
+            }
+        }
+        let node = g.nodes[child.i].rect
+        max_x = java_max(max_x, node.x + node.width)
+        max_y = java_max(max_y, node.y + node.height)
+        for k in 0..g.nodes[child.i].labels.len() {
+            let label = place_label(mut g, g.nodes[child.i].labels[k])
+            max_x = java_max(max_x, node.x + label.x + label.width)
+            max_y = java_max(max_y, node.y + label.y + label.height)
+        }
+        for k in 0..g.nodes[child.i].ports.len() {
+            let port = g.nodes[child.i].ports[k]
+            if g.ports[port.i].props.vector(elk.options.POSITION) is .Some(at) {
+                g.ports[port.i].rect.x = at.x
+                g.ports[port.i].rect.y = at.y
+            }
+            let rect = g.ports[port.i].rect
+            let port_x = node.x + rect.x
+            let port_y = node.y + rect.y
+            max_x = java_max(max_x, port_x + rect.width)
+            max_y = java_max(max_y, port_y + rect.height)
+            for j in 0..g.ports[port.i].labels.len() {
+                let label = place_label(mut g, g.ports[port.i].labels[j])
+                max_x = java_max(max_x, port_x + label.x + label.width)
+                max_y = java_max(max_y, port_y + label.y + label.height)
+            }
+        }
+        for edge in g.all_outgoing(child) {
+            let reach = route_fixed(mut g, edge)?
+            max_x = java_max(max_x, reach.x)
+            max_y = java_max(max_y, reach.y)
+        }
+        // Edges coming in from other levels; some of them are visited twice.
+        for edge in g.all_incoming(child) {
+            if g.edges[edge.i].sources.len() != 1 || g.edges[edge.i].targets.len() != 1 {
+                fail elk.Error.InvalidGraph("Edge '${g.edges[edge.i].id}' is a hyperedge, which the fixed algorithm cannot route.")
+            }
+            let source = g.node_of(g.edges[edge.i].sources[0])
+            if g.nodes[source.i].parent != Option.Some(parent) {
+                let reach = route_fixed(mut g, edge)?
+                max_x = java_max(max_x, reach.x)
+                max_y = java_max(max_y, reach.y)
+            }
+        }
+    }
+    if orthogonal {
+        for child in children {
+            for edge in g.all_outgoing(child) {
+                let points = junction_points(g, edge)?
+                if points.is_empty() {
+                    g.edges[edge.i].props.unset(elk.options.JUNCTION_POINTS)
+                } else {
+                    g.edges[edge.i].props.set(elk.options.JUNCTION_POINTS, elk.options.Value.Chain(move points))
+                }
+            }
+        }
+    }
+    if !g.nodes[parent.i].props.flag(elk.options.FIXED_GRAPH_SIZE) {
+        let pad = g.nodes[parent.i].props.spacing(elk.options.PADDING, elk.options.Spacing { top: 15.0, right: 15.0, bottom: 15.0, left: 15.0 })
+        resize_node(mut g, parent, max_x + pad.left + pad.right, max_y + pad.top + pad.bottom, true, true)
+    }
+}
+
+/// `processEdge`: applies the edge's fixed route and returns how far it reaches.
+priv fn route_fixed(mut g: elk.graph.Graph, edge: elk.graph.EdgeId) -> elk.graph.Point fails { elk.Error } {
+    let source = g.node_of(g.edges[edge.i].sources[0])
+    let target = g.node_of(g.edges[edge.i].targets[0])
+    let same_level = g.nodes[source.i].parent == g.nodes[target.i].parent
+    let route = g.edges[edge.i].props.chain(elk.options.BEND_POINTS)
+    if route.len() >= 2 {
+        ensure_single_section(mut g.edges[edge.i])?
+        g.edges[edge.i].sections[0].start = route[0]
+        g.edges[edge.i].sections[0].end = route[route.len() - 1]
+        g.edges[edge.i].sections[0].bends = route.slice(1, route.len() - 1)
+    }
+    let reach = elk.graph.Point {}
+    if same_level {
+        for section in g.edges[edge.i].sections {
+            for bend in section.bends {
+                reach.x = java_max(reach.x, bend.x)
+                reach.y = java_max(reach.y, bend.y)
+            }
+        }
+    }
+    for k in 0..g.edges[edge.i].labels.len() {
+        let label = place_label(mut g, g.edges[edge.i].labels[k])
+        if same_level {
+            reach.x = java_max(reach.x, label.x + label.width)
+            reach.y = java_max(reach.y, label.y + label.height)
+        }
+    }
+    reach
+}

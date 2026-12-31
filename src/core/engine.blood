@@ -1,0 +1,55 @@
+/// `RecursiveGraphLayoutEngine`: lays out nested graphs from the inside out.
+namespace elk.core
+
+@derive(Copy, Eq) priv enum Algorithm { Fixed, Random }
+
+/// The algorithm for a node's children. ELK falls back to `layered` when none is named.
+priv fn algorithm_of(registry: elk.options.Registry, node: elk.graph.Node) -> Algorithm fails { elk.Error } {
+    let name = node.props.text(elk.options.ALGORITHM)
+    let wanted = if name.trim().is_empty() { "org.eclipse.elk.layered" } else { name }
+    let .Some(id) = registry.algorithm(wanted) else {
+        fail elk.Error.InvalidGraph("Layout algorithm '$wanted' not found for node '${node.id}'.")
+    }
+    match id {
+        "org.eclipse.elk.fixed" => .Fixed
+        "org.eclipse.elk.random" => .Random
+        _ => fail elk.Error.Unsupported("Layout algorithm '$id' is not ported yet (node '${node.id}').")
+    }
+}
+
+/// Lays out the whole graph in place.
+pub fn layout(mut g: elk.graph.Graph, registry: elk.options.Registry, root: elk.graph.NodeId) fails { elk.Error } {
+    // ELK resolves every algorithm before it moves anything.
+    for node in g.nodes {
+        if !node.children.is_empty() && !node.props.flag(elk.options.NO_LAYOUT) {
+            let _ = algorithm_of(registry, node)?
+        }
+    }
+    layout_node(mut g, registry, root)?
+}
+
+priv fn layout_node(mut g: elk.graph.Graph, registry: elk.options.Registry, node: elk.graph.NodeId) fails { elk.Error } {
+    if g.nodes[node.i].children.is_empty() || g.nodes[node.i].props.flag(elk.options.NO_LAYOUT) { return }
+    let algorithm = algorithm_of(registry, g.nodes[node.i])?
+    if g.nodes[node.i].props.flag(elk.options.TOPDOWN_LAYOUT) {
+        fail elk.Error.Unsupported("Topdown layout is not ported yet (node '${g.nodes[node.i].id}').")
+    }
+    for k in 0..g.nodes[node.i].children.len() {
+        let child = g.nodes[node.i].children[k]
+        layout_node(mut g, registry, child)?
+        apply_scale_factor(mut g, child)
+    }
+    match algorithm {
+        .Fixed => layout_fixed(mut g, node)?
+        .Random => layout_random(mut g, node)?
+    }
+}
+
+/// Gives the edge a section if it has none. Java throws on more than one, since its loop calls
+/// `ListIterator.remove` before `next`.
+priv fn ensure_single_section(mut edge: elk.graph.Edge) fails { elk.Error } {
+    if edge.sections.is_empty() { edge.sections.push(elk.graph.Section.new()) }
+    if edge.sections.len() > 1 {
+        fail elk.Error.InvalidGraph("Edge '${edge.id}' has more than one section, which this algorithm cannot route.")
+    }
+}

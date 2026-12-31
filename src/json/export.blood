@@ -1,0 +1,279 @@
+/// `JsonImporter.transferLayout`: writes the input document again with the computed layout in it.
+/// Fields ELK does not know pass through untouched.
+namespace elk.json
+
+priv const SHAPE_ROOT: u64 = 2
+priv const EDGE_CONTAINER: u64 = 1
+priv const EDGE_PARENT: u64 = 2
+priv const EDGE_ROOT: u64 = 3
+
+/// Moves coordinates between origins: adds one, then subtracts the other.
+@derive(Copy) priv struct Shift {
+    priv add: elk.graph.Point = elk.graph.Point {}
+    priv sub: elk.graph.Point = elk.graph.Point {}
+}
+
+/// Absolute positions of the nodes, and the coordinate modes they hand down.
+priv struct Coords {
+    priv node_at: Vec<elk.graph.Point>
+    priv port_shape_mode: Vec<u64>
+    priv node_shape_mode: Vec<u64>
+    priv node_edge_mode: Vec<u64>
+    priv port_at: Vec<elk.graph.Point>
+}
+
+/// A node always follows its parent in the arena, so one forward pass is enough.
+priv fn coords_of(g: elk.graph.Graph) -> Coords {
+    let c = Coords { node_at: [], port_shape_mode: [], node_shape_mode: [], node_edge_mode: [], port_at: [] }
+    for node in g.nodes {
+        let base = elk.graph.Point {}
+        let shape_mode = 1u64
+        let edge_mode = EDGE_CONTAINER
+        if node.parent is .Some(up) {
+            base = c.node_at[up.i]
+            shape_mode = c.node_shape_mode[up.i]
+            edge_mode = c.node_edge_mode[up.i]
+        }
+        let own_shape = node.props.ordinal(elk.options.JSON_SHAPE_COORDS)
+        let own_edge = node.props.ordinal(elk.options.JSON_EDGE_COORDS)
+        c.node_at.push(elk.graph.Point { x: node.rect.x + base.x, y: node.rect.y + base.y })
+        c.node_shape_mode.push(if own_shape == 0 { shape_mode } else { own_shape })
+        c.node_edge_mode.push(if own_edge == 0 { edge_mode } else { own_edge })
+    }
+    for port in g.ports {
+        let base = c.node_at[port.parent.i]
+        let own = port.props.ordinal(elk.options.JSON_SHAPE_COORDS)
+        c.port_at.push(elk.graph.Point { x: port.rect.x + base.x, y: port.rect.y + base.y })
+        c.port_shape_mode.push(if own == 0 { c.node_shape_mode[port.parent.i] } else { own })
+    }
+    c
+}
+
+/// What `adjustX`/`adjustY` add to the coordinates of a node's children, ports and labels.
+priv fn Coords.in_node(c: Coords, node: elk.graph.NodeId) -> elk.graph.Point {
+    if c.node_shape_mode[node.i] == SHAPE_ROOT { c.node_at[node.i] } else { elk.graph.Point {} }
+}
+
+priv fn push_number(mut out: std.bytes.Bytes, x: f64) {
+    // JSON has no NaN or infinity; JavaScript writes null for them.
+    if !x.is_finite() { out.push_str("null"); return }
+    let text = ""
+    std.text.push_f64_shortest(mut text, x)
+    out.push_str(text)
+}
+
+priv fn push_key(mut out: std.bytes.Bytes, mut first: bool, key: str) {
+    if !first { out.push_byte(',') }
+    first = false
+    out.push_str(std.json.encode(key))
+    out.push_byte(':')
+}
+
+priv fn push_xy(mut out: std.bytes.Bytes, p: elk.graph.Point, shift: Shift) {
+    out.push_str("{\"x\":")
+    push_number(mut out, p.x + shift.add.x - shift.sub.x)
+    out.push_str(",\"y\":")
+    push_number(mut out, p.y + shift.add.y - shift.sub.y)
+    out.push_byte('}')
+}
+
+/// Copies the object's fields, except those named in `replaced`.
+priv fn push_other_fields(mut out: std.bytes.Bytes, mut first: bool, json: std.json.Value, replaced: Vec<str>) {
+    if json is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if replaced.contains(keys[i]) { continue }
+            push_key(mut out, mut first, keys[i])
+            out.push_str(values[i].encode())
+        }
+    }
+}
+
+priv fn push_rect(mut out: std.bytes.Bytes, mut first: bool, r: elk.graph.Rect, shift: Shift) {
+    push_key(mut out, mut first, "x")
+    push_number(mut out, r.x + shift.add.x - shift.sub.x)
+    push_key(mut out, mut first, "y")
+    push_number(mut out, r.y + shift.add.y - shift.sub.y)
+    push_key(mut out, mut first, "width")
+    push_number(mut out, r.width)
+    push_key(mut out, mut first, "height")
+    push_number(mut out, r.height)
+}
+
+/// The laid-out document as JSON text.
+pub fn export(json: std.json.Value, s: Import) -> str {
+    let coords = coords_of(s.graph)
+    let out = std.bytes.Bytes.new()
+    push_node(mut out, json, s, coords, s.root)
+    out.to_str() ?? ""
+}
+
+priv fn push_node(mut out: std.bytes.Bytes, json: std.json.Value, s: Import, c: Coords, node: elk.graph.NodeId) {
+    let first = true
+    out.push_byte('{')
+    push_other_fields(mut out, mut first, json, ["x", "y", "width", "height", "children", "ports", "labels", "edges"])
+    let base = elk.graph.Point {}
+    if s.graph.nodes[node.i].parent is .Some(up) { base = c.in_node(up) }
+    push_rect(mut out, mut first, s.graph.nodes[node.i].rect, Shift { add: base })
+    let shift = Shift { add: c.in_node(node) }
+    push_labels(mut out, mut first, json, s, s.graph.nodes[node.i].labels, shift)
+    if json.get_view("ports") is .Some(ports) {
+        push_key(mut out, mut first, "ports")
+        out.push_byte('[')
+        let nth = 0
+        for i in 0..ports.len() {
+            if i > 0 { out.push_byte(',') }
+            let .Some(item) = ports.at_view(i) else { continue }
+            if !item.is_object() { out.push_str(item.encode()); continue }
+            push_port(mut out, item, s, c, s.graph.nodes[node.i].ports[nth], shift)
+            nth += 1
+        }
+        out.push_byte(']')
+    }
+    if json.get_view("children") is .Some(children) {
+        push_key(mut out, mut first, "children")
+        out.push_byte('[')
+        let nth = 0
+        for i in 0..children.len() {
+            if i > 0 { out.push_byte(',') }
+            let .Some(item) = children.at_view(i) else { continue }
+            if !item.is_object() { out.push_str(item.encode()); continue }
+            push_node(mut out, item, s, c, s.graph.nodes[node.i].children[nth])
+            nth += 1
+        }
+        out.push_byte(']')
+    }
+    if json.get_view("edges") is .Some(edges) {
+        push_key(mut out, mut first, "edges")
+        out.push_byte('[')
+        let nth = 0
+        for i in 0..edges.len() {
+            if i > 0 { out.push_byte(',') }
+            let .Some(item) = edges.at_view(i) else { continue }
+            if !item.is_object() { out.push_str(item.encode()); continue }
+            push_edge(mut out, item, s, c, s.declared[node.i][nth])
+            nth += 1
+        }
+        out.push_byte(']')
+    }
+    out.push_byte('}')
+}
+
+priv fn push_port(mut out: std.bytes.Bytes, json: std.json.Value, s: Import, c: Coords, port: elk.graph.PortId, shift: Shift) {
+    let first = true
+    out.push_byte('{')
+    push_other_fields(mut out, mut first, json, ["x", "y", "width", "height", "labels"])
+    push_rect(mut out, mut first, s.graph.ports[port.i].rect, shift)
+    let at = if c.port_shape_mode[port.i] == SHAPE_ROOT { c.port_at[port.i] } else { elk.graph.Point {} }
+    push_labels(mut out, mut first, json, s, s.graph.ports[port.i].labels, Shift { add: at })
+    out.push_byte('}')
+}
+
+priv fn push_labels(mut out: std.bytes.Bytes, mut first: bool, json: std.json.Value, s: Import, labels: Vec<elk.graph.LabelId>, shift: Shift) {
+    let .Some(items) = json.get_view("labels") else { return }
+    push_key(mut out, mut first, "labels")
+    out.push_byte('[')
+    let nth = 0
+    for i in 0..items.len() {
+        if i > 0 { out.push_byte(',') }
+        let .Some(item) = items.at_view(i) else { continue }
+        if !item.is_object() { out.push_str(item.encode()); continue }
+        let inner = true
+        out.push_byte('{')
+        push_other_fields(mut out, mut inner, item, ["x", "y", "width", "height"])
+        push_rect(mut out, mut inner, s.graph.labels[labels[nth].i].rect, shift)
+        out.push_byte('}')
+        nth += 1
+    }
+    out.push_byte(']')
+}
+
+priv fn push_shape(mut out: std.bytes.Bytes, mut first: bool, s: Import, key: str, end: Option<elk.graph.End>) {
+    let .Some(shape) = end else { return }
+    push_key(mut out, mut first, key)
+    match shape {
+        .Node(id) => out.push_str(s.node_keys[id.i])
+        .Port(id) => out.push_str(s.port_keys[id.i])
+    }
+}
+
+priv fn push_edge(mut out: std.bytes.Bytes, json: std.json.Value, s: Import, c: Coords, id: elk.graph.EdgeId) {
+    let mode = c.node_edge_mode[s.graph.edges[id.i].declared_in.i]
+    let here = c.node_at[s.graph.edges[id.i].container.i]
+    let declared = c.node_at[s.graph.edges[id.i].declared_in.i]
+    let shift = Shift {}
+    if mode == EDGE_ROOT || mode == EDGE_PARENT { shift.add = here }
+    if mode == EDGE_PARENT { shift.sub = declared }
+    let junctions = s.graph.edges[id.i].props.chain(elk.options.JUNCTION_POINTS)
+    let count = s.graph.edges[id.i].sections.len()
+    let replaced: Vec<str> = ["labels"]
+    if count > 0 { replaced.push("sections") }
+    if !junctions.is_empty() { replaced.push("junctionPoints") }
+    if mode == EDGE_CONTAINER { replaced.push("container") }
+
+    let first = true
+    out.push_byte('{')
+    push_other_fields(mut out, mut first, json, replaced)
+    push_labels(mut out, mut first, json, s, s.graph.edges[id.i].labels, shift)
+    if count > 0 {
+        push_key(mut out, mut first, "sections")
+        out.push_byte('[')
+        for i in 0..count {
+            if i > 0 { out.push_byte(',') }
+            push_section(mut out, json, s, id, i, shift)
+        }
+        out.push_byte(']')
+    }
+    if !junctions.is_empty() {
+        push_key(mut out, mut first, "junctionPoints")
+        push_points(mut out, junctions, shift)
+    }
+    if mode == EDGE_CONTAINER {
+        push_key(mut out, mut first, "container")
+        out.push_str(std.json.encode(s.graph.nodes[s.graph.edges[id.i].container.i].id))
+    }
+    out.push_byte('}')
+}
+
+priv fn push_points(mut out: std.bytes.Bytes, points: Vec<elk.graph.Point>, shift: Shift) {
+    out.push_byte('[')
+    for i in 0..points.len() {
+        if i > 0 { out.push_byte(',') }
+        push_xy(mut out, points[i], shift)
+    }
+    out.push_byte(']')
+}
+
+priv fn push_section(mut out: std.bytes.Bytes, json: std.json.Value, s: Import, edge: elk.graph.EdgeId, nth: u64, shift: Shift) {
+    let first = true
+    let has_bends = !s.graph.edges[edge.i].sections[nth].bends.is_empty()
+    let incoming = s.graph.edges[edge.i].sections[nth].incoming_shape
+    let outgoing = s.graph.edges[edge.i].sections[nth].outgoing_shape
+    out.push_byte('{')
+    let known = false
+    if json.get_view("sections") is .Some(items) {
+        if items.at_view(nth) is .Some(item) {
+            known = true
+            let replaced: Vec<str> = ["startPoint", "endPoint"]
+            // As in ELK, old bend points survive if the new route has none.
+            if has_bends { replaced.push("bendPoints") }
+            if incoming.is_some() { replaced.push("incomingShape") }
+            if outgoing.is_some() { replaced.push("outgoingShape") }
+            push_other_fields(mut out, mut first, item, replaced)
+        }
+    }
+    if !known {
+        push_key(mut out, mut first, "id")
+        out.push_str(std.json.encode("${s.graph.edges[edge.i].id}_s$nth"))
+    }
+    push_key(mut out, mut first, "startPoint")
+    push_xy(mut out, s.graph.edges[edge.i].sections[nth].start, shift)
+    push_key(mut out, mut first, "endPoint")
+    push_xy(mut out, s.graph.edges[edge.i].sections[nth].end, shift)
+    if has_bends {
+        push_key(mut out, mut first, "bendPoints")
+        push_points(mut out, s.graph.edges[edge.i].sections[nth].bends, shift)
+    }
+    push_shape(mut out, mut first, s, "incomingShape", incoming)
+    push_shape(mut out, mut first, s, "outgoingShape", outgoing)
+    out.push_byte('}')
+}

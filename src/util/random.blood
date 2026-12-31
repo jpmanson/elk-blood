@@ -1,0 +1,55 @@
+/// Bit-exact replica of `java.util.Random`, which ELK's algorithms draw from.
+namespace elk.util
+
+priv const MULTIPLIER: u64 = 0x5_DEEC_E66D
+priv const MASK: u64 = 0xffff_ffff_ffff
+priv const DOUBLE_UNIT: f64 = 1.110_223_024_625_156_5e-16
+
+pub struct Random { priv seed: u64 }
+
+pub fn Random.new(seed: i64) -> Random {
+    Random { seed: (seed.to_u64() ^ MULTIPLIER) & MASK }
+}
+
+/// The next `bits` (1 to 32) bits, as Java's signed `int`.
+pub fn Random.next(mut r: Random, bits: u64) -> i32 {
+    r.seed = r.seed.wrapping_mul(MULTIPLIER).wrapping_add(0xb) & MASK
+    (r.seed >> (48 - bits)).to_i32()
+}
+
+/// `nextInt()`.
+pub fn Random.next_int(mut r: Random) -> i32 { r.next(32) }
+
+/// `nextInt(bound)`: uniform in `0..bound`.
+pub fn Random.next_int_below(mut r: Random, bound: i32) -> i32 requires bound > 0 {
+    let wide = bound.to_i64()
+    let mask = wide - 1
+    let drawn = r.next(31).to_i64()
+    if wide & mask == 0 { return ((wide * drawn) >> 31).to_i32() }
+    // Java rejects a draw when `u - r + m` overflows `int`.
+    while drawn - drawn % wide + mask > 2_147_483_647 {
+        drawn = r.next(31).to_i64()
+    }
+    (drawn % wide).to_i32()
+}
+
+/// `nextLong()`.
+@overflow(wrap)
+pub fn Random.next_long(mut r: Random) -> i64 {
+    let high = r.next(32).to_i64()
+    let low = r.next(32).to_i64()
+    high * 4_294_967_296 + low
+}
+
+/// `nextBoolean()`.
+pub fn Random.next_bool(mut r: Random) -> bool { r.next(1) != 0 }
+
+/// `nextFloat()`, widened to `f64` (24 bits always fit).
+pub fn Random.next_float(mut r: Random) -> f64 { r.next(24).to_f64() / 16_777_216.0 }
+
+/// `nextDouble()`.
+pub fn Random.next_double(mut r: Random) -> f64 {
+    let high = r.next(26).to_i64()
+    let low = r.next(27).to_i64()
+    (high * 134_217_728 + low).to_f64() * DOUBLE_UNIT
+}

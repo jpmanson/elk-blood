@@ -1,0 +1,44 @@
+namespace elk
+
+// Expected coordinates come from elkjs 0.12.2; tests/oracle/compare.js checks many more graphs.
+
+/// The number at a path such as `children/0/x`.
+priv fn at(json: std.json.Value, path: str) -> f64 fails { std.NotFound } {
+    let here = json.clone()
+    for part in path.split("/") {
+        here = if here.is_array() { here.at(std.num.parse_u64(part) ?? 0)? } else { here.get(part)? }
+    }
+    here.as_f64() ?? std.f64.NAN
+}
+
+test "random layout matches elkjs" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"algorithm":"random","elk.randomSeed":"7"},"children":[{"id":"a","width":10,"height":20},{"id":"b","width":10,"height":20,"x":4}],"edges":[{"id":"e","sources":["a"],"targets":["b"]}]}"#)?)?
+    assert at(out, "width")? == 135.04665327545715
+    assert at(out, "height")? == 89.31509806206743
+    assert at(out, "children/0/x")? == 62.52952723758823
+    assert at(out, "children/1/y")? == 23.358224573494383
+    assert at(out, "edges/0/sections/0/bendPoints/0/x")? == 70.18415047602879
+}
+
+test "junction points ignore points inside a straight run" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"algorithm":"fixed","edgeRouting":"ORTHOGONAL"},"children":[{"id":"a","ports":[{"id":"p"}]},{"id":"b"}],"edges":[{"id":"e","sources":["b"],"targets":["p"],"layoutOptions":{"bendPoints":"(30,50; 60,50; 20,30; 30,30; 10,30)"}},{"id":"f","sources":["a"],"targets":["p"],"sections":[{"id":"s","startPoint":{"x":50,"y":0},"endPoint":{"x":30,"y":0}}]}]}"#)?)?
+    assert at(out, "edges/0/junctionPoints/0/x")? == 20.0
+    assert at(out, "edges/0/junctionPoints/0/y")? == 30.0
+}
+
+test "fields ELK does not know pass through" {
+    let out = layout_json(r#"{"id":1,"mine":{"a":[null,true]},"layoutOptions":{"algorithm":"fixed"},"children":[{"id":"1","x":5,"y":6,"width":7,"height":8}]}"#)?
+    let json = std.json.Value.parse(out)?
+    assert out.contains(r#""mine":{"a":[null,true]}"#)
+    assert at(json, "width")? == 42.0
+    assert at(json, "height")? == 44.0
+}
+
+priv fn failure(text: str) -> str { layout_json(text) catch { e => return "$e" } }
+
+test "bad input and unported algorithms fail with a reason" {
+    assert failure("{").starts_with("Error.InvalidJson")
+    assert failure(r#"{"id":"r","children":[{"id":"r"}]}"#).contains("Duplicate id")
+    assert failure(r#"{"id":"r","children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
+    assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"nope"},"children":[{"id":"a"}]}"#).contains("not found")
+}
