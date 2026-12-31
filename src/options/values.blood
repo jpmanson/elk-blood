@@ -46,6 +46,12 @@ priv fn enum_names(id: str) -> Option<Vec<str>> {
         "org.eclipse.elk.layered.layering.layerConstraint" => .Some("NONE FIRST FIRST_SEPARATE LAST LAST_SEPARATE".split(" "))
         "org.eclipse.elk.layered.interactiveReferencePoint" => .Some("CENTER TOP_LEFT".split(" "))
         "org.eclipse.elk.layered.considerModelOrder.groupModelOrder.cbGroupOrderStrategy" => .Some("ONLY_WITHIN_GROUP MODEL_ORDER ENFORCED".split(" "))
+        "org.eclipse.elk.layered.nodePlacement.strategy" | "org.eclipse.elk.layered.nodePlacement.networkSimplex.nodeFlexibility.recomputeNodePlacement" =>
+            .Some("SIMPLE INTERACTIVE LINEAR_SEGMENTS BRANDES_KOEPF NETWORK_SIMPLEX".split(" "))
+        "org.eclipse.elk.layered.nodePlacement.bk.edgeStraightening" => .Some("NONE IMPROVE_STRAIGHTNESS".split(" "))
+        "org.eclipse.elk.layered.nodePlacement.bk.fixedAlignment" => .Some("NONE LEFTUP RIGHTUP LEFTDOWN RIGHTDOWN BALANCED".split(" "))
+        "org.eclipse.elk.layered.nodePlacement.networkSimplex.nodeFlexibility" | "org.eclipse.elk.layered.nodePlacement.networkSimplex.nodeFlexibility.default" =>
+            .Some("NONE PORT_POSITION NODE_SIZE_WHERE_SPACE_PERMITS NODE_SIZE".split(" "))
         "org.eclipse.elk.json.shapeCoords" => .Some("INHERIT PARENT ROOT".split(" "))
         "org.eclipse.elk.json.edgeCoords" => .Some("INHERIT CONTAINER PARENT ROOT".split(" "))
         "org.eclipse.elk.nodeSize.constraints" =>

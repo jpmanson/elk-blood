@@ -1,5 +1,5 @@
-/// Phase 4, `BKNodePlacer` (Brandes and Köpf): aligns nodes along edges into blocks, packs the blocks
-/// in four different ways, and keeps the lowest of the four layouts.
+/// `BKNodePlacer` (Brandes and Köpf): aligns nodes along edges into blocks, packs the blocks
+/// in four different ways, and keeps the lowest of the four layouts or balances them.
 namespace elk.layered
 
 @derive(Copy) priv struct Neighbour { priv node: NodeId, priv edge: EdgeId }
@@ -42,32 +42,87 @@ pub struct Alignment {
     priv classes: Vec<Class>
 }
 
-/// Sets the y coordinate of every node.
-priv fn place_nodes(mut a: Arena, part: Part, settings: Settings) fails { elk.Error } {
+/// `FixedAlignment`.
+priv const ALIGN_LEFT_UP: u64 = 1
+priv const ALIGN_RIGHT_UP: u64 = 2
+priv const ALIGN_LEFT_DOWN: u64 = 3
+priv const ALIGN_RIGHT_DOWN: u64 = 4
+priv const ALIGN_BALANCED: u64 = 5
+
+priv fn place_by_alignment(mut a: Arena, part: Part, settings: Settings) fails { elk.Error } {
     let around = survey(a, part)
-    let chosen: Option<Alignment> = .None
-    let least = 0.0
-    let fallback: Option<Alignment> = .None
-    for (leftward, up) in [(false, false), (false, true), (true, false), (true, true)] {
+    let built: Vec<Alignment> = []
+    let wanted: Vec<(bool, bool)> = match settings.alignment {
+        ALIGN_LEFT_UP => [(true, true)]
+        ALIGN_RIGHT_UP => [(false, true)]
+        ALIGN_LEFT_DOWN => [(true, false)]
+        ALIGN_RIGHT_DOWN => [(false, false)]
+        _ => [(false, false), (false, true), (true, false), (true, true)]
+    }
+    for (leftward, up) in wanted {
         let b = Alignment.new(a.nodes.len(), leftward, up)
         b.align_nodes(a, part, around)
         b.shift_inside_blocks(a, part)?
         b.compact(a, part, around, settings)
-        if b.keeps_order(a, part) {
-            let size = b.height(part)
-            if chosen.is_none() || least > size {
-                least = size
-                chosen = .Some(move b)
-            }
-        } else if fallback.is_none() && !leftward && !up {
-            fallback = .Some(move b)
+        built.push(move b)
+    }
+    if settings.alignment == ALIGN_BALANCED || (settings.alignment == 0 && !settings.favor_straight) {
+        let balanced = balance_layouts(a, part, built)
+        if balanced.keeps_order(a, part) {
+            balanced.apply(mut a, part)
+            return
         }
     }
-    if chosen.is_none() { chosen = move fallback }
-    let .Some(best) = chosen else { return }
-    for layer in part.layers {
-        for node in layer { a.nodes[node.i].at.y = best.y[node.i] + best.inner[node.i] }
+    let chosen: Option<u64> = .None
+    let least = 0.0
+    for k in 0..built.len() {
+        if !built[k].keeps_order(a, part) { continue }
+        let size = built[k].height(part)
+        if chosen.is_none() || least > size {
+            least = size
+            chosen = .Some(k)
+        }
     }
+    built[chosen ?? 0].apply(mut a, part)
+}
+
+pub fn Alignment.apply(b: Alignment, mut a: Arena, part: Part) {
+    for layer in part.layers {
+        for node in layer { a.nodes[node.i].at.y = b.y[node.i] + b.inner[node.i] }
+    }
+}
+
+/// `createBalancedLayout`: lines the four layouts up with the lowest one, and puts each node halfway between the
+/// two middle ones of its places.
+priv fn balance_layouts(a: Arena, part: Part, layouts: Vec<Alignment>) -> Alignment {
+    let balanced = Alignment.new(a.nodes.len(), false, false)
+    let lowest = 0u64
+    let bounds: Vec<(f64, f64)> = []
+    for k in 0..layouts.len() {
+        if layouts[lowest].height(part) > layouts[k].height(part) { lowest = k }
+        let top = 2_147_483_647.0
+        let bottom = -2_147_483_648.0
+        for layer in part.layers {
+            for node in layer {
+                let y = layouts[k].y[node.i] + layouts[k].inner[node.i]
+                top = elk.util.java_min(top, y)
+                bottom = elk.util.java_max(bottom, y + a.nodes[node.i].size.y)
+            }
+        }
+        bounds.push((top, bottom))
+    }
+    for layer in part.layers {
+        for node in layer {
+            let places: Vec<f64> = []
+            for k in 0..layouts.len() {
+                let shift = if layouts[k].up { bounds[lowest].1 - bounds[k].1 } else { bounds[lowest].0 - bounds[k].0 }
+                places.push(layouts[k].y[node.i] + layouts[k].inner[node.i] + shift)
+            }
+            places.sort_by({ x, y => elk.util.order_nan_last(x, y) })
+            balanced.y[node.i] = (places[1] + places[2]) / 2.0
+        }
+    }
+    balanced
 }
 
 priv fn survey(a: Arena, part: Part) -> Surroundings {
@@ -267,13 +322,13 @@ pub fn Alignment.place_block(mut b: Alignment, a: Arena, part: Part, around: Sur
         let at = around.position[node.i]
         let is_outermost = if b.up { at + 1 == part.layers[layer].len() } else { at == 0 }
         if is_outermost {
-            threshold = b.straight_position(a, threshold, root, node)
+            if settings.straighten { threshold = b.straight_position(a, threshold, root, node) }
             continue
         }
         let near = part.layers[layer][if b.up { at + 1 } else { at - 1 }]
         let near_root = b.root[near.i]
         b.place_block(a, part, around, settings, near_root)
-        threshold = b.straight_position(a, threshold, root, node)
+        if settings.straighten { threshold = b.straight_position(a, threshold, root, node) }
         if b.sink[root.i] == root { b.sink[root.i] = b.sink[near_root.i] }
         let height = a.nodes[node.i].size.y
         let near_height = a.nodes[near.i].size.y

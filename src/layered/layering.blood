@@ -58,7 +58,7 @@ priv fn assign_layers(mut a: Arena, mut part: Part, thoroughness: i64) {
         for node in component {
             for edge in a.outgoing(node) {
                 let weight = std.num.max(1i64, a.edges[edge.i].priority_shortness).to_f64()
-                simplex.add_edge(index_of[node.i], index_of[a.target_node(edge).i], weight)
+                let _ = simplex.add_edge(index_of[node.i], index_of[a.target_node(edge).i], weight, 1)
             }
         }
         let earlier = [layer.len().to_i64() for layer in part.layers]

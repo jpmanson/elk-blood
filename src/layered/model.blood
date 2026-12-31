@@ -96,6 +96,8 @@ pub struct Node {
     /// `MODEL_ORDER`: the node's place in the input, if a strategy asks for it, and its group for breaking cycles.
     pub order: Option<i64>
     pub cycle_group: i64
+    /// What placement may change about the node, if it does not say the same as the graph.
+    pub flexibility: Option<u64>
 }
 
 pub struct Port {
@@ -193,7 +195,7 @@ pub fn Arena.new() -> Arena { Arena { nodes: [], ports: [], edges: [], labels: [
 
 pub fn Arena.add_node(mut a: Arena, kind: Kind, origin: Option<elk.graph.NodeId>, size: elk.graph.Point) -> NodeId {
     let node = NodeId { i: a.nodes.len() }
-    a.nodes.push(Node { kind, origin, at: elk.graph.Point {}, size, margin: elk.options.Spacing {}, labels: [], label_placement: 0, minimum: elk.graph.Point {}, ports: [], freedom: .Free, layer: 0, priority: 0, unit: .None, before: [], companions: [], alignment: .None, line_source: .None, line_target: .None, line_has_labels: false, before_label: false, carries: .None, label_side: .Below, external: External {}, rule: .None, level: 0, nested: .None, compound: false, order: .None, cycle_group: 0 })
+    a.nodes.push(Node { kind, origin, at: elk.graph.Point {}, size, margin: elk.options.Spacing {}, labels: [], label_placement: 0, minimum: elk.graph.Point {}, ports: [], freedom: .Free, layer: 0, priority: 0, unit: .None, before: [], companions: [], alignment: .None, line_source: .None, line_target: .None, line_has_labels: false, before_label: false, carries: .None, label_side: .Below, external: External {}, rule: .None, level: 0, nested: .None, compound: false, order: .None, cycle_group: 0, flexibility: .None })
     node
 }
 

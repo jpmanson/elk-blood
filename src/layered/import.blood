@@ -134,6 +134,7 @@ priv fn import_node(mut all: Imported, g: elk.graph.Graph, child: elk.graph.Node
             1 => .First, 2 => .Before, 3 => .Last, 4 => .After, _ => .Anywhere
         })
     }
+    if props.has(NODE_FLEXIBILITY) { all.arena.nodes[node.i].flexibility = .Some(props.ordinal(NODE_FLEXIBILITY)) }
     let freedom = port_freedom(props)
     all.arena.nodes[node.i].freedom = freedom
     if freedom != .Free { all.levels[level].fixed_ports = true }
@@ -385,7 +386,8 @@ priv fn export_graph(mut g: elk.graph.Graph, mut a: Arena, levels: Vec<Level>, l
         let pad = level.settings.padding
         let offset = elk.graph.Point { x: level.part.offset.x + pad.left, y: level.part.offset.y + pad.top }
         for node in level.part.nodes {
-            export_node(mut g, a, node, offset)
+            let resized = level.settings.placement == PLACE_NETWORK_SIMPLEX && grows(a.nodes[node.i].flexibility ?? level.settings.flexibility)
+            export_node(mut g, a, node, offset, resized)
             if level.parent.is_some() { continue }
             if a.nodes[node.i].external.input is .Some(input) {
                 let rect = g.ports[input.i].rect
@@ -423,13 +425,13 @@ priv fn export_graph(mut g: elk.graph.Graph, mut a: Arena, levels: Vec<Level>, l
 }
 
 /// `applyNodeLayout`.
-priv fn export_node(mut g: elk.graph.Graph, a: Arena, node: NodeId, offset: elk.graph.Point) {
+priv fn export_node(mut g: elk.graph.Graph, a: Arena, node: NodeId, offset: elk.graph.Point, resized: bool) {
     let .Some(origin) = a.nodes[node.i].origin else { return }
     let at = shifted(a.nodes[node.i].at, offset)
     g.nodes[origin.i].rect.x = at.x
     g.nodes[origin.i].rect.y = at.y
     let box = elk.core.node_box(g, origin)
-    if box.constraints != 0 || a.nodes[node.i].nested.is_some() {
+    if box.constraints != 0 || a.nodes[node.i].nested.is_some() || resized {
         g.nodes[origin.i].rect.width = a.nodes[node.i].size.x
         g.nodes[origin.i].rect.height = a.nodes[node.i].size.y
     }

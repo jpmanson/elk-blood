@@ -8,6 +8,7 @@
 // NESTED=tree also lays out most of those together with the graph around them, and adds edges between any levels.
 // STRATEGIES=1 adds other strategies for cycles and layers, and nodes that have to go to the first or last layer.
 // STRATEGIES=order adds those that depend on the order of the nodes or on their positions instead.
+// STRATEGIES=place adds those that place nodes within their layers instead.
 // DENSE=1 prints equally sized, densely connected rows of nodes instead. Their edges often need split segments.
 const count = +(process.argv[2] ?? 1000);
 let state = +(process.argv[3] ?? 1);
@@ -34,6 +35,7 @@ const sizeOptions = ['DEFAULT_MINIMUM_SIZE', 'MINIMUM_SIZE_ACCOUNTS_FOR_PADDING'
 
 const nested = process.env.NESTED;
 const withStrategies = !!process.env.STRATEGIES;
+const byPlace = process.env.STRATEGIES === 'place';
 const byOrder = process.env.STRATEGIES === 'order';
 const withLoops = !!process.env.LOOPS;
 const withEdgeLabels = !!process.env.EDGE_LABELS;
@@ -139,6 +141,7 @@ function options() {
   if (withStrategies) {
     delete o['elk.nodeSize.fixedGraphSize'];
     if (byOrder) return orderOptions(o);
+    if (byPlace) return placeOptions(o);
     if (chance(0.4)) o['elk.layered.cycleBreaking.strategy'] = 'DEPTH_FIRST';
     if (chance(0.8)) o['elk.layered.layering.strategy'] = pick(['LONGEST_PATH', 'LONGEST_PATH_SOURCE', 'COFFMAN_GRAHAM', 'STRETCH_WIDTH', 'MIN_WIDTH']);
     if (chance(0.7)) o['elk.layered.layering.coffmanGraham.layerBound'] = int(1, 5);
@@ -161,6 +164,19 @@ function orderOptions(o) {
   if (chance(0.4)) o[group + 'cbPreferredTargetId'] = int(0, 3);
   return o;
 }
+/** Strategies that place nodes within their layers. */
+function placeOptions(o) {
+  const place = 'elk.layered.nodePlacement.', flexible = ['NONE', 'PORT_POSITION', 'NODE_SIZE_WHERE_SPACE_PERMITS', 'NODE_SIZE'];
+  const strategies = ['SIMPLE', 'INTERACTIVE', 'LINEAR_SEGMENTS', 'BRANDES_KOEPF', 'NETWORK_SIMPLEX'];
+  o[place + 'strategy'] = pick([...strategies, 'BRANDES_KOEPF', 'NETWORK_SIMPLEX', 'NETWORK_SIMPLEX']);
+  if (chance(0.5)) o[place + 'favorStraightEdges'] = chance(0.3);
+  if (chance(0.3)) o[place + 'bk.edgeStraightening'] = pick(['NONE', 'IMPROVE_STRAIGHTNESS']);
+  if (chance(0.5)) o[place + 'bk.fixedAlignment'] = pick(['NONE', 'LEFTUP', 'RIGHTUP', 'LEFTDOWN', 'RIGHTDOWN', 'BALANCED']);
+  if (chance(0.3)) o[place + 'linearSegments.deflectionDampening'] = chance(0.9) ? next() : 1 + next() / 4;
+  if (chance(0.5)) o[place + 'networkSimplex.nodeFlexibility.default'] = pick(flexible);
+  if (chance(0.15)) o[place + 'networkSimplex.nodeFlexibility.recomputeNodePlacement'] = pick(strategies);
+  return o;
+}
 
 function graph(n) {
   let ids = 0;
@@ -181,6 +197,10 @@ function graph(n) {
       if (priorities && chance(0.3)) o['elk.priority'] = int(-2, 5);
       if (skips && chance(0.1)) o['elk.noLayout'] = true;
       if (ruled && chance(0.2)) o['elk.layered.layering.layerConstraint'] = pick(['NONE', 'FIRST', 'FIRST_SEPARATE', 'LAST', 'LAST_SEPARATE']);
+      if (byPlace) {
+        if (chance(0.2)) o['elk.layered.nodePlacement.networkSimplex.nodeFlexibility'] = pick(['NONE', 'PORT_POSITION', 'NODE_SIZE_WHERE_SPACE_PERMITS', 'NODE_SIZE']);
+        child.x = int(0, 60) * 10; child.y = int(0, 300);
+      }
       if (byOrder) {
         if (chance(0.3)) o['elk.layered.considerModelOrder.groupModelOrder.cycleBreakingId'] = int(0, 3);
         if (chance(0.03)) o['elk.layered.considerModelOrder.noModelOrder'] = true;

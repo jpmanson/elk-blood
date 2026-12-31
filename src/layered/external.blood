@@ -437,7 +437,7 @@ priv fn restore_upright_external(mut a: Arena, node: NodeId, settings: Settings)
     } else if settings.port_labels & elk.core.PORT_LABELS_OUTSIDE != 0 {
         for label in a.ports[port.i].labels.clone() { a.labels[label.i].at.x = e.label_port.x + width - x }
     }
-    measure_margin(mut a, node)
+    measure_margin(mut a, node, [])
 }
 
 /// `setNorthSouthDummyCoordinates`.

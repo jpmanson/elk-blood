@@ -1,0 +1,411 @@
+/// `NetworkSimplexPlacer`: finds y coordinates with the shortest edges in all, by handing the y axis to the
+/// algorithm that otherwise assigns layers. Coordinates come out as whole numbers.
+namespace elk.layered
+
+/// `NodeFlexibility`: what the placement may change about a node.
+priv const FLEXIBLE_PORTS: u64 = 1
+priv const FLEXIBLE_IF_ROOM: u64 = 2
+priv const FLEXIBLE_SIZE: u64 = 3
+
+priv const EDGE_WEIGHT: f64 = 4.0
+priv const LATERAL_WEIGHT: f64 = 0.1
+priv const SIZE_WEIGHT_FIXED: f64 = 10_000.0
+priv const SIZE_WEIGHT_FLEXIBLE: f64 = 1.0
+priv const EVEN_TOLERANCE: f64 = 0.00001
+
+/// `NodeRep`: the top and the bottom of a node in the network. They are the same unless the node is flexible.
+@derive(Copy) priv struct NodeEnds { priv head: u64, priv tail: u64, priv flexible: bool }
+
+/// `EdgeRep`: the two parts of an edge in the network, from a point of its own to either end.
+@derive(Copy) priv struct EdgeEnds { priv left: u64, priv right: u64 }
+
+@derive(Copy, Eq) priv enum Progress { Open, Visited, Junction }
+
+pub struct Placer {
+    priv network: Simplex
+    /// Lists go by node, port or edge index.
+    priv position: Vec<u64>
+    priv nodes: Vec<Option<NodeEnds>>
+    priv ports: Vec<Option<u64>>
+    priv edges: Vec<Option<EdgeEnds>>
+    priv flexibility: Vec<u64>
+    /// Edges of the network that hold the size of nodes which may only grow where there is room.
+    priv growing: Vec<u64>
+    /// `Path`s of two edges, whose middle node gets some care afterwards.
+    priv pairs: Vec<(EdgeId, EdgeId)>
+}
+
+priv fn place_by_simplex(mut a: Arena, part: Part, settings: Settings) fails { elk.Error } {
+    let p = Placer {
+        network: Simplex.new(0), position: Vec.filled(a.nodes.len(), 0u64), nodes: Vec.filled(a.nodes.len(), .None)
+        ports: Vec.filled(a.ports.len(), .None), edges: Vec.filled(a.edges.len(), .None)
+        flexibility: Vec.filled(a.nodes.len(), settings.flexibility), growing: [], pairs: []
+    }
+    for layer in part.layers {
+        for k in 0..layer.len() {
+            p.position[layer[k].i] = k
+            if a.nodes[layer[k].i].flexibility is .Some(own) { p.flexibility[layer[k].i] = own }
+        }
+    }
+    for layer in part.layers {
+        for node in layer { round_ports(mut a, node, p.is_flexible(a, node, settings)) }
+    }
+    for layer in part.layers { p.add_layer(a, layer, settings) }
+    for layer in part.layers {
+        for node in layer {
+            for edge in a.outgoing(node) { if !a.is_in_layer(edge) { p.add_edge(a, edge)? } }
+        }
+    }
+    p.hold_lateral_nodes(a, part)
+    p.hold_in_layer_edges(a, part)?
+    if settings.favor_straight { p.prefer_straight_edges(a, part) }
+    p.network.connect()
+    let limit = settings.thoroughness * p.network.size().to_i64()
+    p.network.shorten(limit)
+    p.network.normalize()
+    if !p.growing.is_empty() {
+        p.limit_growth(a, part)
+        p.network.shorten(limit)
+        p.network.normalize()
+    }
+    if settings.favor_straight { p.straighten_pairs(a, part, settings) }
+    p.apply(mut a, part)
+}
+
+priv fn grows(flexibility: u64) -> bool { flexibility >= FLEXIBLE_IF_ROOM }
+
+/// `Math.round`, which rounds halves up.
+priv fn java_round(x: f64) -> f64 {
+    let below = x.floor()
+    if x - below >= 0.5 { below + 1.0 } else { below }
+}
+
+/// Has edges meet the node at whole numbers.
+priv fn round_ports(mut a: Arena, node: NodeId, flexible: bool) {
+    for port in a.nodes[node.i].ports.clone() {
+        if flexible {
+            let y = a.ports[port.i].anchor.y
+            if y != y.floor() { a.ports[port.i].anchor.y = y - (y - java_round(y)) }
+        }
+        let y = a.ports[port.i].at.y + a.ports[port.i].anchor.y
+        if y != y.floor() { a.ports[port.i].at.y -= y - java_round(y) }
+    }
+}
+
+/// `isFlexibleNode`.
+pub fn Placer.is_flexible(p: Placer, a: Arena, node: NodeId, settings: Settings) -> bool {
+    let n = a.nodes[node.i]
+    let flexibility = p.flexibility[node.i]
+    if n.kind != .Normal || n.ports.len() <= 1 || n.freedom == .PositionFixed || flexibility == 0 { return false }
+    if grows(flexibility) { return true }
+    for side in [elk.options.PortSide.West, elk.options.PortSide.East] {
+        let gaps = a.ports_down(node, side).len().to_f64() - 1.0
+        if gaps * settings.port_port > n.size.y { return false }
+    }
+    true
+}
+
+/// `transformLayer`.
+pub fn Placer.add_layer(mut p: Placer, a: Arena, layer: Vec<NodeId>, settings: Settings) {
+    let above: Option<NodeId> = .None
+    for node in layer {
+        let ends = p.add_node(a, node, settings)
+        p.nodes[node.i] = .Some(ends)
+        if above is .Some(near) {
+            let gap = a.nodes[near.i].margin.bottom + settings.gap(a.nodes[near.i], a.nodes[node.i]) + a.nodes[node.i].margin.top
+            if p.nodes[near.i] is .Some(upper) {
+                if !upper.flexible { gap += a.nodes[near.i].size.y }
+                let _ = p.network.add_edge(upper.tail, ends.head, 0.0, gap.ceil().to_i64())
+            }
+        }
+        above = .Some(node)
+    }
+}
+
+pub fn Placer.add_node(mut p: Placer, a: Arena, node: NodeId, settings: Settings) -> NodeEnds {
+    let head = p.network.add_node()
+    if !p.is_flexible(a, node, settings) {
+        for port in a.nodes[node.i].ports {
+            if a.ports[port.i].side == .East || a.ports[port.i].side == .West { p.ports[port.i] = .Some(head) }
+        }
+        return NodeEnds { head, tail: head, flexible: false }
+    }
+    let tail = p.network.add_node()
+    let flexibility = p.flexibility[node.i]
+    let weight = if flexibility == FLEXIBLE_SIZE { SIZE_WEIGHT_FLEXIBLE } else { SIZE_WEIGHT_FIXED }
+    let size = p.network.add_edge(head, tail, weight, a.nodes[node.i].size.y.ceil().to_i64())
+    if flexibility == FLEXIBLE_IF_ROOM { p.growing.push(size) }
+    for side in [elk.options.PortSide.West, elk.options.PortSide.East] {
+        let last = head
+        let height: Option<f64> = .None
+        for port in a.ports_down(node, side) {
+            let place = p.network.add_node()
+            p.ports[port.i] = .Some(place)
+            let gap = if height is .Some(h) { settings.port_port + h } else { 0.0 }
+            let _ = p.network.add_edge(last, place, 0.0, gap.ceil().to_i64())
+            last = place
+            height = .Some(a.ports[port.i].size.y)
+        }
+        if height is .Some(h) { let _ = p.network.add_edge(last, tail, 0.0, h.ceil().to_i64()) }
+    }
+    NodeEnds { head, tail, flexible: true }
+}
+
+pub fn Placer.port_place(p: Placer, port: PortId) -> u64 fails { elk.Error } {
+    let .Some(place) = p.ports[port.i] else { fail elk.Error.InvalidGraph("NETWORK_SIMPLEX cannot place edges at northern or southern ports.") }
+    place
+}
+
+/// `transformEdge`.
+pub fn Placer.add_edge(mut p: Placer, a: Arena, edge: EdgeId) fails { elk.Error } {
+    let ends = [a.edges[edge.i].source, a.edges[edge.i].target]
+    let offsets: Vec<f64> = []
+    for port in ends {
+        let offset = a.ports[port.i].anchor.y
+        let flexible = if p.nodes[a.ports[port.i].node.i] is .Some(node) { node.flexible } else { false }
+        if !flexible { offset += a.ports[port.i].at.y }
+        offsets.push(offset)
+    }
+    let weight = std.num.max(1i64, a.edges[edge.i].priority_straightness).to_f64() * edge_weight(a.nodes[a.source_node(edge).i].kind, a.nodes[a.target_node(edge).i].kind)
+    let middle = p.network.add_node()
+    let left = p.network.add_edge(middle, p.port_place(ends[0])?, weight, elk.util.java_max(0.0, offsets[1] - offsets[0]).to_i64())
+    let right = p.network.add_edge(middle, p.port_place(ends[1])?, weight, elk.util.java_max(0.0, offsets[0] - offsets[1]).to_i64())
+    p.edges[edge.i] = .Some(EdgeEnds { left, right })
+}
+
+/// Parts of long edges are worth more, as bends are most visible there.
+priv fn edge_weight(source: Kind, target: Kind) -> f64 {
+    if source == .Normal && target == .Normal { return EDGE_WEIGHT }
+    if source == .Normal || target == .Normal { 2.0 * EDGE_WEIGHT } else { 8.0 * EDGE_WEIGHT }
+}
+
+/// `insertNorthSouthAuxiliaryEdges`: keeps the dummy nodes of northern and southern ports close.
+pub fn Placer.hold_lateral_nodes(mut p: Placer, a: Arena, part: Part) {
+    for layer in part.layers {
+        for node in layer {
+            let .Some(own) = p.nodes[node.i] else { continue }
+            for port in a.ports_along(node, .South) {
+                let .Some(dummy) = a.ports[port.i].dummy else { continue }
+                if p.nodes[dummy.i] is .Some(other) { let _ = p.network.add_edge(own.tail, other.head, LATERAL_WEIGHT, 0) }
+            }
+            for port in a.ports_along(node, .North) {
+                let .Some(dummy) = a.ports[port.i].dummy else { continue }
+                if p.nodes[dummy.i] is .Some(other) { let _ = p.network.add_edge(other.tail, own.head, LATERAL_WEIGHT, 0) }
+            }
+        }
+    }
+}
+
+/// `insertInLayerEdgeAuxiliaryEdges`: also shortens the edges between nodes of the same layer.
+pub fn Placer.hold_in_layer_edges(mut p: Placer, a: Arena, part: Part) fails { elk.Error } {
+    for layer in part.layers {
+        for node in layer {
+            if a.nodes[node.i].kind != .Normal { continue }
+            for edge in a.connected(node) {
+                if !a.is_in_layer(edge) { continue }
+                let port = a.edges[edge.i].source
+                if a.nodes[a.source_node(edge).i].kind != .Normal { port = a.edges[edge.i].target }
+                let own = a.ports[port.i].node
+                let other = a.opposite(edge, own)
+                let place = p.port_place(port)?
+                let .Some(ends) = p.nodes[other.i] else { continue }
+                if p.position[own.i] < p.position[other.i] {
+                    let _ = p.network.add_edge(place, ends.head, EDGE_WEIGHT, 0)
+                } else {
+                    let _ = p.network.add_edge(ends.head, place, EDGE_WEIGHT, 0)
+                }
+            }
+        }
+    }
+}
+
+/// `insertFlexibleWhereSpaceAuxiliaryEdges`: lets nodes grow, but not the graph.
+pub fn Placer.limit_growth(mut p: Placer, a: Arena, part: Part) {
+    let height = p.network.height()
+    let top = p.network.add_node()
+    let bottom = p.network.add_node()
+    let _ = p.network.add_edge(top, bottom, SIZE_WEIGHT_FIXED * 2.0, height)
+    for layer in part.layers {
+        for node in layer {
+            // Leaves may still move.
+            if a.nodes[node.i].kind != .Normal || a.nodes[node.i].ports.len() <= 1 { continue }
+            let .Some(ends) = p.nodes[node.i] else { continue }
+            let _ = p.network.add_edge(top, ends.tail, 0.0, p.network.place_of(ends.tail))
+            let _ = p.network.add_edge(ends.head, bottom, 0.0, height - p.network.place_of(ends.head))
+        }
+    }
+    for edge in p.growing { p.network.set_weight(edge, SIZE_WEIGHT_FLEXIBLE) }
+}
+
+/// `applyPositions`.
+pub fn Placer.apply(p: Placer, mut a: Arena, part: Part) {
+    for layer in part.layers {
+        for node in layer {
+            let .Some(ends) = p.nodes[node.i] else { continue }
+            let top = p.network.place_of(ends.head).to_f64()
+            a.nodes[node.i].at.y = top
+            if !ends.flexible { continue }
+            let growth = p.network.place_of(ends.tail).to_f64() - top - a.nodes[node.i].size.y
+            let grown = grows(p.flexibility[node.i])
+            if grown { a.nodes[node.i].size.y += growth }
+            for port in a.nodes[node.i].ports.clone() {
+                if p.ports[port.i] is .Some(place) { a.ports[port.i].at.y = p.network.place_of(place).to_f64() - top }
+                if grown && a.ports[port.i].side == .South { a.ports[port.i].at.y += growth }
+            }
+            let placement = a.nodes[node.i].label_placement
+            for label in a.nodes[node.i].labels.clone() {
+                if placement & elk.core.V_BOTTOM != 0 {
+                    a.labels[label.i].at.y += growth
+                } else if placement & elk.core.V_CENTER != 0 {
+                    a.labels[label.i].at.y += growth / 2.0
+                }
+            }
+        }
+    }
+}
+
+/// `preferStraightEdges`: puts more weight on edges along a row of nodes that have no others.
+pub fn Placer.prefer_straight_edges(mut p: Placer, a: Arena, part: Part) {
+    let progress = Vec.filled(a.nodes.len(), Progress.Open)
+    for layer in part.layers {
+        for node in layer { progress[node.i] = initial_progress(a, node) }
+    }
+    let crossing = Vec.filled(a.edges.len(), false)
+    for i in 1..part.layers.len() { mark_crossing_edges(a, part.layers[i - 1], part.layers[i], mut crossing) }
+    let paths: Vec<Vec<EdgeId>> = []
+    for layer in part.layers {
+        for node in layer {
+            if progress[node.i] != .Junction { continue }
+            for edge in a.connected(node) {
+                if a.is_in_layer(edge) { continue }
+                let path = follow_path(a, node, edge, mut progress, crossing)
+                if path.len() > 1 { paths.push(move path) }
+            }
+        }
+    }
+    for path in paths {
+        if path.len() == 2 {
+            let in_order = a.target_node(path[0]) == a.source_node(path[1])
+            let (first, second) = if in_order { (path[0], path[1]) } else { (path[1], path[0]) }
+            let flexible = if p.nodes[a.target_node(first).i] is .Some(middle) { middle.flexible } else { false }
+            if !flexible { p.pairs.push((first, second)) }
+            continue
+        }
+        let along = [a.target_node(edge) for edge in path]
+        along.push(a.source_node(path[0]))
+        if along.any({ n => a.nodes[n.i].kind == .LongEdge || grows(p.flexibility[n.i]) }) { continue }
+        for k in 0..path.len() {
+            let .Some(ends) = p.edges[path[k].i] else { continue }
+            let weight = if k == 0 || k + 1 == path.len() { edge_weight(.Normal, .LongEdge) } else { edge_weight(.LongEdge, .LongEdge) }
+            for half in [ends.left, ends.right] {
+                p.network.set_weight(half, elk.util.java_max(p.network.weight_of(half), 2.0 * weight))
+            }
+        }
+    }
+}
+
+/// `getNodeState`: paths begin at nodes with a single edge, or with several on one side.
+priv fn initial_progress(a: Arena, node: NodeId) -> Progress {
+    let into = a.incoming(node).len()
+    let out = a.outgoing(node).len()
+    if into > 1 || out > 1 || into + out == 1 { .Junction } else { .Open }
+}
+
+priv fn follow_path(a: Arena, start: NodeId, first: EdgeId, mut progress: Vec<Progress>, crossing: Vec<bool>) -> Vec<EdgeId> {
+    let path: Vec<EdgeId> = [first]
+    let node = start
+    while true {
+        let edge = path[path.len() - 1]
+        node = a.opposite(edge, node)
+        if progress[node.i] != .Open || crossing[edge.i] { return path }
+        progress[node.i] = .Visited
+        let next = [e for e in a.connected(node) if e != edge && !a.is_in_layer(e)]
+        if next.is_empty() { return path }
+        path.push(next[0])
+    }
+    path
+}
+
+/// Marks the edges between two layers that cross others.
+priv fn mark_crossing_edges(a: Arena, left: Vec<NodeId>, right: Vec<NodeId>, mut crossing: Vec<bool>) {
+    let open: Vec<EdgeId> = []
+    for node in left {
+        for port in a.ports_down(node, .East) {
+            for edge in a.ports[port.i].outgoing { if !a.is_in_layer(edge) { open.push(edge) } }
+        }
+    }
+    for i in 0..right.len() {
+        let ports = a.ports_down(right[right.len() - 1 - i], .West)
+        ports.reverse()
+        for port in ports {
+            for edge in a.ports[port.i].incoming {
+                if a.is_in_layer(edge) || open.is_empty() { continue }
+                let k = open.len() - 1
+                while open[k] != edge && k > 0 {
+                    crossing[open[k].i] = true
+                    crossing[edge.i] = true
+                    k -= 1
+                }
+                // As in ELK, the first edge always stays in the list.
+                if k > 0 { let _ = open.try_remove(k) }
+            }
+        }
+    }
+}
+
+/// `postProcessTwoPaths`.
+pub fn Placer.straighten_pairs(mut p: Placer, a: Arena, part: Part, settings: Settings) {
+    let again: Vec<(EdgeId, EdgeId)> = []
+    for (first, second) in p.pairs.clone() {
+        if p.straighten_pair(a, part, settings, first, second, true) { again.push((first, second)) }
+    }
+    again.reverse()
+    for (first, second) in again { let _ = p.straighten_pair(a, part, settings, first, second, false) }
+}
+
+/// `improveTwoPath`: if the node between two edges can make either straight, moves it there. With `probe`, returns
+/// true and does nothing if there is as much room above the node as below.
+pub fn Placer.straighten_pair(mut p: Placer, a: Arena, part: Part, settings: Settings, first: EdgeId, second: EdgeId, probe: bool) -> bool {
+    let .Some(left) = p.edges[first.i] else { return false }
+    let .Some(right) = p.edges[second.i] else { return false }
+    let left_bend = p.network.end_of(left.left) - p.network.end_of(left.right)
+    let right_bend = p.network.end_of(right.left) - p.network.end_of(right.right)
+    if left_bend == 0 && right_bend == 0 { return false }
+    let node = a.target_node(first)
+    let .Some(own) = p.nodes[node.i] else { return false }
+    let n = a.nodes[node.i]
+    let layer = part.layers[n.layer]
+    let at = p.position[node.i]
+    let top = p.network.place_of(own.head).to_f64()
+    let above = std.f64.INFINITY
+    let below = std.f64.INFINITY
+    if at > 0 {
+        let near = a.nodes[layer[at - 1].i]
+        if p.nodes[layer[at - 1].i] is .Some(other) {
+            above = (top - n.margin.top) - (p.network.place_of(other.head).to_f64() + near.size.y + near.margin.bottom) - settings.gap(near, n).ceil()
+        }
+    }
+    if at + 1 < layer.len() {
+        let near = a.nodes[layer[at + 1].i]
+        if p.nodes[layer[at + 1].i] is .Some(other) {
+            below = (p.network.place_of(other.head).to_f64() - near.margin.top) - (top + n.size.y + n.margin.bottom) - settings.gap(near, n).ceil()
+        }
+    }
+    if probe && (above == below || (above - below).abs() <= EVEN_TOLERANCE) { return true }
+    // An S-shaped pair is left alone.
+    if (left_bend > 0 && right_bend < 0) || (left_bend < 0 && right_bend > 0) { return false }
+    let start = p.network.place_of(p.network.target_of(left.left)) + p.network.span_of(left.right)
+    let end = p.network.place_of(p.network.target_of(right.right)) + p.network.span_of(right.left)
+    let by = 0i64
+    if start > end {
+        let up = p.network.stretch(right.left)
+        let down = p.network.stretch(left.left)
+        if above - up.to_f64() > 0.0 { by = -up } else if below - down.to_f64() > 0.0 { by = down }
+    } else if start < end {
+        let up = p.network.stretch(left.right)
+        let down = p.network.stretch(right.right)
+        if above - up.to_f64() > 0.0 { by = -up } else if below - down.to_f64() > 0.0 { by = down }
+    }
+    p.network.move_by(own.head, by)
+    false
+}

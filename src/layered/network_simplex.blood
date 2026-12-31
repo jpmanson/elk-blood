@@ -22,12 +22,14 @@ priv struct SimplexNode {
     priv source: u64
     priv target: u64
     priv weight: f64
+    /// The least number of layers between its ends.
+    priv span: i64
     priv in_tree: bool
     priv visited: bool
     priv cut: f64
 }
 
-/// A flow network whose edges all span at least one layer. Nodes and edges go by index.
+/// A flow network. Nodes and edges go by index.
 pub struct Simplex {
     priv nodes: Vec<SimplexNode>
     priv edges: Vec<SimplexEdge>
@@ -47,11 +49,20 @@ pub fn Simplex.new(node_count: u64) -> Simplex {
     Simplex { nodes, edges: [], order: [i for i in 0..node_count], active: [], tree: [], next_post: 1 }
 }
 
-pub fn Simplex.add_edge(mut s: Simplex, source: u64, target: u64, weight: f64) {
+pub fn Simplex.add_node(mut s: Simplex) -> u64 {
+    let node = s.nodes.len()
+    s.nodes.push(SimplexNode { layer: 0, incoming: [], outgoing: [], in_tree: false, post: 0, lowest: 0, unknown: [] })
+    s.order.push(node)
+    node
+}
+
+/// Adds an edge that spans at least `span` layers.
+pub fn Simplex.add_edge(mut s: Simplex, source: u64, target: u64, weight: f64, span: i64) -> u64 {
     let edge = s.edges.len()
-    s.edges.push(SimplexEdge { source, target, weight, in_tree: false, visited: false, cut: 0.0 })
+    s.edges.push(SimplexEdge { source, target, weight, span, in_tree: false, visited: false, cut: 0.0 })
     s.nodes[source].outgoing.push(edge)
     s.nodes[target].incoming.push(edge)
+    edge
 }
 
 priv fn drop_edge(mut edges: Vec<u64>, edge: u64) {
@@ -74,13 +85,27 @@ pub fn Simplex.other_end(s: Simplex, edge: u64, node: u64) -> u64 {
 
 /// How much longer the edge is than it must be.
 pub fn Simplex.slack(s: Simplex, edge: u64) -> i64 {
-    s.nodes[s.edges[edge].target].layer - s.nodes[s.edges[edge].source].layer - 1
+    s.nodes[s.edges[edge].target].layer - s.nodes[s.edges[edge].source].layer - s.edges[edge].span
 }
 
 /// Assigns layers from 0 up. `earlier` counts the nodes that other components put in each layer.
 /// Returns the nodes in the order ELK adds them to their layers.
 pub fn Simplex.solve(mut s: Simplex, iteration_limit: i64, earlier: Vec<i64>) -> Vec<u64> {
     if s.order.is_empty() { return [] }
+    s.shorten(iteration_limit)
+    s.balance(earlier)
+    s.order.clone()
+}
+
+/// The algorithm itself. Layers may start anywhere afterwards. It can run again after changes to the network.
+pub fn Simplex.shorten(mut s: Simplex, iteration_limit: i64) {
+    if s.order.is_empty() { return }
+    for k in 0..s.nodes.len() {
+        s.nodes[k].layer = 0
+        s.nodes[k].in_tree = false
+    }
+    for k in 0..s.edges.len() { s.edges[k].in_tree = false }
+    s.tree = []
     let removed: Vec<(u64, u64)> = []
     if s.order.len() >= REMOVE_SUBTREES_THRESHOLD { removed = s.remove_subtrees() }
     s.collect_edges()
@@ -93,8 +118,51 @@ pub fn Simplex.solve(mut s: Simplex, iteration_limit: i64, earlier: Vec<i64>) ->
         round += 1
     }
     s.reattach(removed)
-    s.balance(earlier)
-    s.order.clone()
+}
+
+/// `NGraph.makeConnected`: joins unconnected parts of the network through a node of their own.
+pub fn Simplex.connect(mut s: Simplex) {
+    let seen = Vec.filled(s.nodes.len(), false)
+    let starts: Vec<u64> = []
+    for node in s.order {
+        if seen[node] { continue }
+        starts.push(node)
+        seen[node] = true
+        let queue: Vec<u64> = [node]
+        let next = 0u64
+        while next < queue.len() {
+            for edge in s.edges_of(queue[next]) {
+                let other = s.other_end(edge, queue[next])
+                if !seen[other] { queue.push(other) }
+                seen[other] = true
+            }
+            next += 1
+        }
+    }
+    if starts.len() < 2 { return }
+    let root = s.add_node()
+    for start in starts { let _ = s.add_edge(root, start, 0.0, 0) }
+}
+
+pub fn Simplex.size(s: Simplex) -> u64 { s.nodes.len() }
+pub fn Simplex.place_of(s: Simplex, node: u64) -> i64 { s.nodes[node].layer }
+pub fn Simplex.move_by(mut s: Simplex, node: u64, by: i64) { s.nodes[node].layer += by }
+pub fn Simplex.target_of(s: Simplex, edge: u64) -> u64 { s.edges[edge].target }
+pub fn Simplex.span_of(s: Simplex, edge: u64) -> i64 { s.edges[edge].span }
+pub fn Simplex.weight_of(s: Simplex, edge: u64) -> f64 { s.edges[edge].weight }
+pub fn Simplex.set_weight(mut s: Simplex, edge: u64, weight: f64) { s.edges[edge].weight = weight }
+/// Like the slack, but for ends in any order.
+pub fn Simplex.stretch(s: Simplex, edge: u64) -> i64 {
+    (s.nodes[s.edges[edge].target].layer - s.nodes[s.edges[edge].source].layer).abs() - s.edges[edge].span
+}
+/// The layer that the edge's source would be in without any slack.
+pub fn Simplex.end_of(s: Simplex, edge: u64) -> i64 { s.nodes[s.edges[edge].target].layer - s.edges[edge].span }
+
+/// The number of the last layer, once layers start at 0.
+pub fn Simplex.height(s: Simplex) -> i64 {
+    let highest = 0i64
+    for node in s.nodes { highest = std.num.max(highest, node.layer) }
+    highest
 }
 
 pub fn Simplex.layer_of(s: Simplex, node: u64) -> u64 { s.nodes[node].layer.to_u64() }
@@ -131,10 +199,10 @@ pub fn Simplex.reattach(mut s: Simplex, removed: Vec<(u64, u64)>) {
         let placed = s.other_end(edge, node)
         if s.edges[edge].target == node {
             s.nodes[placed].outgoing.push(edge)
-            s.nodes[node].layer = s.nodes[placed].layer + 1
+            s.nodes[node].layer = s.nodes[placed].layer + s.edges[edge].span
         } else {
             s.nodes[placed].incoming.push(edge)
-            s.nodes[node].layer = s.nodes[placed].layer - 1
+            s.nodes[node].layer = s.nodes[placed].layer - s.edges[edge].span
         }
         s.order.push(node)
     }
@@ -181,7 +249,7 @@ pub fn Simplex.assign_longest_paths(mut s: Simplex) {
         next += 1
         for edge in s.nodes[node].outgoing.clone() {
             let target = s.edges[edge].target
-            s.nodes[target].layer = std.num.max(s.nodes[target].layer, s.nodes[node].layer + 1)
+            s.nodes[target].layer = std.num.max(s.nodes[target].layer, s.nodes[node].layer + s.edges[edge].span)
             waiting[target] -= 1
             if waiting[target] == 0 { ready.push(target) }
         }
@@ -328,7 +396,7 @@ pub fn Simplex.shortest_spans(s: Simplex, node: u64) -> (i64, i64) {
     let into = NO_SPAN
     let out = NO_SPAN
     for edge in s.edges_of(node) {
-        let span = s.slack(edge) + 1
+        let span = s.slack(edge) + s.edges[edge].span
         if s.edges[edge].target == node && span < into {
             into = span
         } else if span < out {
@@ -338,19 +406,18 @@ pub fn Simplex.shortest_spans(s: Simplex, node: u64) -> (i64, i64) {
     (if into == NO_SPAN { -1 } else { into }, if out == NO_SPAN { -1 } else { out })
 }
 
-/// `normalize` and `balance`: starts at layer 0, and moves nodes that may move to emptier layers.
-pub fn Simplex.balance(mut s: Simplex, earlier: Vec<i64>) {
+/// `normalize`: makes layers start at 0.
+pub fn Simplex.normalize(mut s: Simplex) {
     let lowest = NO_SPAN
-    let highest = -NO_SPAN
-    for node in s.order {
-        lowest = std.num.min(lowest, s.nodes[node].layer)
-        highest = std.num.max(highest, s.nodes[node].layer)
-    }
-    let filling = Vec.filled((highest - lowest + 1).to_u64(), 0i64)
-    for node in s.order.clone() {
-        s.nodes[node].layer -= lowest
-        filling[s.nodes[node].layer.to_u64()] += 1
-    }
+    for node in s.order { lowest = std.num.min(lowest, s.nodes[node].layer) }
+    for node in s.order.clone() { s.nodes[node].layer -= lowest }
+}
+
+/// Starts at layer 0, and moves nodes that may move to emptier layers.
+pub fn Simplex.balance(mut s: Simplex, earlier: Vec<i64>) {
+    s.normalize()
+    let filling = Vec.filled(s.height().to_u64() + 1, 0i64)
+    for node in s.order { filling[s.nodes[node].layer.to_u64()] += 1 }
     for k in 0..std.num.min(filling.len(), earlier.len()) { filling[k] += earlier[k] }
 
     for node in s.order.clone() {

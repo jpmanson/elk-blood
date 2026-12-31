@@ -220,7 +220,7 @@ priv fn connects_on(a: Arena, node: NodeId, side: elk.options.PortSide) -> bool 
 priv fn sort_owners_of_dummies(mut a: Arena, layers: Vec<Vec<NodeId>>) {
     for layer in layers {
         for node in layer {
-            if a.nodes[node.i].companions.is_empty() { continue }
+            if a.nodes[node.i].companions.is_empty() && a.nodes[node.i].kind != .Lateral { continue }
             let ports = a.nodes[node.i].ports.clone()
             let freedom = a.nodes[node.i].freedom
             sort_fixed_ports(a, mut ports, freedom)

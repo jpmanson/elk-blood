@@ -1,0 +1,337 @@
+/// `LinearSegmentsNodePlacer` (Sander): keeps every long edge straight, and lets the edges pull the nodes back and
+/// forth until they come to rest.
+namespace elk.layered
+
+priv const OVERLAP_TOLERANCE: f64 = 0.0001
+priv const PENDULUM_ROUNDS: i64 = 4
+priv const FINAL_ROUNDS: i64 = 3
+priv const LARGEST_INT: f64 = 2_147_483_647.0
+priv const NO_PRIORITY: i64 = -2_147_483_648
+
+/// `LinearSegment`: nodes that share a y coordinate, one of the input or all dummy nodes of a long edge.
+priv struct Thread {
+    priv nodes: Vec<NodeId>
+    /// The last layer seen with a node of this line, and that node's index in it.
+    priv last_seen: Option<(u64, u64)>
+    priv deflection: f64
+    priv weight: i64
+    /// The line that this one moves along with.
+    priv leader: Option<u64>
+}
+
+priv fn Thread.new(move nodes: Vec<NodeId>) -> Thread {
+    Thread { nodes: move nodes, last_seen: .None, deflection: 0.0, weight: 0, leader: .None }
+}
+
+@derive(Copy, Eq) priv enum Pull { Forwards, Backwards, Both }
+
+pub struct Threads {
+    /// From top to bottom, so that lines only follow others that are above them somewhere.
+    priv all: Vec<Thread>
+    /// The line of each node.
+    priv of: Vec<u64>
+    /// `INPUT_PRIO` and `OUTPUT_PRIO`: the highest straightness priority of a node's edges on either side.
+    priv into: Vec<i64>
+    priv out: Vec<i64>
+}
+
+/// `heights` are those of the layers so far. They only matter if nodes are placed a second time.
+priv fn place_by_lines(mut a: Arena, part: Part, settings: Settings, mut heights: Vec<f64>) fails { elk.Error } {
+    let lines = sorted_lines(a, part)?
+    lines.stack(mut a, settings, mut heights)
+    lines.settle(mut a, part, settings)?
+    lines.straighten(mut a, part, settings)
+}
+
+/// `sortLinearSegments`.
+priv fn sorted_lines(a: Arena, part: Part) -> Threads fails { elk.Error } {
+    let unseen = std.u64.MAX
+    let lines = Threads { all: [], of: Vec.filled(a.nodes.len(), unseen), into: Vec.filled(a.nodes.len(), NO_PRIORITY), out: Vec.filled(a.nodes.len(), NO_PRIORITY) }
+    for layer in part.layers {
+        for node in layer {
+            for edge in a.incoming(node) { lines.into[node.i] = std.num.max(lines.into[node.i], a.edges[edge.i].priority_straightness) }
+            for edge in a.outgoing(node) { lines.out[node.i] = std.num.max(lines.out[node.i], a.edges[edge.i].priority_straightness) }
+        }
+    }
+    for layer in part.layers {
+        for node in layer {
+            if lines.of[node.i] != unseen { continue }
+            let nodes: Vec<NodeId> = []
+            let next: Option<NodeId> = .Some(node)
+            while next is .Some(member) {
+                lines.of[member.i] = lines.all.len()
+                nodes.push(member)
+                next = .None
+                if !continues_edge(a, member) { continue }
+                for edge in a.outgoing(member) {
+                    let target = a.target_node(edge)
+                    if continues_edge(a, target) && !a.is_in_layer(edge) && lines.of[target.i] == unseen {
+                        next = .Some(target)
+                        break
+                    }
+                }
+            }
+            lines.all.push(Thread.new(move nodes))
+        }
+    }
+
+    let below: Vec<Vec<u64>> = Vec.filled(lines.all.len(), [])
+    let waiting = Vec.filled(lines.all.len(), 0i64)
+    lines.order_by_layers(part, mut below, mut waiting)
+
+    let sorted = [k for k in 0..lines.all.len() if waiting[k] == 0]
+    let next = 0u64
+    while next < sorted.len() {
+        for target in below[sorted[next]].clone() {
+            waiting[target] -= 1
+            if waiting[target] == 0 { sorted.push(target) }
+        }
+        next += 1
+    }
+    if sorted.len() != lines.all.len() { fail elk.Error.InvalidGraph("Long edges cross in a way that LINEAR_SEGMENTS cannot place.") }
+    let all: Vec<Thread> = []
+    for k in 0..sorted.len() {
+        let line = Thread.new(lines.all[sorted[k]].nodes.clone())
+        for node in line.nodes { lines.of[node.i] = k }
+        all.push(move line)
+    }
+    lines.all = move all
+    lines
+}
+
+priv fn continues_edge(a: Arena, node: NodeId) -> bool { a.nodes[node.i].kind == .LongEdge || a.nodes[node.i].kind == .Lateral }
+
+/// `createDependencyGraphEdges`: which lines have to be right below others. Splits those that cross.
+pub fn Threads.order_by_layers(mut l: Threads, part: Part, mut below: Vec<Vec<u64>>, mut waiting: Vec<i64>) {
+    for i in 0..part.layers.len() {
+        let layer = part.layers[i]
+        for k in 0..layer.len() {
+            let node = layer[k]
+            let current = l.of[node.i]
+            if l.crosses_later(layer, k) {
+                if k > 0 {
+                    waiting[current] -= 1
+                    drop_edge(mut below[l.of[layer[k - 1].i]], current)
+                }
+                let rest = l.split(current, node)
+                below.push([])
+                waiting.push(0)
+                if k > 0 {
+                    below[l.of[layer[k - 1].i]].push(rest)
+                    waiting[rest] = 1
+                }
+            }
+            if k + 1 < layer.len() {
+                let next = l.of[layer[k + 1].i]
+                below[l.of[node.i]].push(next)
+                waiting[next] += 1
+            }
+            l.all[l.of[node.i]].last_seen = .Some((i, k))
+        }
+    }
+}
+
+/// Whether the node's line was below that of one that now comes further down, when both were last seen.
+pub fn Threads.crosses_later(l: Threads, layer: Vec<NodeId>, at: u64) -> bool {
+    let .Some((seen, index)) = l.all[l.of[layer[at].i]].last_seen else { return false }
+    for k in at + 1..layer.len() {
+        if l.all[l.of[layer[k].i]].last_seen is .Some((other_seen, other_index)) {
+            if other_seen == seen && other_index < index { return true }
+        }
+    }
+    false
+}
+
+/// Moves the node and those that come after it to a new line.
+pub fn Threads.split(mut l: Threads, line: u64, node: NodeId) -> u64 {
+    let start = l.all[line].nodes.find_index({ n => n == node }) ?? 0
+    let kept: Vec<NodeId> = []
+    let moved: Vec<NodeId> = []
+    for k in 0..l.all[line].nodes.len() {
+        if k < start { kept.push(l.all[line].nodes[k]) } else { moved.push(l.all[line].nodes[k]) }
+    }
+    let added = l.all.len()
+    for member in moved { l.of[member.i] = added }
+    l.all[line].nodes = move kept
+    l.all.push(Thread.new(move moved))
+    added
+}
+
+/// `createUnbalancedPlacement`: puts each line as high as those before it allow.
+pub fn Threads.stack(l: Threads, mut a: Arena, settings: Settings, mut heights: Vec<f64>) {
+    let latest: Vec<Option<NodeId>> = Vec.filled(heights.len(), .None)
+    for line in l.all {
+        let top = 0.0
+        for node in line.nodes {
+            let layer = a.nodes[node.i].layer
+            let gap = settings.edge_edge
+            if latest[layer] is .Some(near) { gap = settings.gap(a.nodes[near.i], a.nodes[node.i]) }
+            top = elk.util.java_max(top, heights[layer] + gap)
+        }
+        for node in line.nodes {
+            let layer = a.nodes[node.i].layer
+            let margin = a.nodes[node.i].margin
+            a.nodes[node.i].at.y = top + margin.top
+            heights[layer] = top + margin.top + a.nodes[node.i].size.y + margin.bottom
+            latest[layer] = .Some(node)
+        }
+    }
+}
+
+/// `balancePlacement`.
+pub fn Threads.settle(mut l: Threads, mut a: Arena, part: Part, settings: Settings) fails { elk.Error } {
+    let rounds = PENDULUM_ROUNDS
+    let final_rounds = FINAL_ROUNDS
+    let threshold = 20.0 / settings.thoroughness.to_f64()
+    let pull = Pull.Forwards
+    let last = LARGEST_INT
+    let ready = false
+    while !(ready && final_rounds <= 0) {
+        let total = 0.0
+        for k in 0..l.all.len() {
+            l.all[k].leader = .None
+            l.pull_line(a, k, pull != .Backwards, pull != .Forwards, settings.dampening)
+            total += l.all[k].deflection.abs()
+        }
+        // ELK would go on forever.
+        if total != total || total.is_infinite() { fail elk.Error.InvalidGraph("LINEAR_SEGMENTS does not come to rest with these positions.") }
+        while l.merge_overlapping(a, part, settings) {}
+        for k in 0..l.all.len() {
+            let deflection = l.all[l.leader_of(k)].deflection
+            if deflection != 0.0 {
+                for node in l.all[k].nodes { a.nodes[node.i].at.y += deflection }
+            }
+        }
+        if pull == .Both {
+            ready = total >= last || last - total < threshold
+            last = total
+            if ready { final_rounds -= 1 }
+        } else {
+            rounds -= 1
+            if rounds <= 0 && (total < last || -rounds > settings.thoroughness) {
+                pull = .Both
+                last = LARGEST_INT
+            } else {
+                pull = if pull == .Forwards { .Backwards } else { .Forwards }
+                last = total
+            }
+        }
+    }
+}
+
+/// `calcDeflection`: how far the edges on the given sides pull the line down, on average.
+pub fn Threads.pull_line(mut l: Threads, a: Arena, line: u64, incoming: bool, outgoing: bool, dampening: f64) {
+    let sum = 0.0
+    let pulled = 0i64
+    for node in l.all[line].nodes.clone() {
+        let own = 0.0
+        let count = 0i64
+        let least = std.num.max(if incoming { l.into[node.i] } else { NO_PRIORITY }, if outgoing { l.out[node.i] } else { NO_PRIORITY })
+        for port in a.nodes[node.i].ports {
+            let place = a.anchor(port).y
+            for leaves in [true, false] {
+                if !(if leaves { outgoing } else { incoming }) { continue }
+                for k in 0..(if leaves { a.ports[port.i].outgoing.len() } else { a.ports[port.i].incoming.len() }) {
+                    let edge = if leaves { a.ports[port.i].outgoing[k] } else { a.ports[port.i].incoming[k] }
+                    let far = a.opposite_port(edge, port)
+                    let other = a.ports[far.i].node
+                    if l.of[other.i] == line { continue }
+                    let priority = a.edges[edge.i].priority_straightness
+                    if priority >= least && priority >= std.num.max(l.into[other.i], l.out[other.i]) {
+                        own += a.anchor(far).y - place
+                        count += 1
+                    }
+                }
+            }
+        }
+        if count > 0 {
+            sum += own / count.to_f64()
+            pulled += 1
+        }
+    }
+    l.all[line].deflection = if pulled > 0 { dampening * sum / pulled.to_f64() } else { 0.0 }
+    l.all[line].weight = pulled
+}
+
+pub fn Threads.leader_of(l: Threads, line: u64) -> u64 {
+    let at = line
+    while l.all[at].leader is .Some(next) { at = next }
+    at
+}
+
+/// `mergeRegions`: lets lines that would overlap move together. Returns whether there were any.
+pub fn Threads.merge_overlapping(mut l: Threads, a: Arena, part: Part, settings: Settings) -> bool {
+    let changed = false
+    let threshold = OVERLAP_TOLERANCE * settings.node_node
+    for layer in part.layers {
+        if layer.is_empty() { continue }
+        let first = l.leader_of(l.of[layer[0].i])
+        for k in 1..layer.len() {
+            let second = l.leader_of(l.of[layer[k].i])
+            if first != second {
+                let upper = a.nodes[layer[k - 1].i]
+                let lower = a.nodes[layer[k].i]
+                let end = upper.at.y + upper.size.y + upper.margin.bottom + l.all[first].deflection + settings.gap(upper, lower)
+                let start = lower.at.y - lower.margin.top + l.all[second].deflection
+                if end > start + threshold {
+                    let weight = l.all[first].weight + l.all[second].weight
+                    let sum = l.all[second].weight.to_f64() * l.all[second].deflection + l.all[first].weight.to_f64() * l.all[first].deflection
+                    l.all[second].deflection = sum / weight.to_f64()
+                    l.all[second].weight = weight
+                    l.all[first].leader = .Some(second)
+                    changed = true
+                }
+            }
+            first = second
+        }
+    }
+    changed
+}
+
+/// `postProcess`: moves lines a little if that makes one of the edges at their ends straight.
+pub fn Threads.straighten(l: Threads, mut a: Arena, part: Part, settings: Settings) {
+    let position = Vec.filled(a.nodes.len(), 0u64)
+    for layer in part.layers {
+        for k in 0..layer.len() { position[layer[k].i] = k }
+    }
+    for line in l.all {
+        let above = LARGEST_INT
+        let below = LARGEST_INT
+        for node in line.nodes {
+            let n = a.nodes[node.i]
+            let at = position[node.i]
+            let layer = part.layers[n.layer]
+            let room = n.at.y - n.margin.top
+            if at > 0 {
+                let near = a.nodes[layer[at - 1].i]
+                room = n.at.y - n.margin.top - (near.at.y + near.size.y + near.margin.bottom + settings.gap(n, near))
+            }
+            above = elk.util.java_min(room, above)
+            room = 2.0 * n.at.y
+            if at + 1 < layer.len() {
+                let near = a.nodes[layer[at + 1].i]
+                room = near.at.y - near.margin.top - (n.at.y + n.size.y + n.margin.bottom + settings.gap(n, near))
+            }
+            below = elk.util.java_min(room, below)
+        }
+        let least = LARGEST_INT
+        let found = false
+        let ends = [(line.nodes[0], true), (line.nodes[line.nodes.len() - 1], false)]
+        for (node, enters) in ends {
+            for port in a.nodes[node.i].ports {
+                let place = a.anchor(port).y
+                let edges = if enters { a.ports[port.i].incoming.clone() } else { a.ports[port.i].outgoing.clone() }
+                for edge in edges {
+                    let distance = a.anchor(a.opposite_port(edge, port)).y - place
+                    if distance.abs() < least.abs() && distance.abs() < (if distance < 0.0 { above } else { below }) {
+                        least = distance
+                        found = true
+                    }
+                }
+            }
+        }
+        if found && least != 0.0 {
+            for node in line.nodes { a.nodes[node.i].at.y += least }
+        }
+    }
+}

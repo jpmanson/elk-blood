@@ -158,6 +158,18 @@ priv fn restore_loop_ports(mut a: Arena, part: Part, mut nodes: Vec<LoopNode>) f
     }
 }
 
+/// The self loops that start or end at the port.
+priv fn loops_at(a: Arena, nodes: Vec<LoopNode>, node: NodeId, port: PortId, starting: bool) -> Vec<EdgeId> {
+    let found: Vec<EdgeId> = []
+    for n in nodes {
+        if n.node != node { continue }
+        for l in n.loops {
+            for e in l.edges { if (if starting { a.edges[e.edge.i].source } else { a.edges[e.edge.i].target }) == port { found.push(e.edge) } }
+        }
+    }
+    found
+}
+
 /// `PortSideAssigner`.
 pub fn LoopNode.choose_sides(mut n: LoopNode, mut a: Arena) {
     if n.distribution != LOOPS_EQUALLY {

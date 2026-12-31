@@ -272,3 +272,117 @@ test "layered keeps nodes near their positions with INTERACTIVE" {
     assert at(out, "children/5/x")? == 212.0
     assert at(out, "children/5/y")? == 66.33333333333334
 }
+
+test "layered centers layers with SIMPLE" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.nodePlacement.strategy":"SIMPLE"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"ac","sources":["a"],"targets":["c"]},{"id":"ad","sources":["a"],"targets":["d"]},{"id":"be","sources":["b"],"targets":["e"]},{"id":"ce","sources":["c"],"targets":["e"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"af","sources":["a"],"targets":["f"]}]}"#)?)?
+    assert at(out, "width")? == 244.0
+    assert at(out, "height")? == 165.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 72.5
+    assert at(out, "children/1/x")? == 82.0
+    assert at(out, "children/1/y")? == 123.0
+    assert at(out, "children/2/x")? == 82.0
+    assert at(out, "children/2/y")? == 63.0
+    assert at(out, "children/3/x")? == 82.0
+    assert at(out, "children/3/y")? == 23.0
+    assert at(out, "children/4/x")? == 152.0
+    assert at(out, "children/4/y")? == 73.0
+    assert at(out, "children/5/x")? == 202.0
+    assert at(out, "children/5/y")? == 62.5
+}
+
+test "layered straightens long edges with LINEAR_SEGMENTS" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.nodePlacement.strategy":"LINEAR_SEGMENTS"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"ac","sources":["a"],"targets":["c"]},{"id":"ad","sources":["a"],"targets":["d"]},{"id":"be","sources":["b"],"targets":["e"]},{"id":"ce","sources":["c"],"targets":["e"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"af","sources":["a"],"targets":["f"]}]}"#)?)?
+    assert at(out, "width")? == 214.0
+    assert at(out, "height")? == 165.00000000000003
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 70.99999999999999
+    assert at(out, "children/1/x")? == 72.0
+    assert at(out, "children/1/y")? == 123.00000000000001
+    assert at(out, "children/2/x")? == 72.0
+    assert at(out, "children/2/y")? == 62.999999999999986
+    assert at(out, "children/3/x")? == 72.0
+    assert at(out, "children/3/y")? == 23.0
+    assert at(out, "children/4/x")? == 122.0
+    assert at(out, "children/4/y")? == 67.99999999999999
+    assert at(out, "children/5/x")? == 172.0
+    assert at(out, "children/5/y")? == 20.54283844838965
+}
+
+test "layered places nodes with NETWORK_SIMPLEX" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.nodePlacement.strategy":"NETWORK_SIMPLEX"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"ac","sources":["a"],"targets":["c"]},{"id":"ad","sources":["a"],"targets":["d"]},{"id":"be","sources":["b"],"targets":["e"]},{"id":"ce","sources":["c"],"targets":["e"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"af","sources":["a"],"targets":["f"]}]}"#)?)?
+    assert at(out, "width")? == 224.0
+    assert at(out, "height")? == 178.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 38.0
+    assert at(out, "children/1/x")? == 72.0
+    assert at(out, "children/1/y")? == 136.0
+    assert at(out, "children/2/x")? == 72.0
+    assert at(out, "children/2/y")? == 76.0
+    assert at(out, "children/3/x")? == 72.0
+    assert at(out, "children/3/y")? == 36.0
+    assert at(out, "children/4/x")? == 132.0
+    assert at(out, "children/4/y")? == 38.0
+    assert at(out, "children/5/x")? == 182.0
+    assert at(out, "children/5/y")? == 12.0
+}
+
+test "layered lets flexible nodes grow with NETWORK_SIMPLEX" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.nodePlacement.strategy":"NETWORK_SIMPLEX","elk.layered.nodePlacement.networkSimplex.nodeFlexibility.default":"NODE_SIZE"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"ac","sources":["a"],"targets":["c"]},{"id":"ad","sources":["a"],"targets":["d"]},{"id":"be","sources":["b"],"targets":["e"]},{"id":"ce","sources":["c"],"targets":["e"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"af","sources":["a"],"targets":["f"]}]}"#)?)?
+    assert at(out, "width")? == 204.0
+    assert at(out, "height")? == 165.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 12.0
+    assert at(out, "children/0/height")? == 111.0
+    assert at(out, "children/1/x")? == 62.0
+    assert at(out, "children/1/y")? == 123.0
+    assert at(out, "children/1/height")? == 30.0
+    assert at(out, "children/2/x")? == 62.0
+    assert at(out, "children/2/y")? == 63.0
+    assert at(out, "children/2/height")? == 40.0
+    assert at(out, "children/3/x")? == 62.0
+    assert at(out, "children/3/y")? == 23.0
+    assert at(out, "children/3/height")? == 20.0
+    assert at(out, "children/4/x")? == 112.0
+    assert at(out, "children/4/y")? == 43.0
+    assert at(out, "children/4/height")? == 80.0
+    assert at(out, "children/5/x")? == 162.0
+    assert at(out, "children/5/y")? == 12.0
+    assert at(out, "children/5/height")? == 40.0
+}
+
+test "layered keeps the vertical positions of nodes with INTERACTIVE placement" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.nodePlacement.strategy":"INTERACTIVE"},"children":[{"id":"a","x":0,"y":0,"width":30,"height":20},{"id":"b","x":0,"y":120,"width":30,"height":30},{"id":"c","x":0,"y":60,"width":30,"height":40},{"id":"d","x":0,"y":180,"width":30,"height":20},{"id":"e","x":0,"y":60,"width":30,"height":30},{"id":"f","x":0,"y":240,"width":30,"height":40}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"ac","sources":["a"],"targets":["c"]},{"id":"ad","sources":["a"],"targets":["d"]},{"id":"be","sources":["b"],"targets":["e"]},{"id":"ce","sources":["c"],"targets":["e"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"af","sources":["a"],"targets":["f"]}]}"#)?)?
+    assert at(out, "width")? == 264.0
+    assert at(out, "height")? == 334.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 12.0
+    assert at(out, "children/1/x")? == 92.0
+    assert at(out, "children/1/y")? == 292.0
+    assert at(out, "children/2/x")? == 92.0
+    assert at(out, "children/2/y")? == 232.0
+    assert at(out, "children/3/x")? == 92.0
+    assert at(out, "children/3/y")? == 192.0
+    assert at(out, "children/4/x")? == 162.0
+    assert at(out, "children/4/y")? == 72.0
+    assert at(out, "children/5/x")? == 222.0
+    assert at(out, "children/5/y")? == 252.0
+}
+
+test "layered follows a single alignment with BRANDES_KOEPF" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.nodePlacement.bk.fixedAlignment":"RIGHTUP"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"ac","sources":["a"],"targets":["c"]},{"id":"ad","sources":["a"],"targets":["d"]},{"id":"be","sources":["b"],"targets":["e"]},{"id":"ce","sources":["c"],"targets":["e"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"af","sources":["a"],"targets":["f"]}]}"#)?)?
+    assert at(out, "width")? == 224.0
+    assert at(out, "height")? == 165.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 122.0
+    assert at(out, "children/1/x")? == 82.0
+    assert at(out, "children/1/y")? == 123.0
+    assert at(out, "children/2/x")? == 82.0
+    assert at(out, "children/2/y")? == 63.0
+    assert at(out, "children/3/x")? == 82.0
+    assert at(out, "children/3/y")? == 23.0
+    assert at(out, "children/4/x")? == 132.0
+    assert at(out, "children/4/y")? == 68.0
+    assert at(out, "children/5/x")? == 182.0
+    assert at(out, "children/5/y")? == 56.33333333333333
+}

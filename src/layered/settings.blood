@@ -38,6 +38,14 @@ priv const SEPARATE_COMPONENTS: str = "org.eclipse.elk.separateConnectedComponen
 priv const PORT_ANCHOR: str = "org.eclipse.elk.port.anchor"
 priv const PORT_INDEX: str = "org.eclipse.elk.port.index"
 priv const PORT_OFFSET: str = "org.eclipse.elk.port.borderOffset"
+priv const NODE_PLACEMENT: str = "org.eclipse.elk.layered.nodePlacement.strategy"
+priv const FAVOR_STRAIGHT: str = "org.eclipse.elk.layered.nodePlacement.favorStraightEdges"
+priv const EDGE_STRAIGHTENING: str = "org.eclipse.elk.layered.nodePlacement.bk.edgeStraightening"
+priv const FIXED_ALIGNMENT: str = "org.eclipse.elk.layered.nodePlacement.bk.fixedAlignment"
+priv const DAMPENING: str = "org.eclipse.elk.layered.nodePlacement.linearSegments.deflectionDampening"
+priv const NODE_FLEXIBILITY: str = "org.eclipse.elk.layered.nodePlacement.networkSimplex.nodeFlexibility"
+priv const DEFAULT_FLEXIBILITY: str = "org.eclipse.elk.layered.nodePlacement.networkSimplex.nodeFlexibility.default"
+priv const PLACEMENT_AGAIN: str = "org.eclipse.elk.layered.nodePlacement.networkSimplex.nodeFlexibility.recomputeNodePlacement"
 priv const PRIORITY: str = "org.eclipse.elk.priority"
 
 /// Java's `1.6f`, widened to double.
@@ -72,10 +80,6 @@ org.eclipse.elk.layered.highDegreeNodes.treatment false
 org.eclipse.elk.layered.layerUnzipping.strategy NONE
 org.eclipse.elk.layered.layering.nodePromotion.strategy NONE
 org.eclipse.elk.layered.mergeEdges false
-org.eclipse.elk.layered.nodePlacement.bk.edgeStraightening IMPROVE_STRAIGHTNESS
-org.eclipse.elk.layered.nodePlacement.bk.fixedAlignment NONE
-org.eclipse.elk.layered.nodePlacement.favorStraightEdges true
-org.eclipse.elk.layered.nodePlacement.strategy BRANDES_KOEPF
 org.eclipse.elk.layered.unnecessaryBendpoints false
 org.eclipse.elk.layered.wrapping.strategy OFF
 """
@@ -108,6 +112,14 @@ org.eclipse.elk.layered.edgeLabels.sideSelection
 org.eclipse.elk.layered.edgeRouting.selfLoopDistribution
 org.eclipse.elk.layered.edgeRouting.selfLoopOrdering
 org.eclipse.elk.layered.edgeLabels.centerLabelPlacementStrategy
+org.eclipse.elk.layered.nodePlacement.strategy
+org.eclipse.elk.layered.nodePlacement.favorStraightEdges
+org.eclipse.elk.layered.nodePlacement.bk.edgeStraightening
+org.eclipse.elk.layered.nodePlacement.bk.fixedAlignment
+org.eclipse.elk.layered.nodePlacement.linearSegments.deflectionDampening
+org.eclipse.elk.layered.nodePlacement.networkSimplex.nodeFlexibility
+org.eclipse.elk.layered.nodePlacement.networkSimplex.nodeFlexibility.default
+org.eclipse.elk.layered.nodePlacement.networkSimplex.nodeFlexibility.recomputeNodePlacement
 """
 
 priv const HIERARCHY_HANDLING: str = "org.eclipse.elk.hierarchyHandling"
@@ -205,6 +217,17 @@ pub struct Settings {
     priv sweepiness: f64
     /// Whether greedy switching follows crossing minimization, for a graph of up to this many nodes.
     priv greedy_switch_limit: u64
+    /// The strategy for placing nodes within their layers, and one that then does so again.
+    priv placement: u64
+    priv placement_again: Option<u64>
+    /// Whether straight edges count more than balance, and if blocks move to get more of them.
+    priv favor_straight: bool
+    priv straighten: bool
+    /// `FixedAlignment`: which of the four layouts to use, if not the best one.
+    priv alignment: u64
+    priv dampening: f64
+    /// What placement may change about nodes that do not say so themselves.
+    priv flexibility: u64
 }
 
 priv fn read_settings(props: elk.options.Props, owner: str) -> Settings fails { elk.Error } {
@@ -258,6 +281,13 @@ priv fn read_settings(props: elk.options.Props, owner: str) -> Settings fails { 
         seed: props.int(elk.options.RANDOM_SEED, 1)
         separate: !props.has(SEPARATE_COMPONENTS) || props.flag(SEPARATE_COMPONENTS)
         greedy_switch_limit: limit
+        placement: if props.has(NODE_PLACEMENT) { props.ordinal(NODE_PLACEMENT) } else { PLACE_BRANDES_KOEPF }
+        placement_again: if props.has(PLACEMENT_AGAIN) { .Some(props.ordinal(PLACEMENT_AGAIN)) } else { .None }
+        favor_straight: !props.has(FAVOR_STRAIGHT) || props.flag(FAVOR_STRAIGHT)
+        straighten: !props.has(EDGE_STRAIGHTENING) || props.ordinal(EDGE_STRAIGHTENING) != 0
+        alignment: props.ordinal(FIXED_ALIGNMENT)
+        dampening: props.double(DAMPENING, 0.3)
+        flexibility: props.ordinal(DEFAULT_FLEXIBILITY)
         port_labels: 0, port_label_group: true, size_for_port_labels: false
         merge_hierarchy: !props.has(MERGE_HIERARCHY_EDGES) || props.flag(MERGE_HIERARCHY_EDGES)
         sweepiness: props.double(HIERARCHICAL_SWEEPINESS, 0.1)
@@ -266,8 +296,10 @@ priv fn read_settings(props: elk.options.Props, owner: str) -> Settings fails { 
 }
 
 /// `Spacings.getVerticalSpacing`: the gap to keep between two neighbours in a layer.
-pub fn Settings.gap(s: Settings, a: Node, b: Node) -> f64 {
-    match (a.kind, b.kind) {
+pub fn Settings.gap(s: Settings, a: Node, b: Node) -> f64 { s.kind_gap(a.kind, b.kind) }
+
+pub fn Settings.kind_gap(s: Settings, a: Kind, b: Kind) -> f64 {
+    match (a, b) {
         (.External, .External) => s.port_port
         (.External, .Label) | (.Label, .External) => s.label_port
         (.Normal | .Label, .Normal) | (.Normal, .Label) => s.node_node

@@ -3,7 +3,8 @@
 namespace elk.layered
 
 /// `LabelAndNodeSizeProcessor`: gives nodes their sizes, and ports and labels their places.
-priv fn size_nodes(mut a: Arena, part: Part, g: elk.graph.Graph, direction: elk.options.Direction) fails { elk.Error } {
+/// `as_is` leaves the sizes alone and only places ports and labels.
+priv fn size_nodes(mut a: Arena, part: Part, g: elk.graph.Graph, direction: elk.options.Direction, as_is: bool) fails { elk.Error } {
     for layer in part.layers {
         for node in layer {
             let .Some(origin) = a.nodes[node.i].origin else { continue }
@@ -12,6 +13,7 @@ priv fn size_nodes(mut a: Arena, part: Part, g: elk.graph.Graph, direction: elk.
             filled.minimum = a.nodes[node.i].minimum
             filled.label_placement = a.nodes[node.i].label_placement
             filled.spacing.node_labels = turned_padding(filled.spacing.node_labels, direction)
+            if as_is { filled.constraints = 0 }
             if a.nodes[node.i].nested.is_some() {
                 // The graph inside has already decided the size, and the places of the ports if it uses them.
                 filled.constraints = 0
@@ -60,12 +62,13 @@ priv fn label_rect(label: Label, corner: elk.graph.Point) -> elk.graph.Rect {
 priv fn measure_margins(mut a: Arena, part: Part) {
     for layer in part.layers {
         for node in layer {
-            if a.nodes[node.i].kind == .Normal || a.nodes[node.i].kind == .External { measure_margin(mut a, node) }
+            if a.nodes[node.i].kind == .Normal || a.nodes[node.i].kind == .External { measure_margin(mut a, node, []) }
         }
     }
 }
 
-priv fn measure_margin(mut a: Arena, node: NodeId) {
+/// `ends` holds the space that labels at the ends of edges need, along with their ports.
+priv fn measure_margin(mut a: Arena, node: NodeId, ends: Vec<(PortId, elk.graph.Rect)>) {
     let at = a.nodes[node.i].at
     let size = a.nodes[node.i].size
     let bounds = elk.graph.Rect { x: at.x, y: at.y, width: size.x, height: size.y }
@@ -75,6 +78,7 @@ priv fn measure_margin(mut a: Arena, node: NodeId) {
         let corner = elk.graph.Point { x: p.at.x + at.x, y: p.at.y + at.y }
         bounds = elk.core.united(bounds, elk.graph.Rect { x: corner.x, y: corner.y, width: p.size.x, height: p.size.y })
         for label in p.labels { bounds = elk.core.united(bounds, label_rect(a.labels[label.i], corner)) }
+        for (owner, rect) in ends { if owner == port { bounds = elk.core.united(bounds, rect) } }
     }
     a.nodes[node.i].margin = elk.options.Spacing {
         top: elk.util.java_max(0.0, at.y - bounds.y)

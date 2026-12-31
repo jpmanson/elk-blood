@@ -1,0 +1,127 @@
+/// Phase 4 and the strategies to choose from: gives every node its y coordinate.
+namespace elk.layered
+
+priv const PLACE_SIMPLE: u64 = 0
+priv const PLACE_INTERACTIVE: u64 = 1
+priv const PLACE_LINEAR_SEGMENTS: u64 = 2
+priv const PLACE_BRANDES_KOEPF: u64 = 3
+priv const PLACE_NETWORK_SIMPLEX: u64 = 4
+
+priv fn place_nodes(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.Error } {
+    let heights = Vec.filled(level.part.layers.len(), 0.0)
+    place_by(level.settings.placement, mut a, level.part, level.settings, mut heights)?
+    let .Some(again) = level.settings.placement_again else { return }
+    // `NodePlacementRepeater`: nodes keep the size they have now.
+    level.settings.flexibility = 0
+    for layer in level.part.layers {
+        for node in layer {
+            a.nodes[node.i].flexibility = .None
+            a.nodes[node.i].at.y = 0.0
+        }
+    }
+    size_nodes(mut a, level.part, g, level.settings.direction, true)?
+    for layer in level.part.layers {
+        for node in layer { if a.nodes[node.i].kind == .Normal { measure_margin(mut a, node, end_label_space(a, level, g, node)) } }
+    }
+    place_by(again, mut a, level.part, level.settings, mut heights)?
+}
+
+/// `processEdgeHeadTailLabels`: a rough guess at where the labels at the ends of the node's edges go.
+priv fn end_label_space(a: Arena, level: Level, g: elk.graph.Graph, node: NodeId) -> Vec<(PortId, elk.graph.Rect)> {
+    let found: Vec<(PortId, elk.graph.Rect)> = []
+    let gap = level.settings.label_node
+    let outside = true
+    if a.nodes[node.i].origin is .Some(origin) { outside = elk.core.node_box(g, origin).port_labels & elk.core.PORT_LABELS_OUTSIDE != 0 }
+    for port in a.nodes[node.i].ports {
+        let p = a.ports[port.i]
+        let labels: Vec<LabelId> = []
+        for end in [LabelEnd.Tail, LabelEnd.Head] {
+            let edges = if end == .Tail { p.outgoing.clone() } else { p.incoming.clone() }
+            if (if p.dummy.is_some() { p.dummy } else { p.inner }) is .Some(dummy) {
+                for edge in if end == .Tail { a.outgoing(dummy) } else { a.incoming(dummy) } { edges.push(edge) }
+            }
+            for edge in loops_at(a, level.loops, node, port, end == .Tail) { edges.push(edge) }
+            for edge in edges { for label in a.edges[edge.i].labels { if a.labels[label.i].end == end { labels.push(label) } } }
+        }
+        let space = elk.graph.Point { x: -gap, y: -gap }
+        if outside {
+            for label in p.labels {
+                space.x += a.labels[label.i].size.x + gap
+                space.y += a.labels[label.i].size.y + gap
+            }
+        }
+        space = elk.graph.Point { x: elk.util.java_max(space.x, 0.0), y: elk.util.java_max(space.y, 0.0) }
+        let corner = shifted(a.nodes[node.i].at, p.at)
+        for label in labels {
+            let size = a.labels[label.i].size
+            let rect = elk.graph.Rect { x: corner.x, y: corner.y, width: size.x, height: size.y }
+            match p.side {
+                .Undefined | .East => { rect.x += p.size.x + gap + space.x + gap }
+                .West => { rect.x -= gap + space.x + gap + size.x }
+                .North => {
+                    rect.x += p.size.x + gap
+                    rect.y -= gap + space.y + gap + size.y
+                }
+                .South => {
+                    rect.x += p.size.x + gap
+                    rect.y += p.size.y + gap + space.y + gap
+                }
+            }
+            found.push((port, rect))
+        }
+    }
+    found
+}
+
+priv fn place_by(strategy: u64, mut a: Arena, part: Part, settings: Settings, mut heights: Vec<f64>) fails { elk.Error } {
+    match strategy {
+        PLACE_SIMPLE => place_centered(mut a, part, settings, mut heights)
+        PLACE_INTERACTIVE => place_by_position(mut a, part, settings)
+        PLACE_LINEAR_SEGMENTS => place_by_lines(mut a, part, settings, mut heights)?
+        PLACE_NETWORK_SIMPLEX => place_by_simplex(mut a, part, settings)?
+        _ => place_by_alignment(mut a, part, settings)?
+    }
+}
+
+/// `SimpleNodePlacer`: packs the nodes of each layer, and centers the layers.
+priv fn place_centered(mut a: Arena, part: Part, settings: Settings, mut heights: Vec<f64>) {
+    let highest = 0.0
+    for i in 0..part.layers.len() {
+        let layer = part.layers[i]
+        heights[i] = 0.0
+        for k in 0..layer.len() {
+            let n = a.nodes[layer[k].i]
+            if k > 0 { heights[i] += settings.gap(n, a.nodes[layer[k - 1].i]) }
+            heights[i] += n.margin.top + n.size.y + n.margin.bottom
+        }
+        highest = elk.util.java_max(highest, heights[i])
+    }
+    for i in 0..part.layers.len() {
+        let layer = part.layers[i]
+        let y = (highest - heights[i]) / 2.0
+        for k in 0..layer.len() {
+            if k > 0 { y += settings.gap(a.nodes[layer[k].i], a.nodes[layer[k - 1].i]) }
+            y += a.nodes[layer[k].i].margin.top
+            a.nodes[layer[k].i].at.y = y
+            y += a.nodes[layer[k].i].size.y + a.nodes[layer[k].i].margin.bottom
+        }
+    }
+}
+
+/// `InteractiveNodePlacer`: leaves the nodes where the input has them, but moves them down if they overlap.
+priv fn place_by_position(mut a: Arena, part: Part, settings: Settings) {
+    for layer in part.layers {
+        let end = std.f64.NEG_INFINITY
+        for k in 0..layer.len() {
+            let node = layer[k]
+            let gap = settings.kind_gap(a.nodes[node.i].kind, if k > 0 { a.nodes[layer[k - 1].i].kind } else { .Normal })
+            if a.nodes[node.i].kind != .Normal {
+                end = elk.util.java_max(end, 0.0)
+                a.nodes[node.i].at.y = end + gap
+            }
+            let least = end + gap + a.nodes[node.i].margin.top
+            if a.nodes[node.i].at.y < least { a.nodes[node.i].at.y = least }
+            end = a.nodes[node.i].at.y + a.nodes[node.i].size.y + a.nodes[node.i].margin.bottom
+        }
+    }
+}
