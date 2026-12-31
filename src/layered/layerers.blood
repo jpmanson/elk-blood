@@ -6,21 +6,41 @@ priv const LAYERS_NETWORK_SIMPLEX: u64 = 0
 priv const LAYERS_LONGEST_PATH: u64 = 1
 priv const LAYERS_LONGEST_PATH_SOURCE: u64 = 2
 priv const LAYERS_COFFMAN_GRAHAM: u64 = 3
+priv const LAYERS_INTERACTIVE: u64 = 4
 priv const LAYERS_STRETCH_WIDTH: u64 = 5
 priv const LAYERS_MIN_WIDTH: u64 = 6
+priv const LAYERS_BREADTH_FIRST: u64 = 7
+priv const LAYERS_DEPTH_FIRST: u64 = 8
 
 /// Puts the nodes into layers, with the strategy that the settings ask for.
-priv fn choose_layers(mut a: Arena, mut part: Part, settings: Settings) fails { elk.Error } {
+priv fn choose_layers(mut a: Arena, mut part: Part, settings: Settings, move marks: Vec<i64>) fails { elk.Error } {
     if part.nodes.is_empty() { return }
     match settings.layering {
         LAYERS_LONGEST_PATH => layer_by_longest_path(mut a, mut part, false)
         LAYERS_LONGEST_PATH_SOURCE => layer_by_longest_path(mut a, mut part, true)
         LAYERS_COFFMAN_GRAHAM => layer_by_coffman_graham(mut a, mut part, settings.layer_bound)
+        LAYERS_INTERACTIVE => layer_by_position(mut a, mut part)
+        LAYERS_BREADTH_FIRST => layer_breadth_first(mut a, mut part)?
+        LAYERS_DEPTH_FIRST => layer_depth_first(mut a, mut part, move marks)?
         LAYERS_STRETCH_WIDTH => layer_by_stretching(mut a, mut part, settings)?
         LAYERS_MIN_WIDTH => layer_by_least_width(mut a, mut part, settings)
         _ => assign_layers(mut a, mut part, settings.thoroughness)
     }
     part.nodes.clear()
+}
+
+/// What `LNode.id` holds after the first phase. `DepthFirstModelOrderLayerer` takes it for the number of a layer.
+priv fn marks_of(a: Arena, level: Level) -> Vec<i64> {
+    let start = if level.settings.cycles == CYCLES_INTERACTIVE || !level.split { 0i64 } else { 1i64 }
+    let marks = Vec.filled(a.nodes.len(), start)
+    let numbered = match level.settings.cycles {
+        CYCLES_INTERACTIVE | CYCLES_MODEL_ORDER | CYCLES_CONNECTIVITY | CYCLES_NODE_TYPE => false
+        _ => true
+    }
+    if numbered {
+        for k in 0..level.part.nodes.len() { marks[level.part.nodes[k].i] = k.to_i64() }
+    }
+    marks
 }
 
 /// The position of each node in the part, by its index in the arena.

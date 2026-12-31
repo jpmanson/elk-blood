@@ -1,0 +1,130 @@
+/// Strategies for the first two phases that start from the positions the nodes already have.
+namespace elk.layered
+
+/// `InteractiveExternalPortPositioner`: gives the nodes for the graph's own ports a place around the others.
+priv fn place_outer_nodes(mut a: Arena, part: Part) fails { elk.Error } {
+    let low = elk.graph.Point { x: std.f64.INFINITY, y: std.f64.INFINITY }
+    let high = elk.graph.Point { x: std.f64.NEG_INFINITY, y: std.f64.NEG_INFINITY }
+    for node in part.nodes {
+        if a.nodes[node.i].kind != .Normal { continue }
+        let at = a.nodes[node.i].at
+        let size = a.nodes[node.i].size
+        low = elk.graph.Point { x: elk.util.java_min(low.x, at.x), y: elk.util.java_min(low.y, at.y) }
+        high = elk.graph.Point { x: elk.util.java_max(high.x, at.x + size.x), y: elk.util.java_max(high.y, at.y + size.y) }
+    }
+    for node in part.nodes {
+        if a.nodes[node.i].kind != .External { continue }
+        let rule = a.nodes[node.i].placed()
+        let edges = a.connected(node)
+        if rule == .Before || rule == .After {
+            a.nodes[node.i].at.x = if rule == .Before { low.x - 10.0 } else { high.x + 10.0 }
+            if edges.is_empty() { continue }
+            let other = if rule == .Before { a.target_node(edges[0]) } else { a.source_node(edges[0]) }
+            a.nodes[node.i].at.y = a.nodes[other.i].at.y + a.nodes[other.i].size.y / 2.0
+            continue
+        }
+        let end = a.nodes[node.i].external.end_of_layer
+        if end == .Neither { continue }
+        a.nodes[node.i].at.y = if end == .Top { low.y - 10.0 } else { high.y + 10.0 }
+        let out = a.outgoing(node)
+        let into = a.incoming(node)
+        if !out.is_empty() && !into.is_empty() {
+            fail elk.Error.InvalidGraph("Interactive layout does not support northern or southern ports with edges in both directions.")
+        }
+        if !out.is_empty() {
+            let x = std.f64.INFINITY
+            for edge in out { x = elk.util.java_min(x, a.nodes[a.target_node(edge).i].at.x) }
+            a.nodes[node.i].at.x = x + 10.0
+        } else if !into.is_empty() {
+            let x = std.f64.NEG_INFINITY
+            for edge in into {
+                let other = a.source_node(edge)
+                x = elk.util.java_max(x, a.nodes[other.i].at.x + a.nodes[other.i].size.x)
+            }
+            a.nodes[node.i].at.x = x + 10.0
+        }
+    }
+}
+
+/// `InteractiveCycleBreaker`: reverses the edges that lead back to the left, and then those that still close a cycle.
+priv fn break_cycles_by_position(mut a: Arena, part: Part, settings: Settings) {
+    let backwards: Vec<EdgeId> = []
+    for node in part.nodes {
+        for edge in a.outgoing(node) {
+            let target = a.target_node(edge)
+            if target != node && reference(a.nodes[target.i], settings) < reference(a.nodes[node.i], settings) { backwards.push(edge) }
+        }
+    }
+    for edge in backwards { a.reverse(edge) }
+    turn_back_edges(mut a, part.nodes)
+}
+
+/// `getInteractiveReferencePoint`.
+priv fn reference(node: Node, settings: Settings) -> f64 {
+    if settings.by_corner { node.at.x } else { node.at.x + node.size.x / 2.0 }
+}
+
+priv struct Span {
+    priv start: f64
+    priv end: f64
+    priv nodes: Vec<NodeId>
+}
+
+/// `InteractiveLayerer`: nodes that overlap horizontally share a layer, unless edges connect them.
+priv fn layer_by_position(mut a: Arena, mut part: Part) {
+    let spans: Vec<Span> = []
+    for node in part.nodes {
+        let start = a.nodes[node.i].at.x
+        let end = elk.util.java_max(start + 1.0, start + a.nodes[node.i].size.x)
+        let found: Option<u64> = .None
+        let k = 0u64
+        while k < spans.len() && spans[k].start < end {
+            if spans[k].end > start {
+                if found is .Some(first) {
+                    for other in spans[k].nodes.clone() { spans[first].nodes.push(other) }
+                    spans[first].end = elk.util.java_max(spans[first].end, spans[k].end)
+                    let _ = spans.try_remove(k)
+                    continue
+                }
+                spans[k].nodes.push(node)
+                spans[k].start = elk.util.java_min(spans[k].start, start)
+                spans[k].end = elk.util.java_max(spans[k].end, end)
+                found = .Some(k)
+            }
+            k += 1
+        }
+        if found.is_none() {
+            spans.push(Span { start, end, nodes: [node] })
+            let j = spans.len() - 1
+            while j > k {
+                spans.swap(j - 1, j)
+                j -= 1
+            }
+        }
+    }
+    let rows = Rows.new(a.nodes.len())
+    for span in spans {
+        rows.add(0)
+        for node in span.nodes { rows.put(node, rows.layers.len() - 1) }
+    }
+    // Edges have to lead to a later layer, so their targets move on until they do.
+    let checked = Vec.filled(a.nodes.len(), false)
+    for start in part.nodes {
+        if checked[start.i] { continue }
+        let open: Vec<NodeId> = [start]
+        while !open.is_empty() {
+            let node = open[0]
+            let _ = open.try_remove(0)
+            checked[node.i] = true
+            let layer = rows.layer[node.i] ?? 0
+            for edge in a.outgoing(node) {
+                let target = a.target_node(edge)
+                if target == node || (rows.layer[target.i] ?? 0) > layer { continue }
+                if layer + 1 == rows.layers.len() { rows.add(0) }
+                rows.put(target, layer + 1)
+                if !open.contains(target) { open.push(target) }
+            }
+        }
+    }
+    set_layers(mut a, mut part, [layer.clone() for layer in rows.layers if !layer.is_empty()])
+}

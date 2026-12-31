@@ -43,7 +43,7 @@ pub struct Alignment {
 }
 
 /// Sets the y coordinate of every node.
-priv fn place_nodes(mut a: Arena, part: Part, settings: Settings) {
+priv fn place_nodes(mut a: Arena, part: Part, settings: Settings) fails { elk.Error } {
     let around = survey(a, part)
     let chosen: Option<Alignment> = .None
     let least = 0.0
@@ -51,7 +51,7 @@ priv fn place_nodes(mut a: Arena, part: Part, settings: Settings) {
     for (leftward, up) in [(false, false), (false, true), (true, false), (true, true)] {
         let b = Alignment.new(a.nodes.len(), leftward, up)
         b.align_nodes(a, part, around)
-        b.shift_inside_blocks(a, part)
+        b.shift_inside_blocks(a, part)?
         b.compact(a, part, around, settings)
         if b.keeps_order(a, part) {
             let size = b.height(part)
@@ -187,7 +187,7 @@ pub fn Alignment.align_nodes(mut b: Alignment, a: Arena, part: Part, around: Sur
 }
 
 /// `insideBlockShift`: lines up the ports along each block, and measures the block.
-pub fn Alignment.shift_inside_blocks(mut b: Alignment, a: Arena, part: Part) {
+pub fn Alignment.shift_inside_blocks(mut b: Alignment, a: Arena, part: Part) fails { elk.Error } {
     for layer in part.layers {
         for root in layer {
             if b.root[root.i] != root { continue }
@@ -196,7 +196,10 @@ pub fn Alignment.shift_inside_blocks(mut b: Alignment, a: Arena, part: Part) {
             let current = root
             while b.align[current.i] != root {
                 let next = b.align[current.i]
-                let edge = connecting_edge(a, current, next)
+                let .Some(edge) = connecting_edge(a, current, next) else {
+                    // Only nodes that a strategy left without a layer can lead here. ELK fails too.
+                    fail elk.Error.InvalidGraph("Nodes without an edge between them cannot be aligned.")
+                }
                 let near = if b.leftward { a.edges[edge.i].target } else { a.edges[edge.i].source }
                 let far = a.opposite_port(edge, near)
                 let inner = b.inner[current.i] + (a.ports[near.i].at.y + a.ports[near.i].anchor.y - a.ports[far.i].at.y - a.ports[far.i].anchor.y)
@@ -212,10 +215,9 @@ pub fn Alignment.shift_inside_blocks(mut b: Alignment, a: Arena, part: Part) {
 }
 
 /// The first edge between two nodes that share one.
-priv fn connecting_edge(a: Arena, node: NodeId, other: NodeId) -> EdgeId {
-    let edges = a.connected(node)
-    for edge in edges { if a.opposite(edge, node) == other { return edge } }
-    edges[0]
+priv fn connecting_edge(a: Arena, node: NodeId, other: NodeId) -> Option<EdgeId> {
+    for edge in a.connected(node) { if a.opposite(edge, node) == other { return .Some(edge) } }
+    .None
 }
 
 /// The nodes of the block, starting at `first`, which can be any of them.

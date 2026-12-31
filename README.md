@@ -12,7 +12,7 @@ Lee y escribe el mismo JSON que `elkjs`.
 | `layered` (el algoritmo por defecto), grafos planos | hecho |
 | `layered`: puertos, etiquetas de nodos, puertos y aristas, self loops | hecho |
 | `layered`: grafos anidados, con puertos que conectan hacia dentro o con `INCLUDE_CHILDREN` | hecho |
-| `layered`: ciclos con `DEPTH_FIRST`; capas con `LONGEST_PATH`, `LONGEST_PATH_SOURCE`, `COFFMAN_GRAHAM`, `STRETCH_WIDTH` y `MIN_WIDTH`; `layerConstraint` | hecho |
+| `layered`: todas las estrategias de ciclos (`cycleBreaking`) y de capas (`layering`), y `layerConstraint` | hecho |
 | `layered`: demás estrategias, y `greedySwitchHierarchical` distinto de `OFF` | pendiente: devuelven `Error.Unsupported` |
 | Resto de algoritmos | pendiente: devuelven `Error.Unsupported` |
 
@@ -46,7 +46,7 @@ GENERATOR=generate_layered.js DENSE=1 node compare.js 1000 1  # grafos densos, c
 Con `generate_layered.js`, `PORTS=1`, `LABELS=1`, `EDGE_LABELS=1` y `LOOPS=1` añaden puertos, etiquetas de nodos y
 puertos, etiquetas de aristas y self loops. `NESTED=ports` anida grafos con puertos que conectan hacia dentro, y
 `NESTED=tree` calcula varios niveles juntos con `INCLUDE_CHILDREN`. `STRATEGIES=1` elige otras estrategias para ciclos y
-capas. Se pueden combinar.
+capas, y `STRATEGIES=order`, las que dependen del orden de los nodos o de sus posiciones. Se pueden combinar.
 
 `TOLERANCE=0` exige igualdad exacta; `REASONS=1` muestra los errores en que coinciden ambos.
 
@@ -64,6 +64,13 @@ capas. Se pueden combinar.
 - **`FIXED_RATIO` en un nodo sin tamaño:** la proporción es `NaN`, y el resultado, inservible en ambos, puede no coincidir.
 - **`STRETCH_WIDTH` con nodos sin tamaño:** ELK no termina nunca si unos nodos tienen tamaño y otros no. Este port
   devuelve un error, también cuando los tamaños son demasiado dispares.
+- **`BF_MODEL_ORDER` y `DF_MODEL_ORDER` con etiquetas en medio de una arista:** ELK no siempre les encuentra capa, y
+  entonces falla o pierde la arista. Este port devuelve un error. Tampoco
+  dan capa a los puertos exteriores al norte y al sur, cuyas aristas pueden salir mal en ambos y no coincidir.
+- **`SCC_CONNECTIVITY` y `SCC_NODE_TYPE` con más de 128 nodos:** ELK compara por identidad los números que da a los nodos,
+  y a partir de ahí agrupa mal los ciclos y puede no terminar. Este port los agrupa bien.
+- **Estrategias `INTERACTIVE` con puertos exteriores:** ELK recuerda los límites del grafo anterior, así que su resultado
+  depende de lo que haya calculado antes. Este port no, y `tests/oracle/elk.js` corrige `elkjs` para comparar.
 
 ## Diseño
 
@@ -71,7 +78,7 @@ capas. Se pueden combinar.
 `PortId`, `EdgeId`, `LabelId`), porque Blood no tiene referencias compartidas implícitas.
 
 `src/layered` trabaja sobre su propio modelo (`Arena`), como el `LGraph` de ELK. `layout.blood` encadena las fases:
-ciclos (`cycles`), capas (`layering`, y `layerers` para las demás estrategias), cruces (`crossings`, `greedy_switch`), posición (`placement`) y trazado
+ciclos (`cycles`), capas (`layering`, y `layerers`, `model_order` e `interactive` para las demás estrategias), cruces (`crossings`, `greedy_switch`), posición (`placement`) y trazado
 (`routing`, `segments`, `splitting`).
 Los puertos se tratan en `ports`, `constraints` y `lateral` (los del norte y del sur); las etiquetas de aristas, en
 `labels`; los self loops, en `loops`. Los puertos del propio grafo se representan con nodos auxiliares (`external`, `layer_rules`);

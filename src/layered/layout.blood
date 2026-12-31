@@ -28,6 +28,8 @@ pub struct Level {
     priv end_labels: bool
     priv self_loops: bool
     priv greedy: bool
+    /// Whether the graph is split into its connected components.
+    priv split: bool
     /// What has been taken out of the graph for a while: self loops, labels, and northern and southern outer ports.
     priv loops: Vec<LoopNode>
     priv ends: Vec<EndLabels>
@@ -53,7 +55,7 @@ priv fn open_level(g: elk.graph.Graph, origin: elk.graph.NodeId, direction: Opti
         // Unlike ELK, a seed of 0 does not read the clock.
         random: elk.util.Random.new(settings.seed), settings: move settings, part: Part.new([])
         external: false, shared_ports: false, fixed_ports: false, lateral_ports: false, center_labels: false, end_labels: false
-        self_loops: false, greedy: false, loops: [], ends: [], replaced: []
+        self_loops: false, greedy: false, split: false, loops: [], ends: [], replaced: []
     }
 }
 
@@ -68,12 +70,14 @@ pub fn layout(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Erro
     levels[0].greedy = !everything.is_empty() && everything.len() <= settings.greedy_switch_limit
     // Components cannot move freely if the order of the ports outside is fixed.
     let split = settings.separate && !(levels[0].external && levels[0].freedom.fixes_order())
+    levels[0].split = split
     let groups: Vec<Vec<NodeId>> = [everything.clone()]
     if split { groups = connected_components(a, everything) }
     let parts: Vec<Part> = []
     for group in groups {
         if group.is_empty() { continue }
         levels[0].part = Part.new(group.clone())
+        levels[0].part.sides = sides_of(a, levels[0].part)
         prepare(mut a, mut levels[0], g)?
         minimize_crossings(mut a, mut levels, false)?
         finish(mut a, mut levels[0], g)?
@@ -118,18 +122,20 @@ priv fn least_graph_size(g: elk.graph.Graph, parent: elk.graph.NodeId) -> elk.gr
 priv fn prepare(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.Error } {
     let settings = level.settings.clone()
     turn_input(mut a, mut level.part, settings.direction)
-    reverse_feedback_nodes(mut a, level.part)
+    // The interactive strategy for layers leaves this out.
+    if settings.layering != LAYERS_INTERACTIVE { reverse_feedback_nodes(mut a, level.part) }
     level.loops = []
     if level.self_loops { level.loops = hide_loops(mut a, level.part, g) }
-    if settings.cycles == CYCLES_DEPTH_FIRST {
-        break_cycles_depth_first(mut a, level.part)
-    } else {
-        break_cycles(mut a, level.part, mut level.random)
-    }
+    if level.external && (settings.cycles == CYCLES_INTERACTIVE || settings.layering == LAYERS_INTERACTIVE) { place_outer_nodes(mut a, level.part)? }
+    let marks = marks_of(a, level)
+    choose_directions(mut a, mut level)?
     if level.center_labels { insert_label_nodes(mut a, mut level.part, settings) }
     let hidden = hide_outermost(mut a, mut level.part)?
-    choose_layers(mut a, mut level.part, settings)?
+    choose_layers(mut a, mut level.part, settings, move marks)?
     restore_outermost(mut a, mut level.part, hidden)?
+    if level.part.layers.is_empty() && level.external {
+        fail elk.Error.InvalidGraph("This layering strategy finds no layer for northern or southern ports without edges.")
+    }
     level.replaced = []
     if level.external { level.replaced = replace_upright_externals(mut a, mut level.part, level.freedom) }
     split_long_edges(mut a, mut level.part)
@@ -157,7 +163,7 @@ priv fn finish(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.E
     }
     if level.shared_ports { merge_dummies(mut a, mut level.part) }
     if level.external { widen_stand_ins(mut a, level.part, settings) }
-    place_nodes(mut a, level.part, settings)
+    place_nodes(mut a, level.part, settings)?
     measure_layers(a, mut level.part)
     if level.external { fix_outer_ports(mut a, level.part, level.pad, level.freedom) }
     route_edges(mut a, mut level.part, settings, mut level.random)

@@ -7,6 +7,12 @@ priv const LAYER_CONSTRAINT: str = "org.eclipse.elk.layered.layering.layerConstr
 priv const LAYER_BOUND: str = "org.eclipse.elk.layered.layering.coffmanGraham.layerBound"
 priv const WIDTH_BOUND: str = "org.eclipse.elk.layered.layering.minWidth.upperBoundOnWidth"
 priv const WIDTH_SCALE: str = "org.eclipse.elk.layered.layering.minWidth.upperLayerEstimationScalingFactor"
+priv const REFERENCE_POINT: str = "org.eclipse.elk.layered.interactiveReferencePoint"
+priv const NO_ORDER: str = "org.eclipse.elk.layered.considerModelOrder.noModelOrder"
+priv const CYCLE_GROUP: str = "org.eclipse.elk.layered.considerModelOrder.groupModelOrder.cycleBreakingId"
+priv const CYCLE_GROUP_ORDER: str = "org.eclipse.elk.layered.considerModelOrder.groupModelOrder.cbGroupOrderStrategy"
+priv const SOURCE_GROUP: str = "org.eclipse.elk.layered.considerModelOrder.groupModelOrder.cbPreferredSourceId"
+priv const TARGET_GROUP: str = "org.eclipse.elk.layered.considerModelOrder.groupModelOrder.cbPreferredTargetId"
 priv const THOROUGHNESS: str = "org.eclipse.elk.layered.thoroughness"
 priv const NODE_NODE_BETWEEN: str = "org.eclipse.elk.layered.spacing.nodeNodeBetweenLayers"
 priv const EDGE_NODE_BETWEEN: str = "org.eclipse.elk.layered.spacing.edgeNodeBetweenLayers"
@@ -82,6 +88,12 @@ org.eclipse.elk.layered.layering.layerConstraint
 org.eclipse.elk.layered.layering.coffmanGraham.layerBound
 org.eclipse.elk.layered.layering.minWidth.upperBoundOnWidth
 org.eclipse.elk.layered.layering.minWidth.upperLayerEstimationScalingFactor
+org.eclipse.elk.layered.interactiveReferencePoint
+org.eclipse.elk.layered.considerModelOrder.noModelOrder
+org.eclipse.elk.layered.considerModelOrder.groupModelOrder.cycleBreakingId
+org.eclipse.elk.layered.considerModelOrder.groupModelOrder.cbGroupOrderStrategy
+org.eclipse.elk.layered.considerModelOrder.groupModelOrder.cbPreferredSourceId
+org.eclipse.elk.layered.considerModelOrder.groupModelOrder.cbPreferredTargetId
 org.eclipse.elk.layered.spacing.nodeNodeBetweenLayers
 org.eclipse.elk.layered.spacing.edgeNodeBetweenLayers
 org.eclipse.elk.layered.spacing.edgeEdgeBetweenLayers
@@ -103,7 +115,15 @@ priv const HIERARCHICAL_SWEEPINESS: str = "org.eclipse.elk.layered.crossingMinim
 priv const MERGE_HIERARCHY_EDGES: str = "org.eclipse.elk.layered.mergeHierarchyEdges"
 priv const INCLUDE_CHILDREN: u64 = 1
 
+priv const CYCLES_GREEDY: u64 = 0
 priv const CYCLES_DEPTH_FIRST: u64 = 1
+priv const CYCLES_INTERACTIVE: u64 = 2
+priv const CYCLES_MODEL_ORDER: u64 = 3
+priv const CYCLES_GREEDY_MODEL_ORDER: u64 = 4
+priv const CYCLES_CONNECTIVITY: u64 = 5
+priv const CYCLES_NODE_TYPE: u64 = 6
+priv const CYCLES_DEPTH_FIRST_BY_ORDER: u64 = 7
+priv const CYCLES_BREADTH_FIRST_BY_ORDER: u64 = 8
 
 priv const GREEDY_SWITCH_ONE_SIDED: u64 = 0
 priv const GREEDY_SWITCH_OFF: u64 = 2
@@ -163,6 +183,15 @@ pub struct Settings {
     priv layer_bound: i64
     priv width_bound: i64
     priv width_scale: i64
+    /// Whether nodes are where their corners are for interactive strategies, and not their centers.
+    priv by_corner: bool
+    /// `MAX_MODEL_ORDER_NODES` and `CB_NUM_MODEL_ORDER_GROUPS`: how many nodes know their place in the input, and how
+    /// many groups those are in. And how the groups count, with those that should come first and last.
+    priv ordered_nodes: i64
+    priv ordered_groups: i64
+    priv group_order: u64
+    priv source_group: Option<i64>
+    priv target_group: Option<i64>
     priv seed: i64
     priv separate: bool
     /// How the ports of the graph itself are labelled, and whether their labels count for its size.
@@ -185,8 +214,6 @@ priv fn read_settings(props: elk.options.Props, owner: str) -> Settings fails { 
     }
     let cycles = props.ordinal(CYCLE_BREAKING)
     let layering = props.ordinal(LAYERING)
-    if cycles > CYCLES_DEPTH_FIRST { fail elk.Error.Unsupported("This cycle breaking strategy is not ported yet (on '$owner').") }
-    if layering == 4 || layering > LAYERS_MIN_WIDTH { fail elk.Error.Unsupported("This layering strategy is not ported yet (on '$owner').") }
     let aspect = props.double(elk.options.ASPECT_RATIO, LAYERED_ASPECT_RATIO)
     let direction = props.direction()
     if direction == .Undefined { direction = if aspect >= 1.0 { .Right } else { .Down } }
@@ -220,6 +247,10 @@ priv fn read_settings(props: elk.options.Props, owner: str) -> Settings fails { 
         label_sides: if props.has(EDGE_LABEL_SIDES) { props.ordinal(EDGE_LABEL_SIDES) } else { SMART_DOWN }
         label_layers: props.ordinal(EDGE_LABEL_LAYERS)
         cycles, layering
+        by_corner: props.ordinal(REFERENCE_POINT) == 1
+        ordered_nodes: 0, ordered_groups: 0, group_order: props.ordinal(CYCLE_GROUP_ORDER)
+        source_group: if props.has(SOURCE_GROUP) { .Some(props.int(SOURCE_GROUP, 0)) } else { .None }
+        target_group: if props.has(TARGET_GROUP) { .Some(props.int(TARGET_GROUP, 0)) } else { .None }
         layer_bound: props.int(LAYER_BOUND, std.i32.MAX.to_i64())
         width_bound: props.int(WIDTH_BOUND, 4)
         width_scale: props.int(WIDTH_SCALE, 2)
@@ -245,4 +276,9 @@ pub fn Settings.gap(s: Settings, a: Node, b: Node) -> f64 {
         (.Normal | .Label, _) | (_, .Normal | .Label) => s.edge_node
         _ => s.edge_edge
     }
+}
+
+/// `needsModelOrderBasedOnParent`: whether the places of the node's children in the input matter.
+priv fn follows_order(props: elk.options.Props) -> bool {
+    props.ordinal(CYCLE_BREAKING) >= CYCLES_MODEL_ORDER || props.ordinal(LAYERING) >= LAYERS_BREADTH_FIRST
 }

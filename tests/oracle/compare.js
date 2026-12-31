@@ -2,7 +2,7 @@
 // Usage: node compare.js [count] [seed] [path to the elk binary]
 // SHOW=20 prints up to 20 graphs with a problem, REASONS=1 the errors, TOLERANCE=0 asks for exact equality.
 // GENERATOR=generate_layered.js picks the graphs, and SIZE how many nodes they have at most.
-const { execFileSync } = require('child_process'), path = require('path'), ELK = require('elkjs');
+const { execFileSync } = require('child_process'), path = require('path'), ELK = require('./elk.js');
 const count = process.argv[2] ?? '1000', seed = process.argv[3] ?? '1';
 const binary = process.argv[4] ?? path.join(__dirname, '../../build/elk');
 const TOLERANCE = +(process.env.TOLERANCE ?? 1e-9);

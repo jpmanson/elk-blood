@@ -324,9 +324,7 @@ priv fn place_center_labels(mut a: Arena, mut part: Part, settings: Settings) {
                 }
             }
             for label in labels { a.edges[edge.i].labels.push(label) }
-            let into = a.incoming(node)
-            let out = a.outgoing(node)
-            for k in 0..std.num.min(into.len(), out.len()) { join_edges(mut a, into[k], out[k]) }
+            join_at(mut a, node)
         }
         part.layers[layer] = [n for n in part.layers[layer] if a.nodes[n.i].kind != .Label]
     }

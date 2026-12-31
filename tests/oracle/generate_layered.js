@@ -7,6 +7,7 @@
 // NESTED=ports puts graphs with ports of their own inside nodes, and leads edges from there to their inner nodes.
 // NESTED=tree also lays out most of those together with the graph around them, and adds edges between any levels.
 // STRATEGIES=1 adds other strategies for cycles and layers, and nodes that have to go to the first or last layer.
+// STRATEGIES=order adds those that depend on the order of the nodes or on their positions instead.
 // DENSE=1 prints equally sized, densely connected rows of nodes instead. Their edges often need split segments.
 const count = +(process.argv[2] ?? 1000);
 let state = +(process.argv[3] ?? 1);
@@ -33,6 +34,7 @@ const sizeOptions = ['DEFAULT_MINIMUM_SIZE', 'MINIMUM_SIZE_ACCOUNTS_FOR_PADDING'
 
 const nested = process.env.NESTED;
 const withStrategies = !!process.env.STRATEGIES;
+const byOrder = process.env.STRATEGIES === 'order';
 const withLoops = !!process.env.LOOPS;
 const withEdgeLabels = !!process.env.EDGE_LABELS;
 const strategies = ['MEDIAN_LAYER', 'TAIL_LAYER', 'HEAD_LAYER', 'SPACE_EFFICIENT_LAYER', 'WIDEST_LAYER', 'CENTER_LAYER'];
@@ -136,6 +138,7 @@ function options() {
   if (withLoops) spacing(0.3, 'elk.spacing.nodeSelfLoop');
   if (withStrategies) {
     delete o['elk.nodeSize.fixedGraphSize'];
+    if (byOrder) return orderOptions(o);
     if (chance(0.4)) o['elk.layered.cycleBreaking.strategy'] = 'DEPTH_FIRST';
     if (chance(0.8)) o['elk.layered.layering.strategy'] = pick(['LONGEST_PATH', 'LONGEST_PATH_SOURCE', 'COFFMAN_GRAHAM', 'STRETCH_WIDTH', 'MIN_WIDTH']);
     if (chance(0.7)) o['elk.layered.layering.coffmanGraham.layerBound'] = int(1, 5);
@@ -144,6 +147,21 @@ function options() {
   }
   return o;
 }
+/** Strategies that follow the order of the nodes, or start from their positions. */
+function orderOptions(o) {
+  const cycles = pick(['INTERACTIVE', 'MODEL_ORDER', 'MODEL_ORDER', 'GREEDY_MODEL_ORDER', 'SCC_CONNECTIVITY', 'SCC_NODE_TYPE', 'DFS_NODE_ORDER', 'BFS_NODE_ORDER', 'GREEDY', 'DEPTH_FIRST']);
+  if (chance(0.9)) o['elk.layered.cycleBreaking.strategy'] = cycles;
+  // These two refuse most graphs unless edges follow the order.
+  const layers = cycles === 'MODEL_ORDER' || chance(0.1) ? ['BF_MODEL_ORDER', 'DF_MODEL_ORDER', 'DF_MODEL_ORDER'] : ['INTERACTIVE', 'LONGEST_PATH'];
+  if (chance(0.7)) o['elk.layered.layering.strategy'] = pick(layers);
+  if (chance(0.3)) o['elk.layered.interactiveReferencePoint'] = pick(['CENTER', 'TOP_LEFT']);
+  const group = 'elk.layered.considerModelOrder.groupModelOrder.';
+  if (chance(0.4)) o[group + 'cbGroupOrderStrategy'] = pick(['ONLY_WITHIN_GROUP', 'MODEL_ORDER', 'ENFORCED', 'ENFORCED']);
+  if (chance(0.4)) o[group + 'cbPreferredSourceId'] = int(0, 3);
+  if (chance(0.4)) o[group + 'cbPreferredTargetId'] = int(0, 3);
+  return o;
+}
+
 function graph(n) {
   let ids = 0;
   const same = chance(0.3), priorities = chance(0.2), skips = chance(0.05);
@@ -163,6 +181,11 @@ function graph(n) {
       if (priorities && chance(0.3)) o['elk.priority'] = int(-2, 5);
       if (skips && chance(0.1)) o['elk.noLayout'] = true;
       if (ruled && chance(0.2)) o['elk.layered.layering.layerConstraint'] = pick(['NONE', 'FIRST', 'FIRST_SEPARATE', 'LAST', 'LAST_SEPARATE']);
+      if (byOrder) {
+        if (chance(0.3)) o['elk.layered.considerModelOrder.groupModelOrder.cycleBreakingId'] = int(0, 3);
+        if (chance(0.03)) o['elk.layered.considerModelOrder.noModelOrder'] = true;
+        child.x = int(0, 60) * 10; child.y = int(0, 300);
+      }
       if (Object.keys(o).length) child.layoutOptions = o;
       if (withPorts && chance(0.2)) { child.x = int(-50, 200); child.y = next() * 200; }
       if (withPorts && chance(portShare)) addPorts(child, direction, p => `${p}${n}_${ids++}`);
@@ -233,7 +256,9 @@ function nest(graph, direction, newId) {
     const child = pick(graph.children), ends = [port.id, chance(0.7) ? child.id : pick(child.ports ?? [child]).id];
     if (chance(0.5)) ends.reverse();
     const edge = { id: newId('e'), sources: [ends[0]], targets: [ends[1]] };
-    if (withEdgeLabels && chance(0.4)) addEdgeLabels(edge, newId);
+    // These two strategies have no place for such labels.
+    const unplaced = /^[BD]F_MODEL/.test(graph.layoutOptions['elk.layered.layering.strategy']);
+    if (withEdgeLabels && chance(0.4) && !unplaced) addEdgeLabels(edge, newId);
     graph.edges.push(edge);
   }
 }

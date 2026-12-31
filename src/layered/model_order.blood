@@ -1,0 +1,467 @@
+/// Strategies for the first two phases that follow the order of the nodes in the input.
+namespace elk.layered
+
+priv const GROUPS_ENFORCED: u64 = 2
+
+/// `GroupModelOrderCalculator`: ranks nodes by where they are in the input, and before that by the layer they have to
+/// go to. Outermost nodes get a new rank each time.
+priv struct Ranking {
+    priv offset: i64
+    priv group: i64
+    priv first: i64
+    priv last: i64
+}
+
+priv fn Ranking.new(part: Part, settings: Settings) -> Ranking {
+    let most = std.num.max(part.nodes.len().to_i64(), settings.ordered_nodes)
+    let enforced = settings.group_order == GROUPS_ENFORCED
+    Ranking { offset: if enforced { most * settings.ordered_groups } else { most }, group: if enforced { most } else { 0 }, first: 0, last: 0 }
+}
+
+/// `computeConstraintModelOrder` and `computeConstraintGroupModelOrder`.
+priv fn Ranking.of(mut r: Ranking, node: Node) -> i64 {
+    let rank = 0i64
+    match node.placed() {
+        .Before => {
+            rank = r.first - 2 * r.offset
+            r.first += 1
+        }
+        .First => { rank = -r.offset }
+        .Last => { rank = r.offset }
+        .After => {
+            rank = 2 * r.offset + r.last
+            r.last += 1
+        }
+        .Anywhere => {}
+    }
+    if node.order is .Some(order) { rank += node.cycle_group * r.group + order }
+    rank
+}
+
+/// `ModelOrderCycleBreaker`: reverses the edges that lead back in the input.
+priv fn break_cycles_by_order(mut a: Arena, part: Part, settings: Settings) {
+    let backwards: Vec<EdgeId> = []
+    for node in part.nodes {
+        let ranking = Ranking.new(part, settings)
+        let own = ranking.of(a.nodes[node.i])
+        for edge in a.outgoing(node) {
+            if ranking.of(a.nodes[a.target_node(edge).i]) < own { backwards.push(edge) }
+        }
+    }
+    for edge in backwards { a.reverse(edge) }
+}
+
+/// `GreedyModelOrderCycleBreaker.chooseNodeWithMaxOutflow`.
+priv fn earliest(a: Arena, part: Part, candidates: Vec<NodeId>, settings: Settings) -> Option<NodeId> {
+    let ranking = Ranking.new(part, settings)
+    let best: Option<NodeId> = .None
+    let least = std.i32.MAX.to_i64()
+    for node in candidates {
+        if a.nodes[node.i].order.is_none() { continue }
+        let rank = ranking.of(a.nodes[node.i])
+        if rank < least {
+            least = rank
+            best = .Some(node)
+        }
+    }
+    best
+}
+
+/// `SCConnectivity` and `SCCNodeTypeCycleBreaker`: in each strongly connected component, turns the edges around that
+/// enter the first node or leave the last one.
+priv fn break_components(mut a: Arena, part: Part, settings: Settings, by_type: bool) fails { elk.Error } {
+    let rounds = 0u64
+    while true {
+        let components = strong_components(a, part)
+        if components.is_empty() { return }
+        // Turning edges between components around can close another cycle, and then ELK may never finish.
+        rounds += 1
+        if rounds > 1000 + 10 * part.nodes.len() { fail elk.Error.InvalidGraph("This cycle breaking strategy finds no order for the nodes.") }
+        let backwards: Vec<EdgeId> = []
+        for component in components {
+            let ranking = Ranking.new(part, settings)
+            let first = component[0]
+            let last = first
+            let least = ranking.of(a.nodes[first.i])
+            let most = least
+            for k in 1..component.len() {
+                let rank = ranking.of(a.nodes[component[k].i])
+                if rank < least {
+                    least = rank
+                    first = component[k]
+                }
+                if rank > most {
+                    most = rank
+                    last = component[k]
+                }
+            }
+            let into = a.incoming(first)
+            let out = a.outgoing(last)
+            if by_type && is_group(settings.source_group, a.nodes[first.i].cycle_group) {
+                for edge in into { if component.contains(a.source_node(edge)) { backwards.push(edge) } }
+            } else if by_type && is_group(settings.target_group, a.nodes[last.i].cycle_group) {
+                // Unlike elsewhere, ELK also takes the edges to other components.
+                for edge in out { backwards.push(edge) }
+            } else if into.len() > out.len() {
+                for edge in into { if component.contains(a.source_node(edge)) { backwards.push(edge) } }
+            } else {
+                for edge in out { if component.contains(a.target_node(edge)) { backwards.push(edge) } }
+            }
+        }
+        for edge in backwards { a.reverse(edge) }
+    }
+}
+
+/// ELK compares boxed integers, which are only the same object if they are small.
+priv fn is_group(wanted: Option<i64>, group: i64) -> bool { wanted == .Some(group) && group >= -128 && group < 128 }
+
+/// `Tarjan`: the strongly connected components with more than one node.
+priv fn strong_components(a: Arena, part: Part) -> Vec<Vec<NodeId>> {
+    let found: Vec<Vec<NodeId>> = []
+    // Zero for nodes that have not been seen.
+    let number = Vec.filled(a.nodes.len(), 0u64)
+    let low = Vec.filled(a.nodes.len(), 0u64)
+    let waiting = Vec.filled(a.nodes.len(), false)
+    let stack: Vec<NodeId> = []
+    let seen = 0u64
+    for start in part.nodes {
+        if number[start.i] != 0 { continue }
+        seen += 1
+        number[start.i] = seen
+        low[start.i] = seen
+        waiting[start.i] = true
+        stack.push(start)
+        let path: Vec<(NodeId, Vec<EdgeId>, u64)> = [(start, a.outgoing(start), 0u64)]
+        while !path.is_empty() {
+            let top = path.len() - 1
+            let (node, edges, next) = path[top].clone()
+            if next < edges.len() {
+                path[top].2 += 1
+                let target = a.target_node(edges[next])
+                if number[target.i] == 0 {
+                    seen += 1
+                    number[target.i] = seen
+                    low[target.i] = seen
+                    waiting[target.i] = true
+                    stack.push(target)
+                    path.push((target, a.outgoing(target), 0u64))
+                } else if waiting[target.i] {
+                    low[node.i] = std.num.min(low[node.i], number[target.i])
+                }
+                continue
+            }
+            let _ = path.try_remove(top)
+            if top > 0 {
+                let before = path[top - 1].0
+                low[before.i] = std.num.min(low[before.i], low[node.i])
+            }
+            if low[node.i] != number[node.i] { continue }
+            let component: Vec<NodeId> = []
+            while true {
+                let last = stack[stack.len() - 1]
+                let _ = stack.try_remove(stack.len() - 1)
+                waiting[last.i] = false
+                component.push(last)
+                if last == node { break }
+            }
+            if component.len() > 1 { found.push(move component) }
+        }
+    }
+    found
+}
+
+/// The edges out of the node, by the place of their targets in the input. Those to the same target stay together.
+priv fn edges_in_order(a: Arena, node: NodeId, settings: Settings) -> Vec<Vec<EdgeId>> {
+    let groups: Vec<(i64, Vec<EdgeId>)> = []
+    for edge in a.outgoing(node) {
+        let target = a.target_node(edge)
+        let .Some(order) = a.nodes[target.i].order else {
+            // Nodes without a place come last, in reverse.
+            groups.push((std.i32.MAX.to_i64() - groups.len().to_i64(), [edge]))
+            continue
+        }
+        let key = if settings.group_order == GROUPS_ENFORCED { settings.ordered_nodes * a.nodes[target.i].cycle_group + order } else { order }
+        let known = groups.find_index({ g => g.0 == key })
+        if known is .Some(k) { groups[k].1.push(edge) } else { groups.push((key, [edge])) }
+    }
+    groups.sort_by({ g, h => g.0.cmp(h.0) })
+    [g.1.clone() for g in groups]
+}
+
+/// `DFSNodeOrderCycleBreaker`.
+priv fn break_cycles_depth_first_by_order(mut a: Arena, part: Part, settings: Settings) {
+    let visited = Vec.filled(a.nodes.len(), false)
+    let active = Vec.filled(a.nodes.len(), false)
+    let backwards: Vec<EdgeId> = []
+    let starts = [n for n in part.nodes if a.incoming(n).is_empty()]
+    for node in part.nodes { starts.push(node) }
+    for start in starts {
+        if visited[start.i] { continue }
+        visited[start.i] = true
+        active[start.i] = true
+        let path: Vec<(NodeId, Vec<Vec<EdgeId>>, u64)> = [(start, edges_in_order(a, start, settings), 0u64)]
+        while !path.is_empty() {
+            let top = path.len() - 1
+            let (node, groups, next) = path[top].clone()
+            if next == groups.len() {
+                active[node.i] = false
+                let _ = path.try_remove(top)
+                continue
+            }
+            path[top].2 += 1
+            let target = a.target_node(groups[next][0])
+            if target == node { continue }
+            if active[target.i] {
+                for edge in groups[next] { backwards.push(edge) }
+            } else if !visited[target.i] {
+                visited[target.i] = true
+                active[target.i] = true
+                path.push((target, edges_in_order(a, target, settings), 0u64))
+            }
+        }
+    }
+    for edge in backwards { a.reverse(edge) }
+}
+
+/// `BFSNodeOrderCycleBreaker`.
+priv fn break_cycles_breadth_first_by_order(mut a: Arena, part: Part, settings: Settings) {
+    let visited = Vec.filled(a.nodes.len(), false)
+    let backwards: Vec<EdgeId> = []
+    let starts = [n for n in part.nodes if a.incoming(n).is_empty()]
+    for node in part.nodes { starts.push(node) }
+    for start in starts {
+        if visited[start.i] { continue }
+        let queue: Vec<NodeId> = [start]
+        let done = 0u64
+        while done < queue.len() {
+            let node = queue[done]
+            done += 1
+            if visited[node.i] { continue }
+            visited[node.i] = true
+            for group in edges_in_order(a, node, settings) {
+                let target = a.target_node(group[0])
+                if target == node { continue }
+                if visited[target.i] && !a.incoming(node).is_empty() && !a.outgoing(target).is_empty() {
+                    for edge in group { backwards.push(edge) }
+                } else {
+                    queue.push(target)
+                }
+            }
+        }
+    }
+    for edge in backwards { a.reverse(edge) }
+}
+
+/// Layers under construction. ELK looks them up by position, but compares the numbers they got when they were added.
+pub struct Rows {
+    priv layers: Vec<Vec<NodeId>>
+    priv number: Vec<i64>
+    /// The layer of each node, by its index in the arena.
+    priv layer: Vec<Option<u64>>
+}
+
+pub fn Rows.new(size: u64) -> Rows {
+    let layer: Vec<Option<u64>> = Vec.filled(size, .None)
+    Rows { layers: [], number: [], layer: move layer }
+}
+
+pub fn Rows.add(mut r: Rows, number: i64) {
+    r.layers.push([])
+    r.number.push(number)
+}
+
+pub fn Rows.put(mut r: Rows, node: NodeId, layer: u64) {
+    if r.layer[node.i] is .Some(old) { r.layers[old] = [n for n in r.layers[old] if n != node] }
+    r.layer[node.i] = .Some(layer)
+    r.layers[layer].push(node)
+}
+
+pub fn Rows.number_of(r: Rows, node: NodeId) -> Option<i64> {
+    if r.layer[node.i] is .Some(layer) { .Some(r.number[layer]) } else { .None }
+}
+
+/// Removes empty layers. All edges have to lead to later ones.
+pub fn Rows.finish(move r: Rows, mut a: Arena, mut part: Part) fails { elk.Error } {
+    for node in part.nodes {
+        if r.layer[node.i].is_none() {
+            // ELK forgets northern and southern outer ports here. Others will stand in for them.
+            if a.nodes[node.i].kind == .External { continue }
+            // It also forgets these labels, but then it fails later or loses the edge.
+            fail elk.Error.InvalidGraph("This layering strategy finds no layer for the labels of some edge. Move them to its ends, or choose another strategy.")
+        }
+        for edge in a.outgoing(node) {
+            let target = a.target_node(edge)
+            if target != node && r.layer[target.i] is .Some(to) && r.layer[node.i] is .Some(from) && to <= from {
+                fail elk.Error.InvalidGraph("This layering strategy requires edges that follow the order of the nodes. The cycle breaking strategy MODEL_ORDER ensures that.")
+            }
+        }
+    }
+    set_layers(mut a, mut part, [layer.clone() for layer in r.layers if !layer.is_empty()])
+}
+
+priv fn nodes_in_order(a: Arena, part: Part) -> Vec<NodeId> fails { elk.Error } {
+    let nodes = [n for n in part.nodes if a.nodes[n.i].kind == .Normal]
+    if nodes.len() > 1 && nodes.any({ n => a.nodes[n.i].order.is_none() }) {
+        fail elk.Error.InvalidGraph("This layering strategy requires all nodes to have a model order.")
+    }
+    nodes.sort_by({ n, m => (a.nodes[n.i].order ?? 0).cmp(a.nodes[m.i].order ?? 0) })
+    nodes
+}
+
+/// The node before a label node.
+priv fn before_label(a: Arena, label: NodeId) -> NodeId fails { elk.Error } {
+    let edges = a.incoming(label)
+    if edges.is_empty() { fail elk.Error.InvalidGraph("This layering strategy cannot place labels next to the first layer.") }
+    a.source_node(edges[0])
+}
+
+/// `BreadthFirstModelOrderLayerer`: starts a new layer whenever a node has an edge from the current one. Labels go in
+/// between.
+priv fn layer_breadth_first(mut a: Arena, mut part: Part) fails { elk.Error } {
+    let rows = Rows.new(a.nodes.len())
+    rows.add(0)
+    let current = 0u64
+    let nodes = nodes_in_order(a, part)?
+    for k in 0..nodes.len() {
+        let sources = [a.source_node(e) for e in a.incoming(nodes[k])]
+        if k > 0 {
+            for source in sources {
+                let from = if a.nodes[source.i].kind == .Label { before_label(a, source)? } else { source }
+                if a.nodes[source.i].kind != .Label && a.nodes[source.i].kind != .Normal { continue }
+                if rows.layer[from.i] != .Some(current) { continue }
+                rows.add(0)
+                rows.add(0)
+                current += 2
+            }
+            for source in sources {
+                if a.nodes[source.i].kind == .Label && rows.layer[source.i].is_none() && current > 0 { rows.put(source, current - 1) }
+            }
+        }
+        rows.put(nodes[k], current)
+    }
+    rows.finish(mut a, mut part)?
+}
+
+/// `DepthFirstModelOrderLayerer`: puts nodes that follow each other in the input in a row, as far as edges connect them.
+priv struct Strips {
+    priv rows: Rows
+    /// Nodes whose layers may still move, and the layers they are meant for. ELK keeps the latter in a field that it
+    /// uses for other things before.
+    priv waiting: Vec<NodeId>
+    priv goal: Vec<i64>
+    priv furthest: i64
+    priv current: i64
+}
+
+priv fn Strips.row(s: Strips, layer: i64) -> u64 fails { elk.Error } {
+    if layer < 0 || layer >= s.rows.layers.len().to_i64() { fail elk.Error.InvalidGraph("This layering strategy finds no layer for some nodes.") }
+    layer.to_u64()
+}
+
+priv fn Strips.settle(mut s: Strips) fails { elk.Error } {
+    s.furthest = 0
+    for node in s.waiting.clone() {
+        let goal = s.goal[node.i]
+        if goal >= s.rows.layers.len().to_i64() {
+            s.rows.add(goal - 1)
+            s.rows.add(goal)
+        }
+        let row = s.row(goal)?
+        s.rows.put(node, row)
+    }
+    s.waiting.clear()
+}
+
+priv fn Strips.place(mut s: Strips, a: Arena, node: NodeId, layer: i64) fails { elk.Error } {
+    let row = s.rows.layers.len() + 1
+    if layer < s.rows.layers.len().to_i64() {
+        row = s.row(layer)?
+    } else {
+        s.rows.add(layer - 1)
+        s.rows.add(layer)
+    }
+    s.current = layer
+    s.rows.put(node, row)
+    for edge in a.incoming(node) {
+        let source = a.source_node(edge)
+        if a.nodes[source.i].kind == .Label && s.rows.layer[source.i].is_none() && row > 0 { s.rows.put(source, row - 1) }
+    }
+}
+
+/// `isConnectedToCurrentLayer`.
+priv fn Strips.goes_on(s: Strips, a: Arena, node: NodeId) -> bool fails { elk.Error } {
+    for edge in a.incoming(node) {
+        let from = a.source_node(edge)
+        if a.nodes[from.i].kind == .Label {
+            if s.waiting.is_empty() && a.incoming(from).is_empty() { continue }
+            from = before_label(a, from)?
+        } else if a.nodes[from.i].kind != .Normal {
+            continue
+        }
+        if s.waiting.is_empty() {
+            if s.rows.number_of(from) == .Some(s.current) { return true }
+        } else if s.goal[from.i] == s.current {
+            return true
+        }
+    }
+    false
+}
+
+/// `getMaxConnectedLayer`.
+priv fn Strips.last_before(s: Strips, a: Arena, node: NodeId, least: i64) -> i64 {
+    let last = least
+    for edge in a.incoming(node) {
+        if s.rows.number_of(a.source_node(edge)) is .Some(number) { last = std.num.max(last, number) }
+    }
+    last
+}
+
+priv fn layer_depth_first(mut a: Arena, mut part: Part, move marks: Vec<i64>) fails { elk.Error } {
+    let s = Strips { rows: Rows.new(a.nodes.len()), waiting: [], goal: move marks, furthest: 0, current: 0 }
+    while s.goal.len() < a.nodes.len() { s.goal.push(0) }
+    s.rows.add(0)
+    let nodes = nodes_in_order(a, part)?
+    for k in 0..nodes.len() {
+        let node = nodes[k]
+        if k == 0 {
+            s.rows.put(node, 0)
+            continue
+        }
+        if !s.goes_on(a, node)? {
+            // Another row begins.
+            s.settle()?
+            if a.incoming(node).is_empty() {
+                s.waiting.push(node)
+                s.goal[node.i] = 0
+                s.current = 0
+            } else {
+                let goal = s.last_before(a, node, 0) + 2
+                s.place(a, node, goal)?
+            }
+            continue
+        }
+        let last = s.last_before(a, node, s.current)
+        let goal = last + 2
+        if s.waiting.is_empty() {
+            s.place(a, node, goal)?
+        } else if last > s.current {
+            for other in s.waiting { s.goal[other.i] += last - s.furthest }
+            s.settle()?
+            s.place(a, node, goal)?
+        } else {
+            s.waiting.push(node)
+            s.goal[node.i] = goal
+            s.furthest = std.num.max(s.furthest, goal)
+            for edge in a.incoming(node) {
+                let source = a.source_node(edge)
+                if a.nodes[source.i].kind == .Label && s.rows.layer[source.i].is_none() {
+                    s.waiting.push(source)
+                    s.goal[source.i] = goal - 1
+                }
+            }
+            s.current = goal
+        }
+    }
+    s.settle()?
+    s.rows.finish(mut a, mut part)?
+}

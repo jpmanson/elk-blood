@@ -126,7 +126,7 @@ priv fn sides_of(a: Arena, part: Part) -> u64 {
 /// that would be in each other's way go to different groups, which are placed diagonally.
 priv fn combine_by_side(mut a: Arena, move parts: Vec<Part>, settings: Settings) -> Part {
     let whole = Part.new([])
-    let sides = [sides_of(a, part) for part in parts]
+    let sides = [part.sides for part in parts]
     let groups: Vec<Vec<u64>> = []
     for i in 0..parts.len() {
         let bad = conflicts(sides[i])

@@ -136,21 +136,38 @@ priv fn join_long_edges(mut a: Arena, mut part: Part) {
     for layer in 0..part.layers.len() {
         for node in part.layers[layer].clone() {
             if a.nodes[node.i].kind != .LongEdge { continue }
-            let into = a.incoming(node)
-            let out = a.outgoing(node)
-            // Edges at the same place in both lists belong together.
-            for k in 0..std.num.min(into.len(), out.len()) { join_edges(mut a, into[k], out[k]) }
+            join_at(mut a, node)
         }
         part.layers[layer] = [n for n in part.layers[layer] if a.nodes[n.i].kind != .LongEdge]
     }
 }
 
+/// `joinAt`: joins the edges that meet at the node. Those at the same place in the lists of its ports belong together.
+priv fn join_at(mut a: Arena, node: NodeId) {
+    for _ in 0..a.incoming(node).len() {
+        // An edge may lead back to the node, so the lists change on the way.
+        let into = a.incoming(node)
+        let out = a.outgoing(node)
+        if into.is_empty() || out.is_empty() { return }
+        join_edges(mut a, into[0], out[0])
+    }
+}
+
 /// Appends the second edge to the first, which takes its place at the target.
 priv fn join_edges(mut a: Arena, first: EdgeId, second: EdgeId) {
+    let old = a.edges[first.i].target
     let target = a.edges[second.i].target
-    for k in 0..a.ports[target.i].incoming.len() {
-        if a.ports[target.i].incoming[k] == second { a.ports[target.i].incoming[k] = first }
+    let place = a.ports[target.i].incoming.find_index({ e => e == second }) ?? 0
+    detach(mut a.ports[old.i].incoming, first)
+    let edges: Vec<EdgeId> = []
+    for edge in a.ports[target.i].incoming {
+        if edges.len() == place { edges.push(first) }
+        edges.push(edge)
     }
+    if edges.len() == place { edges.push(first) }
+    a.ports[target.i].incoming = [e for e in edges if e != second]
+    let source = a.edges[second.i].source
+    detach(mut a.ports[source.i].outgoing, second)
     a.edges[first.i].target = target
     for bend in a.edges[second.i].bends.clone() { a.edges[first.i].bends.push(bend) }
     for point in a.edges[second.i].junctions.clone() { a.edges[first.i].junctions.push(point) }

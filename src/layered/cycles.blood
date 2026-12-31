@@ -31,7 +31,23 @@ priv fn mark_node(mut o: Ordering, a: Arena, node: NodeId, mark: i64) {
     }
 }
 
-priv fn break_cycles(mut a: Arena, part: Part, mut random: elk.util.Random) {
+/// `CycleBreakingStrategy`: runs the one that the settings ask for.
+priv fn choose_directions(mut a: Arena, mut level: Level) fails { elk.Error } {
+    let settings = level.settings.clone()
+    match settings.cycles {
+        CYCLES_DEPTH_FIRST => break_cycles_depth_first(mut a, level.part)
+        CYCLES_INTERACTIVE => break_cycles_by_position(mut a, level.part, settings)
+        CYCLES_MODEL_ORDER => break_cycles_by_order(mut a, level.part, settings)
+        CYCLES_CONNECTIVITY => break_components(mut a, level.part, settings, false)?
+        CYCLES_NODE_TYPE => break_components(mut a, level.part, settings, true)?
+        CYCLES_DEPTH_FIRST_BY_ORDER => break_cycles_depth_first_by_order(mut a, level.part, settings)
+        CYCLES_BREADTH_FIRST_BY_ORDER => break_cycles_breadth_first_by_order(mut a, level.part, settings)
+        _ => break_cycles(mut a, level.part, settings, mut level.random)
+    }
+}
+
+/// With `GREEDY_MODEL_ORDER`, the order of the input decides where chance does with `GREEDY`.
+priv fn break_cycles(mut a: Arena, part: Part, settings: Settings, mut random: elk.util.Random) {
     let size = a.nodes.len()
     let o = Ordering {
         incoming: Vec.filled(size, 0i64), outgoing: Vec.filled(size, 0i64), mark: Vec.filled(size, 0i64)
@@ -76,7 +92,8 @@ priv fn break_cycles(mut a: Arena, part: Part, mut random: elk.util.Random) {
             }
             if surplus == best { candidates.push(node) }
         }
-        let chosen = candidates[random.next_int_below(candidates.len().to_i32()).to_u64()]
+        let known: Option<NodeId> = if settings.cycles == CYCLES_GREEDY_MODEL_ORDER { earliest(a, part, candidates, settings) } else { .None }
+        let chosen = known ?? candidates[random.next_int_below(candidates.len().to_i32()).to_u64()]
         mark_node(mut o, a, chosen, next_left)
         next_left += 1
         left -= 1
@@ -95,13 +112,18 @@ priv fn break_cycles(mut a: Arena, part: Part, mut random: elk.util.Random) {
     }
 }
 
-/// `DepthFirstCycleBreaker`: reverses the edges that lead back to a node on the path to them.
+/// `DepthFirstCycleBreaker`.
 priv fn break_cycles_depth_first(mut a: Arena, part: Part) {
+    let starts = [n for n in part.nodes if a.incoming(n).is_empty()]
+    for node in part.nodes { starts.push(node) }
+    turn_back_edges(mut a, starts)
+}
+
+/// Searches depth first, and reverses the edges that lead back to a node on the path to them.
+priv fn turn_back_edges(mut a: Arena, starts: Vec<NodeId>) {
     let visited = Vec.filled(a.nodes.len(), false)
     let active = Vec.filled(a.nodes.len(), false)
     let backwards: Vec<EdgeId> = []
-    let starts = [n for n in part.nodes if a.incoming(n).is_empty()]
-    for node in part.nodes { starts.push(node) }
     for start in starts {
         if visited[start.i] { continue }
         visited[start.i] = true

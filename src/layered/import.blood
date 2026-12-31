@@ -51,13 +51,23 @@ priv fn import_graph(mut g: elk.graph.Graph, parent: elk.graph.NodeId, nested: b
 
     let queue = g.nodes[parent.i].children.clone()
     let next = 0u64
+    let ordered = 0i64
+    let groups: Set<i64> = Set.new()
     while next < queue.len() {
         let child = queue[next]
         next += 1
-        if g.nodes[child.i].props.flag(elk.options.NO_LAYOUT) { continue }
+        let skipped = g.nodes[child.i].props.flag(elk.options.NO_LAYOUT)
+        let place: Option<i64> = .None
+        if (nested || !skipped) && !g.nodes[child.i].props.flag(NO_ORDER) && g.nodes[child.i].parent is .Some(around) && follows_order(g.nodes[around.i].props) {
+            place = .Some(ordered)
+            ordered += 1
+            if g.nodes[child.i].props.has(CYCLE_GROUP) { groups.insert(g.nodes[child.i].props.int(CYCLE_GROUP, 0)) }
+        }
+        if skipped { continue }
         let inner: Option<u64> = .None
         if nested && !g.nodes[child.i].children.is_empty() && joins_layout(g, child) {
             let level = open_level(g, child, .Some(direction))?
+            refuse_nested_order(level.settings, g.nodes[child.i].id)?
             if elk.core.node_box(g, child).constraints != 0 { settle_port_sides(mut g, child, level.freedom, direction) }
             level.minimum = least_graph_size(g, child)?
             inner = .Some(all.levels.len())
@@ -66,13 +76,27 @@ priv fn import_graph(mut g: elk.graph.Graph, parent: elk.graph.NodeId, nested: b
         }
         let level = all.level_inside(g.nodes[child.i].parent)
         let node = import_node(mut all, g, child, level)?
+        all.arena.nodes[node.i].order = place
+        all.arena.nodes[node.i].cycle_group = g.nodes[child.i].props.int(CYCLE_GROUP, 0)
         if inner is .Some(k) {
             all.arena.nodes[node.i].nested = inner
             all.levels[k].parent = .Some(node)
         }
     }
+    all.levels[0].settings.ordered_nodes = ordered
+    all.levels[0].settings.ordered_groups = groups.len().to_i64()
     if nested { import_all_edges(mut all, g, parent)? } else { import_flat_edges(mut all, g, parent)? }
     all
+}
+
+/// `ensureNoModelOrderStrategies`.
+priv fn refuse_nested_order(settings: Settings, owner: str) fails { elk.Error } {
+    let refused = match settings.cycles {
+        CYCLES_MODEL_ORDER | CYCLES_GREEDY_MODEL_ORDER | CYCLES_CONNECTIVITY | CYCLES_NODE_TYPE => true
+        CYCLES_DEPTH_FIRST_BY_ORDER | CYCLES_BREADTH_FIRST_BY_ORDER => settings.group_order == GROUPS_ENFORCED
+        _ => false
+    }
+    if refused { fail elk.Error.InvalidGraph("This cycle breaking strategy does not work for graphs inside others (on '$owner').") }
 }
 
 /// Whether the node's children are laid out along with the node.

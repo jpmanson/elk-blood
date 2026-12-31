@@ -182,3 +182,93 @@ test "layered gives LAST_SEPARATE nodes a layer of their own" {
 test "STRETCH_WIDTH refuses nodes without a size instead of running forever" {
     assert failure(r#"{"id":"r","layoutOptions":{"elk.layered.layering.strategy":"STRETCH_WIDTH"},"children":[{"id":"a","width":10,"height":10},{"id":"b"}],"edges":[{"id":"1","sources":["a"],"targets":["b"]}]}"#).starts_with("Error.InvalidGraph")
 }
+
+test "layered follows the order of the nodes with MODEL_ORDER and DF_MODEL_ORDER" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.cycleBreaking.strategy":"MODEL_ORDER","elk.layered.layering.strategy":"DF_MODEL_ORDER"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"bc","sources":["b"],"targets":["c"]},{"id":"ca","sources":["c"],"targets":["a"]},{"id":"cd","sources":["c"],"targets":["d"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"ec","sources":["e"],"targets":["c"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"fb","sources":["f"],"targets":["b"]}]}"#)?)?
+    assert at(out, "width")? == 304.0
+    assert at(out, "height")? == 85.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 46.333333333333336
+    assert at(out, "children/1/x")? == 62.0
+    assert at(out, "children/1/y")? == 12.0
+    assert at(out, "children/2/x")? == 112.0
+    assert at(out, "children/2/y")? == 33.0
+    assert at(out, "children/3/x")? == 162.0
+    assert at(out, "children/3/y")? == 49.66666666666667
+    assert at(out, "children/4/x")? == 212.0
+    assert at(out, "children/4/y")? == 39.66666666666667
+    assert at(out, "children/5/x")? == 262.0
+    assert at(out, "children/5/y")? == 28.0
+}
+
+test "layered follows the order of the nodes with MODEL_ORDER and BF_MODEL_ORDER" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.cycleBreaking.strategy":"MODEL_ORDER","elk.layered.layering.strategy":"BF_MODEL_ORDER"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"bc","sources":["b"],"targets":["c"]},{"id":"ca","sources":["c"],"targets":["a"]},{"id":"cd","sources":["c"],"targets":["d"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"ec","sources":["e"],"targets":["c"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"fb","sources":["f"],"targets":["b"]}]}"#)?)?
+    assert at(out, "width")? == 304.0
+    assert at(out, "height")? == 85.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 46.333333333333336
+    assert at(out, "children/1/x")? == 62.0
+    assert at(out, "children/1/y")? == 12.0
+    assert at(out, "children/2/x")? == 112.0
+    assert at(out, "children/2/y")? == 33.0
+    assert at(out, "children/3/x")? == 162.0
+    assert at(out, "children/3/y")? == 49.66666666666667
+    assert at(out, "children/4/x")? == 212.0
+    assert at(out, "children/4/y")? == 39.66666666666667
+    assert at(out, "children/5/x")? == 262.0
+    assert at(out, "children/5/y")? == 28.0
+}
+
+test "layered breaks cycles by connectivity with SCC_CONNECTIVITY" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.cycleBreaking.strategy":"SCC_CONNECTIVITY"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"bc","sources":["b"],"targets":["c"]},{"id":"ca","sources":["c"],"targets":["a"]},{"id":"cd","sources":["c"],"targets":["d"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"ec","sources":["e"],"targets":["c"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"fb","sources":["f"],"targets":["b"]}]}"#)?)?
+    assert at(out, "width")? == 304.0
+    assert at(out, "height")? == 85.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 46.333333333333336
+    assert at(out, "children/1/x")? == 62.0
+    assert at(out, "children/1/y")? == 12.0
+    assert at(out, "children/2/x")? == 112.0
+    assert at(out, "children/2/y")? == 33.0
+    assert at(out, "children/3/x")? == 162.0
+    assert at(out, "children/3/y")? == 49.66666666666667
+    assert at(out, "children/4/x")? == 212.0
+    assert at(out, "children/4/y")? == 39.66666666666667
+    assert at(out, "children/5/x")? == 262.0
+    assert at(out, "children/5/y")? == 28.0
+}
+
+test "layered breaks cycles breadth first with BFS_NODE_ORDER" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.cycleBreaking.strategy":"BFS_NODE_ORDER"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"bc","sources":["b"],"targets":["c"]},{"id":"ca","sources":["c"],"targets":["a"]},{"id":"cd","sources":["c"],"targets":["d"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"ec","sources":["e"],"targets":["c"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"fb","sources":["f"],"targets":["b"]}]}"#)?)?
+    assert at(out, "width")? == 304.0
+    assert at(out, "height")? == 85.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 46.333333333333336
+    assert at(out, "children/1/x")? == 62.0
+    assert at(out, "children/1/y")? == 12.0
+    assert at(out, "children/2/x")? == 112.0
+    assert at(out, "children/2/y")? == 33.0
+    assert at(out, "children/3/x")? == 162.0
+    assert at(out, "children/3/y")? == 49.66666666666667
+    assert at(out, "children/4/x")? == 212.0
+    assert at(out, "children/4/y")? == 39.66666666666667
+    assert at(out, "children/5/x")? == 262.0
+    assert at(out, "children/5/y")? == 28.0
+}
+
+test "layered keeps nodes near their positions with INTERACTIVE" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.cycleBreaking.strategy":"INTERACTIVE","elk.layered.layering.strategy":"INTERACTIVE"},"children":[{"id":"a","x":0,"y":0,"width":30,"height":20},{"id":"b","x":120,"y":0,"width":30,"height":30},{"id":"c","x":60,"y":0,"width":30,"height":40},{"id":"d","x":180,"y":0,"width":30,"height":20},{"id":"e","x":60,"y":0,"width":30,"height":30},{"id":"f","x":240,"y":0,"width":30,"height":40}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"bc","sources":["b"],"targets":["c"]},{"id":"ca","sources":["c"],"targets":["a"]},{"id":"cd","sources":["c"],"targets":["d"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"ec","sources":["e"],"targets":["c"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"fb","sources":["f"],"targets":["b"]}]}"#)?)?
+    assert at(out, "width")? == 254.0
+    assert at(out, "height")? == 120.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 84.66666666666667
+    assert at(out, "children/1/x")? == 162.0
+    assert at(out, "children/1/y")? == 78.0
+    assert at(out, "children/2/x")? == 112.0
+    assert at(out, "children/2/y")? == 38.0
+    assert at(out, "children/3/x")? == 162.0
+    assert at(out, "children/3/y")? == 38.0
+    assert at(out, "children/4/x")? == 62.0
+    assert at(out, "children/4/y")? == 12.0
+    assert at(out, "children/5/x")? == 212.0
+    assert at(out, "children/5/y")? == 66.33333333333334
+}
