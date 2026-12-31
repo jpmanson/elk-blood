@@ -1,0 +1,82 @@
+/// `HighDegreeNodeLayeringProcessor`: gives the trees next to nodes with many edges layers of their own.
+namespace elk.layered
+
+priv struct TreeSearch { priv limit: i64, priv height: i64 }
+
+/// The trees on one side of a node, and the height of the highest.
+priv struct Trees { priv roots: Vec<NodeId>, priv height: u64 }
+
+/// `into`: the edges that enter the node, or those that leave it.
+priv fn edges_towards(a: Arena, node: NodeId, into: bool) -> Vec<EdgeId> { if into { a.incoming(node) } else { a.outgoing(node) } }
+
+priv fn layer_trees(mut a: Arena, mut part: Part, settings: Settings) {
+    let search = TreeSearch {
+        limit: settings.high_degree_limit
+        height: if settings.high_degree_trees == 0 { std.i32.MAX.to_i64() } else { settings.high_degree_trees }
+    }
+    // While layers are added, nodes know their layer by its place in `lists`, and `order` says where that goes.
+    let lists = part.layers.clone()
+    let order: Vec<u64> = []
+    for layer in 0..part.layers.len() {
+        let before: Vec<Trees> = []
+        let after: Vec<Trees> = []
+        for node in lists[layer] {
+            if a.connected(node).len().to_i64() < search.limit { continue }
+            before.push(search.trees(a, node, true))
+            after.push(search.trees(a, node, false))
+        }
+        let near = move_trees(mut a, mut lists, before, true)
+        for k in 0..near.len() { order.push(near[near.len() - 1 - k]) }
+        order.push(layer)
+        for added in move_trees(mut a, mut lists, after, false) { order.push(added) }
+    }
+    part.layers = [lists[k].clone() for k in order if !lists[k].is_empty()]
+    renumber_layers(mut a, part)
+}
+
+/// Moves the trees to new layers, and returns those, the one next to the roots' neighbours first.
+priv fn move_trees(mut a: Arena, mut lists: Vec<Vec<NodeId>>, sides: Vec<Trees>, into: bool) -> Vec<u64> {
+    let highest = 0u64
+    for trees in sides { highest = std.num.max(highest, trees.height) }
+    let added: Vec<u64> = []
+    for _ in 0..highest {
+        added.push(lists.len())
+        lists.push([])
+    }
+    for trees in sides { for root in trees.roots { move_tree(mut a, mut lists, root, into, added, 0) } }
+    added
+}
+
+priv fn move_tree(mut a: Arena, mut lists: Vec<Vec<NodeId>>, root: NodeId, into: bool, added: Vec<u64>, depth: u64) {
+    let old = a.nodes[root.i].layer
+    if lists[old].find_index({ n => n == root }) is .Some(k) { let _ = lists[old].try_remove(k) }
+    a.nodes[root.i].layer = added[depth]
+    lists[added[depth]].push(root)
+    for edge in edges_towards(a, root, into) { move_tree(mut a, mut lists, a.opposite(edge, root), into, added, depth + 1) }
+}
+
+pub fn TreeSearch.trees(s: TreeSearch, a: Arena, node: NodeId, into: bool) -> Trees {
+    let found = Trees { roots: [], height: 0 }
+    for edge in edges_towards(a, node, into) {
+        let root = a.opposite(edge, node)
+        if s.height_of(a, root, into) is .Some(height) {
+            found.roots.push(root)
+            found.height = std.num.max(found.height, height)
+        }
+    }
+    found
+}
+
+/// `isTreeRoot`: the height of the tree that starts at the node, if it is one that may be moved.
+pub fn TreeSearch.height_of(s: TreeSearch, a: Arena, root: NodeId, into: bool) -> Option<u64> {
+    let parents = edges_towards(a, root, !into)
+    for edge in parents { if a.opposite(edge, root) != a.opposite(parents[0], root) { return .None } }
+    if a.connected(root).len().to_i64() >= s.limit { return .None }
+    let height = 0u64
+    for edge in edges_towards(a, root, into) {
+        let .Some(below) = s.height_of(a, a.opposite(edge, root), into) else { return .None }
+        height = std.num.max(height, below)
+        if height.to_i64() > s.height - 1 { return .None }
+    }
+    .Some(height + 1)
+}

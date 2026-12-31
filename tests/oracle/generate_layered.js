@@ -10,6 +10,7 @@
 // STRATEGIES=order adds those that depend on the order of the nodes or on their positions instead.
 // STRATEGIES=place adds those that place nodes within their layers instead.
 // ROUTING=polyline or splines draws most edges that way. It goes along with all of the above.
+// EXTRAS=1 adds options that merge edges, keep feedback edges on their side, group nodes or change layers afterwards.
 // DENSE=1 prints equally sized, densely connected rows of nodes instead. Their edges often need split segments.
 const count = +(process.argv[2] ?? 1000);
 let state = +(process.argv[3] ?? 1);
@@ -39,6 +40,7 @@ const withStrategies = !!process.env.STRATEGIES;
 const byPlace = process.env.STRATEGIES === 'place';
 const byOrder = process.env.STRATEGIES === 'order';
 const routing = process.env.ROUTING;
+const withExtras = !!process.env.EXTRAS;
 const withLoops = !!process.env.LOOPS;
 const withEdgeLabels = !!process.env.EDGE_LABELS;
 const strategies = ['MEDIAN_LAYER', 'TAIL_LAYER', 'HEAD_LAYER', 'SPACE_EFFICIENT_LAYER', 'WIDEST_LAYER', 'CENTER_LAYER'];
@@ -147,6 +149,7 @@ function options() {
     if (chance(0.2)) o['elk.layered.edgeRouting.splines.sloppy.layerSpacingFactor'] = next();
     if (chance(0.2)) o['elk.layered.unnecessaryBendpoints'] = chance(0.8);
   }
+  if (withExtras) extraOptions(o);
   if (withStrategies) {
     delete o['elk.nodeSize.fixedGraphSize'];
     if (byOrder) return orderOptions(o);
@@ -158,6 +161,20 @@ function options() {
     if (chance(0.5)) o['elk.layered.layering.minWidth.upperLayerEstimationScalingFactor'] = int(-1, 4);
   }
   return o;
+}
+/** Options that merge edges, keep feedback edges on their side, group nodes or change layers afterwards. */
+function extraOptions(o) {
+  if (chance(0.3)) o['elk.layered.mergeEdges'] = chance(0.9);
+  if (chance(0.25)) o['elk.layered.feedbackEdges'] = chance(0.9);
+  if (chance(0.3)) o['elk.partitioning.activate'] = chance(0.9);
+  if (chance(0.4)) o['elk.layered.layering.nodePromotion.strategy'] = pick(['NONE', 'NIKOLOV', 'NIKOLOV_PIXEL', 'NIKOLOV_IMPROVED', 'NIKOLOV_IMPROVED_PIXEL',
+    'DUMMYNODE_PERCENTAGE', 'NODECOUNT_PERCENTAGE', 'NO_BOUNDARY', 'MODEL_ORDER_LEFT_TO_RIGHT', 'MODEL_ORDER_RIGHT_TO_LEFT']);
+  if (chance(0.3)) o['elk.layered.layering.nodePromotion.maxIterations'] = int(0, 100);
+  if (chance(0.3)) {
+    o['elk.layered.highDegreeNodes.treatment'] = chance(0.9);
+    if (chance(0.9)) o['elk.layered.highDegreeNodes.threshold'] = int(1, 6);
+    if (chance(0.5)) o['elk.layered.highDegreeNodes.treeHeight'] = int(0, 4);
+  }
 }
 /** Strategies that follow the order of the nodes, or start from their positions. */
 function orderOptions(o) {
@@ -206,6 +223,7 @@ function graph(n) {
       if (priorities && chance(0.3)) o['elk.priority'] = int(-2, 5);
       if (skips && chance(0.1)) o['elk.noLayout'] = true;
       if (ruled && chance(0.2)) o['elk.layered.layering.layerConstraint'] = pick(['NONE', 'FIRST', 'FIRST_SEPARATE', 'LAST', 'LAST_SEPARATE']);
+      if (withExtras && chance(0.5)) o['elk.partitioning.partition'] = int(0, 3);
       if (byPlace) {
         if (chance(0.2)) o['elk.layered.nodePlacement.networkSimplex.nodeFlexibility'] = pick(['NONE', 'PORT_POSITION', 'NODE_SIZE_WHERE_SPACE_PERMITS', 'NODE_SIZE']);
         child.x = int(0, 60) * 10; child.y = int(0, 300);

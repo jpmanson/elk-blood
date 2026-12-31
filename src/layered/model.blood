@@ -27,6 +27,9 @@ pub fn PortFreedom.fixes_order(f: PortFreedom) -> bool { f != .Free && f != .Sid
 /// either end of the graph.
 @derive(Copy, Eq) pub enum LayerRule { Anywhere, First, Before, Last, After }
 
+/// `INPUT_COLLECT` and `OUTPUT_COLLECT`.
+@derive(Copy, Eq) pub enum Collects { Nothing, Incoming, Outgoing }
+
 /// `InLayerConstraint`.
 @derive(Copy, Eq) pub enum EndOfLayer { Neither, Top, Bottom }
 
@@ -98,6 +101,8 @@ pub struct Node {
     pub cycle_group: i64
     /// What placement may change about the node, if it does not say the same as the graph.
     pub flexibility: Option<u64>
+    /// `PARTITIONING_PARTITION`: nodes with a lower number come first.
+    pub partition: Option<i64>
 }
 
 pub struct Port {
@@ -124,6 +129,8 @@ pub struct Port {
     pub stands_for: Option<PortId>
     /// `SPLINE_NS_PORT_Y_COORD`: the height at which splines turn to this northern or southern port.
     pub turn: Option<f64>
+    /// Whether the port gathers edges that had none.
+    pub collects: Collects
     /// Whether a self loop starts or ends here.
     pub looped: bool
     /// Whether edges lead from here into the node, and the `External` node that they end at there.
@@ -197,7 +204,7 @@ pub fn Arena.new() -> Arena { Arena { nodes: [], ports: [], edges: [], labels: [
 
 pub fn Arena.add_node(mut a: Arena, kind: Kind, origin: Option<elk.graph.NodeId>, size: elk.graph.Point) -> NodeId {
     let node = NodeId { i: a.nodes.len() }
-    a.nodes.push(Node { kind, origin, at: elk.graph.Point {}, size, margin: elk.options.Spacing {}, labels: [], label_placement: 0, minimum: elk.graph.Point {}, ports: [], freedom: .Free, layer: 0, priority: 0, unit: .None, before: [], companions: [], alignment: .None, line_source: .None, line_target: .None, line_has_labels: false, before_label: false, carries: .None, label_side: .Below, external: External {}, rule: .None, level: 0, nested: .None, compound: false, order: .None, cycle_group: 0, flexibility: .None })
+    a.nodes.push(Node { kind, origin, at: elk.graph.Point {}, size, margin: elk.options.Spacing {}, labels: [], label_placement: 0, minimum: elk.graph.Point {}, ports: [], freedom: .Free, layer: 0, priority: 0, unit: .None, before: [], companions: [], alignment: .None, line_source: .None, line_target: .None, line_has_labels: false, before_label: false, carries: .None, label_side: .Below, external: External {}, rule: .None, level: 0, nested: .None, compound: false, order: .None, cycle_group: 0, flexibility: .None, partition: .None })
     node
 }
 
@@ -219,7 +226,7 @@ pub fn Arena.add_port(mut a: Arena, node: NodeId, side: elk.options.PortSide) ->
     let port = PortId { i: a.ports.len() }
     let dot = elk.graph.Point {}
     a.ports.push(Port {
-        origin: .None, node, labels: [], at: dot, size: dot, side, anchor: dot, anchor_given: false, dummy: .None, stands_for: .None, turn: .None, looped: false
+        origin: .None, node, labels: [], at: dot, size: dot, side, anchor: dot, anchor_given: false, dummy: .None, stands_for: .None, turn: .None, collects: .Nothing, looped: false
         inside: false, inner: .None, leads_out: true
         offset: .None, ratio: 0.0, index: .None, incoming: [], outgoing: []
     })
@@ -274,6 +281,40 @@ pub fn Arena.set_source(mut a: Arena, edge: EdgeId, port: PortId) {
 
 /// `LEdge.reverse`.
 pub fn Arena.reverse(mut a: Arena, edge: EdgeId) {
+    let source = a.edges[edge.i].source
+    let target = a.edges[edge.i].target
+    a.reverse_between_ports(edge)
+    if a.ports[target.i].collects == .Incoming {
+        detach(mut a.ports[target.i].outgoing, edge)
+        let other = a.collector(a.ports[target.i].node, .Outgoing, .East)
+        a.edges[edge.i].source = other
+        a.ports[other.i].outgoing.push(edge)
+    }
+    if a.ports[source.i].collects == .Outgoing {
+        detach(mut a.ports[source.i].incoming, edge)
+        let other = a.collector(a.ports[source.i].node, .Incoming, .West)
+        a.edges[edge.i].target = other
+        a.ports[other.i].incoming.push(edge)
+    }
+}
+
+/// `LGraphUtil.provideCollectorPort`: the port that gathers the node's edges in one direction.
+pub fn Arena.collector(mut a: Arena, node: NodeId, collects: Collects, side: elk.options.PortSide) -> PortId {
+    for port in a.nodes[node.i].ports { if a.ports[port.i].collects == collects { return port } }
+    let port = a.add_port(node, side)
+    let size = a.nodes[node.i].size
+    a.ports[port.i].collects = collects
+    a.ports[port.i].at = match side {
+        .North => elk.graph.Point { x: size.x / 2.0, y: 0.0 }
+        .East => elk.graph.Point { x: size.x, y: size.y / 2.0 }
+        .South => elk.graph.Point { x: size.x / 2.0, y: size.y }
+        _ => elk.graph.Point { x: 0.0, y: size.y / 2.0 }
+    }
+    port
+}
+
+/// Reverses the edge without moving it to other ports.
+pub fn Arena.reverse_between_ports(mut a: Arena, edge: EdgeId) {
     let source = a.edges[edge.i].source
     let target = a.edges[edge.i].target
     detach(mut a.ports[source.i].outgoing, edge)

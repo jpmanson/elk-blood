@@ -108,7 +108,7 @@ priv fn break_components(mut a: Arena, part: Part, settings: Settings, by_type: 
                 for edge in out { if component.contains(a.target_node(edge)) { backwards.push(edge) } }
             }
         }
-        for edge in backwards { a.reverse(edge) }
+        for edge in backwards { a.reverse_between_ports(edge) }
     }
 }
 

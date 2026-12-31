@@ -1,4 +1,4 @@
-// elkjs without three bugs that would hide everything else. Each patch has to find its place in the source.
+// elkjs without six bugs that would hide everything else. Each patch has to find its place in the source.
 const fs = require('fs'), Module = require('module'), ELK = require('elkjs/lib/elk-api.js').default;
 const file = require.resolve('elkjs/lib/elk-worker.js');
 const patches = [
@@ -11,6 +11,25 @@ const patches = [
   [/this\$static\.portSidesCached \|\| (?=\$findPortIndices)/, 1, () => ''],
   // NetworkSimplexPlacer takes the numbers of nodes inside a northern or southern port for those of its own nodes.
   [/!!other && (?=\$create_1.*nodeReps\[other\.id_0\])/, 2, found => `${found}(this$static.nodeReps[other.id_0] || {}).origin_0 === other && `],
+  // NodePromotion can move nodes on forever if edges contradict the order of the input. It only stops after 127 layers,
+  // where equal numbers are no longer the same object, and leaves all nodes in one layer.
+  [/oldLayerId = castTo\(\$getKey_0\(this\$static\.biLayerMap, node\), 14\)\.value_0;/, 1, found => `${found}
+  if (Math.abs(oldLayerId) > 120) throw new Error('node promotion does not end');`],
+  // PartitionMidprocessor connects partitions even if that closes a cycle, and then layering may never end.
+  [/\$connectNodes\(castTo\(\$get\(partitionToNodesMap, firstId\)[^\n]*\n[^\n]*\n  \}/, 1, found => `${found}
+  const state = new Map(), visit = node => {
+    if (state.get(node) === 1) throw new Error('partitions close a cycle');
+    if (state.has(node)) return;
+    state.set(node, 1);
+    for (const port of node.ports.array) for (const edge of port.outgoingEdges.array) visit(edge.target.owner);
+    state.set(node, 2);
+  };
+  lGraph.layerlessNodes.array.forEach(visit);`],
+  // NodePromotion may never end either if a node is connected to one that has no layer, as BF_MODEL_ORDER can leave them.
+  [/progressMonitor\.begin\('Node promotion heuristic', 1\);/, 1, found => `${found}
+  for (const layer of layeredGraph.layers.array) for (const node of layer.nodes.array) for (const port of node.ports.array)
+    for (const edge of [...port.incomingEdges.array, ...port.outgoingEdges.array])
+      if (!edge.source.owner.layer || !edge.target.owner.layer) throw new Error('a node has no layer to be promoted from');`],
 ];
 let source = fs.readFileSync(file, 'utf8');
 for (const [place, times, change] of patches) {

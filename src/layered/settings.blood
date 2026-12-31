@@ -50,6 +50,15 @@ priv const DAMPENING: str = "org.eclipse.elk.layered.nodePlacement.linearSegment
 priv const NODE_FLEXIBILITY: str = "org.eclipse.elk.layered.nodePlacement.networkSimplex.nodeFlexibility"
 priv const DEFAULT_FLEXIBILITY: str = "org.eclipse.elk.layered.nodePlacement.networkSimplex.nodeFlexibility.default"
 priv const PLACEMENT_AGAIN: str = "org.eclipse.elk.layered.nodePlacement.networkSimplex.nodeFlexibility.recomputeNodePlacement"
+priv const MERGE_EDGES: str = "org.eclipse.elk.layered.mergeEdges"
+priv const FEEDBACK_EDGES: str = "org.eclipse.elk.layered.feedbackEdges"
+priv const PARTITIONING: str = "org.eclipse.elk.partitioning.activate"
+priv const PARTITION: str = "org.eclipse.elk.partitioning.partition"
+priv const PROMOTION: str = "org.eclipse.elk.layered.layering.nodePromotion.strategy"
+priv const PROMOTION_LIMIT: str = "org.eclipse.elk.layered.layering.nodePromotion.maxIterations"
+priv const HIGH_DEGREE: str = "org.eclipse.elk.layered.highDegreeNodes.treatment"
+priv const HIGH_DEGREE_LIMIT: str = "org.eclipse.elk.layered.highDegreeNodes.threshold"
+priv const HIGH_DEGREE_TREES: str = "org.eclipse.elk.layered.highDegreeNodes.treeHeight"
 priv const PRIORITY: str = "org.eclipse.elk.priority"
 
 /// Java's `1.6f`, widened to double.
@@ -65,7 +74,6 @@ org.eclipse.elk.hypernode false
 org.eclipse.elk.insideSelfLoops.activate false
 org.eclipse.elk.interactive false
 org.eclipse.elk.interactiveLayout false
-org.eclipse.elk.partitioning.activate false
 org.eclipse.elk.spacing.individual -
 org.eclipse.elk.spacing.portsSurrounding -
 org.eclipse.elk.layered.allowNonFlowPortsToSwitchSides false
@@ -78,16 +86,19 @@ org.eclipse.elk.layered.crossingMinimization.greedySwitchHierarchical.type OFF
 org.eclipse.elk.layered.crossingMinimization.semiInteractive false
 org.eclipse.elk.layered.crossingMinimization.strategy LAYER_SWEEP
 org.eclipse.elk.layered.directionCongruency READING_DIRECTION
-org.eclipse.elk.layered.feedbackEdges false
 org.eclipse.elk.layered.generatePositionAndLayerIds false
-org.eclipse.elk.layered.highDegreeNodes.treatment false
 org.eclipse.elk.layered.layerUnzipping.strategy NONE
-org.eclipse.elk.layered.layering.nodePromotion.strategy NONE
-org.eclipse.elk.layered.mergeEdges false
 org.eclipse.elk.layered.wrapping.strategy OFF
 """
 
 priv const HANDLED: str = """
+org.eclipse.elk.layered.mergeEdges
+org.eclipse.elk.layered.feedbackEdges
+org.eclipse.elk.layered.layering.nodePromotion.strategy
+org.eclipse.elk.layered.layering.nodePromotion.maxIterations
+org.eclipse.elk.layered.highDegreeNodes.treatment
+org.eclipse.elk.layered.highDegreeNodes.threshold
+org.eclipse.elk.layered.highDegreeNodes.treeHeight
 org.eclipse.elk.layered.unnecessaryBendpoints
 org.eclipse.elk.layered.edgeRouting.polyline.slopedEdgeZoneWidth
 org.eclipse.elk.layered.edgeRouting.splines.mode
@@ -242,6 +253,16 @@ pub struct Settings {
     priv sloppy_spacing: f64
     /// Whether long edges get a bend in every layer.
     priv extra_bends: bool
+    /// Whether edges that end at a node share a port, and whether ports get their sides before cycles are broken.
+    priv merge_edges: bool
+    priv feedback: bool
+    priv partitioned: bool
+    priv promotion: u64
+    priv promotion_limit: i64
+    /// Whether trees next to nodes with so many edges get layers of their own, and up to which height.
+    priv high_degree: bool
+    priv high_degree_limit: i64
+    priv high_degree_trees: i64
 }
 
 priv fn read_settings(props: elk.options.Props, owner: str) -> Settings fails { elk.Error } {
@@ -300,6 +321,10 @@ priv fn read_settings(props: elk.options.Props, owner: str) -> Settings fails { 
         dampening: props.double(DAMPENING, 0.3)
         flexibility: props.ordinal(DEFAULT_FLEXIBILITY)
         routing, slope_zone: props.double(SLOPE_ZONE, 2.0), extra_bends: props.flag(EXTRA_BENDS)
+        merge_edges: props.flag(MERGE_EDGES), feedback: props.flag(FEEDBACK_EDGES), partitioned: props.flag(PARTITIONING)
+        promotion: props.ordinal(PROMOTION), promotion_limit: props.int(PROMOTION_LIMIT, 0)
+        high_degree: props.flag(HIGH_DEGREE), high_degree_limit: props.int(HIGH_DEGREE_LIMIT, 16)
+        high_degree_trees: props.int(HIGH_DEGREE_TREES, 5)
         spline_mode: if props.has(SPLINE_MODE) { props.ordinal(SPLINE_MODE) } else { SLOPPY }
         sloppy_spacing: props.double(SLOPPY_SPACING, 0.2)
         port_labels: 0, port_label_group: true, size_for_port_labels: false
@@ -328,5 +353,5 @@ pub fn Settings.kind_gap(s: Settings, a: Kind, b: Kind) -> f64 {
 
 /// `needsModelOrderBasedOnParent`: whether the places of the node's children in the input matter.
 priv fn follows_order(props: elk.options.Props) -> bool {
-    props.ordinal(CYCLE_BREAKING) >= CYCLES_MODEL_ORDER || props.ordinal(LAYERING) >= LAYERS_BREADTH_FIRST
+    props.ordinal(CYCLE_BREAKING) >= CYCLES_MODEL_ORDER || props.ordinal(PROMOTION) >= PROMOTE_LEFT_TO_RIGHT || props.ordinal(LAYERING) >= LAYERS_BREADTH_FIRST
 }

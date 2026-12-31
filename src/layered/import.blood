@@ -69,6 +69,8 @@ priv fn import_graph(mut g: elk.graph.Graph, parent: elk.graph.NodeId, nested: b
             let level = open_level(g, child, .Some(direction))?
             refuse_nested_order(level.settings, g.nodes[child.i].id)?
             if elk.core.node_box(g, child).constraints != 0 { settle_port_sides(mut g, child, level.freedom, direction) }
+            // Only the outermost graph is partitioned.
+            level.settings.partitioned = false
             level.minimum = least_graph_size(g, child)?
             inner = .Some(all.levels.len())
             all.levels.push(move level)
@@ -135,6 +137,7 @@ priv fn import_node(mut all: Imported, g: elk.graph.Graph, child: elk.graph.Node
         })
     }
     if props.has(NODE_FLEXIBILITY) { all.arena.nodes[node.i].flexibility = .Some(props.ordinal(NODE_FLEXIBILITY)) }
+    if props.has(PARTITION) { all.arena.nodes[node.i].partition = .Some(props.int(PARTITION, 0)) }
     let freedom = port_freedom(props)
     all.arena.nodes[node.i].freedom = freedom
     if freedom != .Free { all.levels[level].fixed_ports = true }
@@ -237,7 +240,7 @@ priv fn import_edge(mut all: Imported, g: elk.graph.Graph, input: elk.graph.Edge
         }
         let own = if k == 0 { level } else { all.arena.nodes[nodes[k].i].level }
         let direction = all.levels[own].settings.direction
-        let added = create_port(mut all.arena, nodes[k], point, k == 0, direction)?
+        let added = create_port(mut all.arena, nodes[k], point, k == 0, direction, all.levels[own].settings.merge_edges)?
         if is_lateral(all.arena.ports[added.i].side, direction) { all.levels[own].lateral_ports = true }
         joined.push(added)
     }
@@ -322,8 +325,15 @@ priv fn border_offset(port: elk.graph.Rect, node: elk.graph.Point, side: elk.opt
 
 /// `LGraphUtil.createPort`: a port for an edge that ends directly at its node. `end` is where the
 /// edge ended before, in the graph around the node; it counts if the node's ports may not change sides.
-priv fn create_port(mut a: Arena, node: NodeId, end: Option<elk.graph.Point>, leaves: bool, direction: elk.options.Direction) -> PortId fails { elk.Error } {
-    let port = a.add_port(node, .Undefined)
+priv fn create_port(mut a: Arena, node: NodeId, end: Option<elk.graph.Point>, leaves: bool, direction: elk.options.Direction, merged: bool) -> PortId fails { elk.Error } {
+    let side: elk.options.PortSide = match direction {
+        .Left => if leaves { .West } else { .East }
+        .Down => if leaves { .South } else { .North }
+        .Up => if leaves { .North } else { .South }
+        .Right | .Undefined => if leaves { .East } else { .West }
+    }
+    if merged && !a.nodes[node.i].freedom.fixes_side() { return a.collector(node, if leaves { .Outgoing } else { .Incoming }, side) }
+    let port = a.add_port(node, side)
     if a.nodes[node.i].freedom.fixes_side() {
         if end is .Some(inside) {
             let origin = a.nodes[node.i].at
@@ -334,12 +344,6 @@ priv fn create_port(mut a: Arena, node: NodeId, end: Option<elk.graph.Point>, le
             a.ports[port.i].side = elk.core.port_side(elk.graph.Rect { x: 0.0, y: 0.0, width: size.x, height: size.y }, rect, direction)
             return port
         }
-    }
-    a.ports[port.i].side = match direction {
-        .Left => if leaves { .West } else { .East }
-        .Down => if leaves { .South } else { .North }
-        .Up => if leaves { .North } else { .South }
-        .Right | .Undefined => if leaves { .East } else { .West }
     }
     port
 }

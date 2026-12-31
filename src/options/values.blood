@@ -44,6 +44,7 @@ priv fn enum_names(id: str) -> Option<Vec<str>> {
         "org.eclipse.elk.layered.cycleBreaking.strategy" => .Some("GREEDY DEPTH_FIRST INTERACTIVE MODEL_ORDER GREEDY_MODEL_ORDER SCC_CONNECTIVITY SCC_NODE_TYPE DFS_NODE_ORDER BFS_NODE_ORDER".split(" "))
         "org.eclipse.elk.layered.layering.strategy" => .Some("NETWORK_SIMPLEX LONGEST_PATH LONGEST_PATH_SOURCE COFFMAN_GRAHAM INTERACTIVE STRETCH_WIDTH MIN_WIDTH BF_MODEL_ORDER DF_MODEL_ORDER".split(" "))
         "org.eclipse.elk.layered.layering.layerConstraint" => .Some("NONE FIRST FIRST_SEPARATE LAST LAST_SEPARATE".split(" "))
+        "org.eclipse.elk.layered.layering.nodePromotion.strategy" => .Some("NONE NIKOLOV NIKOLOV_PIXEL NIKOLOV_IMPROVED NIKOLOV_IMPROVED_PIXEL DUMMYNODE_PERCENTAGE NODECOUNT_PERCENTAGE NO_BOUNDARY MODEL_ORDER_LEFT_TO_RIGHT MODEL_ORDER_RIGHT_TO_LEFT".split(" "))
         "org.eclipse.elk.layered.interactiveReferencePoint" => .Some("CENTER TOP_LEFT".split(" "))
         "org.eclipse.elk.layered.considerModelOrder.groupModelOrder.cbGroupOrderStrategy" => .Some("ONLY_WITHIN_GROUP MODEL_ORDER ENFORCED".split(" "))
         "org.eclipse.elk.layered.nodePlacement.strategy" | "org.eclipse.elk.layered.nodePlacement.networkSimplex.nodeFlexibility.recomputeNodePlacement" =>

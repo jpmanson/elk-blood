@@ -1,0 +1,291 @@
+/// `NodePromotion`: moves nodes to earlier layers where that makes edges cross fewer layers, after Nikolov et al., or
+/// moves them on in the order of the input.
+namespace elk.layered
+
+priv const PROMOTE_NONE: u64 = 0
+priv const PROMOTE_NIKOLOV: u64 = 1
+priv const PROMOTE_NIKOLOV_PIXEL: u64 = 2
+priv const PROMOTE_IMPROVED: u64 = 3
+priv const PROMOTE_IMPROVED_PIXEL: u64 = 4
+priv const PROMOTE_DUMMY_SHARE: u64 = 5
+priv const PROMOTE_NODE_SHARE: u64 = 6
+priv const PROMOTE_FREELY: u64 = 7
+priv const PROMOTE_LEFT_TO_RIGHT: u64 = 8
+
+/// Layers are numbered from right to left here.
+priv struct LayerWidths {
+    priv layers: Vec<u64>
+    priv height: u64
+    /// How many nodes and dummy nodes each layer has, and how much room they need.
+    priv counts: Vec<i64>
+    priv sizes: Vec<f64>
+    priv dummies: i64
+}
+
+priv struct Promotion {
+    priv nodes: Vec<NodeId>
+    priv sizes: Vec<f64>
+    priv incoming: Vec<Vec<u64>>
+    priv outgoing: Vec<i64>
+    priv now: LayerWidths
+    priv strategy: u64
+    priv most: i64
+    priv largest: f64
+    priv dummy_size: f64
+}
+
+priv fn promote_nodes(mut a: Arena, mut part: Part, settings: Settings) fails { elk.Error } {
+    let layered = Vec.filled(a.nodes.len(), false)
+    for layer in part.layers { for node in layer { layered[node.i] = true } }
+    for layer in part.layers {
+        for node in layer {
+            for edge in a.connected(node) {
+                if layered[a.opposite(edge, node).i] { continue }
+                fail elk.Error.InvalidGraph("Nodes cannot be promoted, as the layering strategy finds no layer for a northern or southern port.")
+            }
+        }
+    }
+    if settings.promotion >= PROMOTE_LEFT_TO_RIGHT { return promote_in_order(mut a, mut part, settings.promotion == PROMOTE_LEFT_TO_RIGHT)? }
+    let p = Promotion.new(a, part, settings)
+    let share = settings.promotion_limit
+    match settings.promotion {
+        PROMOTE_IMPROVED | PROMOTE_IMPROVED_PIXEL => {
+            p.strategy = PROMOTE_FREELY
+            p.run(.None, .None)
+            let widest = 0i64
+            let largest = 0.0
+            for count in p.now.counts { widest = std.num.max(widest, count) }
+            for size in p.now.sizes { largest = elk.util.java_max(largest, size) }
+            if if settings.promotion == PROMOTE_IMPROVED { widest > p.most } else { largest > p.largest } {
+                p.strategy = if settings.promotion == PROMOTE_IMPROVED { PROMOTE_NIKOLOV } else { PROMOTE_NIKOLOV_PIXEL }
+                p.run(.None, .None)
+            }
+        }
+        PROMOTE_NODE_SHARE => p.run(.None, .Some((p.nodes.len().to_i64() * share).to_f64() / 100.0))
+        PROMOTE_DUMMY_SHARE => p.run(.Some((p.now.dummies * share).to_f64() / 100.0), .None)
+        _ => p.run(.None, .None)
+    }
+    let layers: Vec<Vec<NodeId>> = Vec.filled(p.now.height + 1, [])
+    for k in 0..p.nodes.len() { layers[p.now.height - p.now.layers[k]].push(p.nodes[k]) }
+    part.layers = [layer.clone() for layer in layers if !layer.is_empty()]
+    renumber_layers(mut a, part)
+}
+
+/// `precalculateAndSetInformation`.
+pub fn Promotion.new(a: Arena, part: Part, settings: Settings) -> Promotion {
+    let height = part.layers.len()
+    let p = Promotion {
+        nodes: [], sizes: [], incoming: [], outgoing: [], strategy: settings.promotion, most: 0, largest: 0.0
+        dummy_size: settings.edge_node_between
+        now: LayerWidths { layers: [], height, counts: Vec.filled(height, 0i64), sizes: Vec.filled(height, 0.0), dummies: 0 }
+    }
+    let index = Vec.filled(a.nodes.len(), 0u64)
+    for layer in part.layers {
+        for node in layer {
+            index[node.i] = p.nodes.len()
+            p.nodes.push(node)
+        }
+    }
+    let passing = 0i64
+    for k in 0..height {
+        let size = 0.0
+        let leaving = 0i64
+        for node in part.layers[k] {
+            p.now.layers.push(height - 1 - k)
+            p.sizes.push(a.nodes[node.i].size.y + settings.node_node)
+            size += a.nodes[node.i].size.y + settings.node_node
+            p.incoming.push([index[a.source_node(edge).i] for edge in a.incoming(node)])
+            p.outgoing.push(a.outgoing(node).len().to_i64())
+            passing -= a.incoming(node).len().to_i64()
+            leaving += a.outgoing(node).len().to_i64()
+        }
+        let count = part.layers[k].len().to_i64() + passing
+        size += passing.to_f64() * p.dummy_size
+        p.now.counts[height - 1 - k] = count
+        p.now.sizes[height - 1 - k] = size
+        p.most = std.num.max(p.most, count)
+        p.largest = elk.util.java_max(p.largest, size)
+        p.now.dummies += passing
+        passing += leaving
+    }
+    p
+}
+
+/// `promotionMagic`: goes on until nothing gets better, so many dummy nodes are gone, or it has gone round so often.
+pub fn Promotion.run(mut p: Promotion, dummy_goal: Option<f64>, rounds: Option<f64>) {
+    let best = p.now.clone()
+    // Until the first promotion that helps, ELK has no copy of the widths, so failed ones leave their traces.
+    let copied = false
+    let removed = 0i64
+    let round = 0i64
+    let going = true
+    while going {
+        going = false
+        for k in 0..p.nodes.len() {
+            if p.incoming[k].is_empty() { continue }
+            let (change, fits) = p.promote(k)
+            let bounded = p.strategy == PROMOTE_NIKOLOV || p.strategy == PROMOTE_NIKOLOV_PIXEL
+            if change < 0 && (fits || !bounded) {
+                going = true
+                p.now.dummies += change
+                removed += best.dummies - p.now.dummies
+                best = p.now.clone()
+                best.dummies = p.now.dummies + change
+            } else {
+                if !copied {
+                    best.counts = p.now.counts.clone()
+                    best.sizes = p.now.sizes.clone()
+                }
+                p.now = best.clone()
+            }
+            copied = true
+        }
+        round += 1
+        if dummy_goal is .Some(goal) { if removed.to_f64() >= goal.ceil() { going = false } }
+        if rounds is .Some(goal) { if round.to_f64() >= goal.ceil() { going = false } }
+    }
+}
+
+/// `promoteNode`: moves the node one layer to the left, and with it those in the way. Returns how many more dummy nodes
+/// that takes, and whether the layers are still narrow enough.
+pub fn Promotion.promote(mut p: Promotion, k: u64) -> (i64, bool) {
+    let from = p.now.layers[k]
+    let to = from + 1
+    let into = p.incoming[k].len().to_i64()
+    let out = p.outgoing[k]
+    p.now.counts[from] = p.now.counts[from] - 1 + out
+    p.now.sizes[from] = p.now.sizes[from] - p.sizes[k] + out.to_f64() * p.dummy_size
+    if to >= p.now.height {
+        p.now.height += 1
+        p.now.counts.push(1)
+        p.now.sizes.push(p.sizes[k])
+    } else {
+        p.now.counts[to] = p.now.counts[to] + 1 - into
+        p.now.sizes[to] = p.now.sizes[to] + p.sizes[k] - into.to_f64() * p.dummy_size
+    }
+    let fits = match p.strategy {
+        PROMOTE_NIKOLOV => p.now.counts[to] <= p.most && p.now.counts[from] <= p.most
+        PROMOTE_NIKOLOV_PIXEL => p.now.sizes[to] <= p.largest && p.now.sizes[from] <= p.largest
+        _ => true
+    }
+    let change = out - into
+    for source in p.incoming[k].clone() {
+        if p.now.layers[source] != to { continue }
+        let (more, also) = p.promote(source)
+        change += more
+        fits = fits && also
+    }
+    p.now.layers[k] = to
+    (change, fits)
+}
+
+/// Layers while nodes move on, numbered from left to right. The first may get a number below zero.
+priv struct OrderedLayers {
+    priv layers: Vec<Vec<NodeId>>
+    priv first: i64
+    /// The number of each node's layer.
+    priv at: Vec<i64>
+}
+
+pub fn OrderedLayers.nodes_of(o: OrderedLayers, layer: i64) -> Vec<NodeId> {
+    if layer < o.first || layer >= o.first + o.layers.len().to_i64() { return [] }
+    o.layers[(layer - o.first).to_u64()].clone()
+}
+
+pub fn OrderedLayers.put(mut o: OrderedLayers, node: NodeId, layer: i64) {
+    let old = (o.at[node.i] - o.first).to_u64()
+    if o.layers[old].find_index({ n => n == node }) is .Some(k) { let _ = o.layers[old].try_remove(k) }
+    if layer < o.first {
+        o.layers.reverse()
+        o.layers.push([])
+        o.layers.reverse()
+        o.first = layer
+    }
+    if layer >= o.first + o.layers.len().to_i64() { o.layers.push([]) }
+    o.layers[(layer - o.first).to_u64()].push(node)
+    o.at[node.i] = layer
+}
+
+/// `modelOrderNodePromotion`: moves nodes to the next layer in the given direction where their place in the input allows.
+priv fn promote_in_order(mut a: Arena, mut part: Part, forward: bool) fails { elk.Error } {
+    let o = OrderedLayers { layers: part.layers.clone(), first: 0, at: Vec.filled(a.nodes.len(), 0i64) }
+    for k in 0..o.layers.len() {
+        for node in o.layers[k] { o.at[node.i] = k.to_i64() }
+        let given = o.layers[k].clone()
+        let order = elk.util.java_order(given.len(), { m, n =>
+            match (a.nodes[given[m].i].order, a.nodes[given[n].i].order) {
+                (.Some(p), .Some(q)) => if forward { q.cmp(p) } else { p.cmp(q) }
+                _ => std.Ordering.Equal
+            }
+        })
+        o.layers[k] = [given[m] for m in order]
+    }
+    let step = if forward { 1i64 } else { -1i64 }
+    let limit = part.layers.len()
+    for layer in part.layers { limit += layer.len() }
+    let changed = true
+    while changed {
+        changed = false
+        let layer = if forward { o.layers.len().to_i64() - 2 } else { 1i64 }
+        while if forward { layer >= 0 } else { layer < o.layers.len().to_i64() } {
+            let k = 0u64
+            while k < o.nodes_of(layer).len() {
+                let node = o.nodes_of(layer)[k]
+                k += 1
+                if !moves_on(a, o, node, forward)? { continue }
+                let queue: Vec<NodeId> = [node]
+                while !queue.is_empty() {
+                    let next = queue[0]
+                    let _ = queue.try_remove(0)
+                    o.put(next, o.at[next.i] + step)
+                    // A node that has to follow another, but comes earlier in the input, is pushed along forever.
+                    if o.layers.len() > limit { fail elk.Error.InvalidGraph("Edges contradict the order of the nodes, which this node promotion strategy follows.") }
+                    for edge in if forward { a.outgoing(next) } else { a.incoming(next) } {
+                        let other = a.opposite(edge, next)
+                        if o.at[other.i] == o.at[next.i] && !queue.contains(other) { queue.push(other) }
+                    }
+                }
+                k -= 1
+                changed = true
+            }
+            layer -= step
+        }
+    }
+    part.layers = [layer.clone() for layer in o.layers if !layer.is_empty()]
+    renumber_layers(mut a, part)
+}
+
+/// Whether the node may move to the next layer.
+priv fn moves_on(a: Arena, o: OrderedLayers, node: NodeId, forward: bool) -> bool fails { elk.Error } {
+    let .Some(own) = a.nodes[node.i].order else { return false }
+    let layer = o.at[node.i]
+    if layer == (if forward { o.first + o.layers.len().to_i64() - 1 } else { o.first }) { return false }
+    for other in o.nodes_of(layer) {
+        if a.nodes[other.i].order is .Some(place) { if if forward { own < place } else { own > place } { return false } }
+    }
+    let allowed = false
+    let only_dummies = true
+    let labels = false
+    for next in o.nodes_of(if forward { layer + 1 } else { layer - 1 }) {
+        if a.nodes[next.i].order is .Some(place) {
+            if if forward { place < own } else { place > own } { allowed = true }
+            only_dummies = false
+        } else if !allowed && only_dummies && a.nodes[next.i].kind == .Label {
+            labels = true
+            let near = neighbour(a, next, !forward)?
+            if near == node && (o.at[neighbour(a, next, forward)?.i] - o.at[near.i]).abs() <= 2 { only_dummies = false }
+        }
+    }
+    if labels && only_dummies {
+        let next = neighbour(a, node, forward)?
+        if (o.at[next.i] - layer) * (if forward { 1i64 } else { -1i64 }) <= 2 && a.nodes[next.i].kind == .Normal { only_dummies = false }
+    }
+    allowed || only_dummies
+}
+
+/// The node at the other end of the first edge that leaves the node, or enters it.
+priv fn neighbour(a: Arena, node: NodeId, after: bool) -> NodeId fails { elk.Error } {
+    let edges = if after { a.outgoing(node) } else { a.incoming(node) }
+    if edges.is_empty() { fail elk.Error.InvalidGraph("This node promotion strategy finds no edge where labels are in the way.") }
+    a.opposite(edges[0], node)
+}

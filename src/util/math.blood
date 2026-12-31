@@ -16,3 +16,41 @@ pub fn order(a: f64, b: f64) -> std.Ordering {
 pub fn order_nan_last(a: f64, b: f64) -> std.Ordering {
     if a < b { .Less } else if a > b { .Greater } else { (a != a).cmp(b != b) }
 }
+
+/// The order in which `List.sort` leaves this many elements in elkjs, given by their indices. That matters if the
+/// comparison contradicts itself.
+pub fn java_order(count: u64, compare: (u64, u64) -> std.Ordering) -> Vec<u64> {
+    let order: Vec<u64> = [k for k in 0..count]
+    sort_order(mut order, compare)
+    order
+}
+
+priv fn sort_order(mut items: Vec<u64>, compare: (u64, u64) -> std.Ordering) {
+    if items.len() < 7 {
+        for i in 1..items.len() {
+            let j = i
+            while j > 0 && compare(items[j - 1], items[j]) == .Greater {
+                items.swap(j - 1, j)
+                j -= 1
+            }
+        }
+        return
+    }
+    let middle = items.len() / 2
+    let low = [items[k] for k in 0..middle]
+    let high = [items[k] for k in middle..items.len()]
+    sort_order(mut low, compare)
+    sort_order(mut high, compare)
+    let sorted = compare(low[middle - 1], high[0]) != .Greater
+    let i = 0u64
+    let j = 0u64
+    for k in 0..items.len() {
+        if j >= high.len() || (i < low.len() && (sorted || compare(low[i], high[j]) != .Greater)) {
+            items[k] = low[i]
+            i += 1
+        } else {
+            items[k] = high[j]
+            j += 1
+        }
+    }
+}

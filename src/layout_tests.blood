@@ -40,7 +40,7 @@ test "bad input and unported algorithms fail with a reason" {
     assert failure("{").starts_with("Error.InvalidJson")
     assert failure(r#"{"id":"r","children":[{"id":"r"}]}"#).contains("Duplicate id")
     assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"force"},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
-    assert failure(r#"{"id":"r","layoutOptions":{"elk.layered.mergeEdges":true},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
+    assert failure(r#"{"id":"r","layoutOptions":{"elk.layered.wrapping.strategy":"SINGLE_EDGE"},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
     assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"nope"},"children":[{"id":"a"}]}"#).contains("not found")
 }
 
@@ -553,4 +553,153 @@ test "layered draws curves at right angles to nodes with conservative SPLINES" {
     assert at(out, "edges/4/sections/0/bendPoints/3/y")? == 66.5
     assert at(out, "edges/4/sections/0/bendPoints/4/x")? == 132.0
     assert at(out, "edges/4/sections/0/bendPoints/4/y")? == 67.5
+}
+
+test "layered gathers edges in shared ports with mergeEdges" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.mergeEdges":true},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40},{"id":"g","width":30,"height":20}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"ac","sources":["a"],"targets":["c"]},{"id":"bd","sources":["b"],"targets":["d"]},{"id":"cd","sources":["c"],"targets":["d"]},{"id":"da","sources":["d"],"targets":["a"]},{"id":"ae","sources":["a"],"targets":["e"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"fg","sources":["f"],"targets":["g"]},{"id":"cg","sources":["c"],"targets":["g"]}]}"#)?)?
+    assert at(out, "width")? == 204.0
+    assert at(out, "height")? == 170.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 22.0
+    assert at(out, "children/1/x")? == 62.0
+    assert at(out, "children/1/y")? == 73.0
+    assert at(out, "children/2/x")? == 62.0
+    assert at(out, "children/2/y")? == 12.0
+    assert at(out, "children/3/x")? == 112.0
+    assert at(out, "children/3/y")? == 55.333333333333336
+    assert at(out, "children/4/x")? == 62.0
+    assert at(out, "children/4/y")? == 123.0
+    assert at(out, "children/5/x")? == 112.0
+    assert at(out, "children/5/y")? == 118.0
+    assert at(out, "children/6/x")? == 162.0
+    assert at(out, "children/6/y")? == 22.0
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 32.0
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 88.0
+    assert at(out, "edges/4/sections/0/startPoint/y")? == 62.0
+    assert at(out, "edges/4/sections/0/endPoint/y")? == 32.0
+}
+
+test "layered keeps reversed edges on their side with feedbackEdges" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.feedbackEdges":true},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40},{"id":"g","width":30,"height":20}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"ac","sources":["a"],"targets":["c"]},{"id":"bd","sources":["b"],"targets":["d"]},{"id":"cd","sources":["c"],"targets":["d"]},{"id":"da","sources":["d"],"targets":["a"]},{"id":"ae","sources":["a"],"targets":["e"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"fg","sources":["f"],"targets":["g"]},{"id":"cg","sources":["c"],"targets":["g"]}]}"#)?)?
+    assert at(out, "width")? == 224.0
+    assert at(out, "height")? == 180.0
+    assert at(out, "children/0/x")? == 22.0
+    assert at(out, "children/0/y")? == 33.0
+    assert at(out, "children/1/x")? == 82.0
+    assert at(out, "children/1/y")? == 23.0
+    assert at(out, "children/2/x")? == 82.0
+    assert at(out, "children/2/y")? == 73.0
+    assert at(out, "children/3/x")? == 132.0
+    assert at(out, "children/3/y")? == 31.333333333333336
+    assert at(out, "children/4/x")? == 82.0
+    assert at(out, "children/4/y")? == 133.0
+    assert at(out, "children/5/x")? == 132.0
+    assert at(out, "children/5/y")? == 128.0
+    assert at(out, "children/6/x")? == 182.0
+    assert at(out, "children/6/y")? == 93.0
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 38.0
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 38.0
+    assert at(out, "edges/4/sections/0/startPoint/y")? == 41.333333333333336
+    assert at(out, "edges/4/sections/0/endPoint/y")? == 43.0
+}
+
+test "layered keeps partitions in order" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.partitioning.activate":true},"children":[{"id":"a","width":30,"height":20,"layoutOptions":{"elk.partitioning.partition":2}},{"id":"b","width":30,"height":30,"layoutOptions":{"elk.partitioning.partition":1}},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40},{"id":"g","width":30,"height":20,"layoutOptions":{"elk.partitioning.partition":0}}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"ac","sources":["a"],"targets":["c"]},{"id":"bd","sources":["b"],"targets":["d"]},{"id":"cd","sources":["c"],"targets":["d"]},{"id":"da","sources":["d"],"targets":["a"]},{"id":"ae","sources":["a"],"targets":["e"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"fg","sources":["f"],"targets":["g"]},{"id":"cg","sources":["c"],"targets":["g"]}]}"#)?)?
+    assert at(out, "width")? == 274.0
+    assert at(out, "height")? == 136.0
+    assert at(out, "children/0/x")? == 232.0
+    assert at(out, "children/0/y")? == 80.33333333333333
+    assert at(out, "children/1/x")? == 172.0
+    assert at(out, "children/1/y")? == 77.33333333333333
+    assert at(out, "children/2/x")? == 62.0
+    assert at(out, "children/2/y")? == 84.0
+    assert at(out, "children/3/x")? == 122.0
+    assert at(out, "children/3/y")? == 104.0
+    assert at(out, "children/4/x")? == 12.0
+    assert at(out, "children/4/y")? == 22.999999999999993
+    assert at(out, "children/5/x")? == 62.0
+    assert at(out, "children/5/y")? == 22.999999999999993
+    assert at(out, "children/6/x")? == 122.0
+    assert at(out, "children/6/y")? == 36.33333333333333
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 92.33333333333333
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 92.33333333333333
+    assert at(out, "edges/4/sections/0/startPoint/y")? == 117.33333333333333
+    assert at(out, "edges/4/sections/0/endPoint/y")? == 96.33333333333333
+}
+
+test "layered promotes nodes to shorten edges" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.layering.strategy":"LONGEST_PATH","elk.layered.layering.nodePromotion.strategy":"NO_BOUNDARY"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40},{"id":"g","width":30,"height":20}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"bc","sources":["b"],"targets":["c"]},{"id":"cd","sources":["c"],"targets":["d"]},{"id":"ae","sources":["a"],"targets":["e"]},{"id":"bf","sources":["b"],"targets":["f"]},{"id":"ag","sources":["a"],"targets":["g"]},{"id":"eg","sources":["e"],"targets":["g"]}]}"#)?)?
+    assert at(out, "width")? == 214.0
+    assert at(out, "height")? == 172.33333333333334
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 22.0
+    assert at(out, "children/1/x")? == 72.0
+    assert at(out, "children/1/y")? == 70.33333333333334
+    assert at(out, "children/2/x")? == 122.0
+    assert at(out, "children/2/y")? == 120.33333333333334
+    assert at(out, "children/3/x")? == 172.0
+    assert at(out, "children/3/y")? == 130.33333333333334
+    assert at(out, "children/4/x")? == 72.0
+    assert at(out, "children/4/y")? == 12.0
+    assert at(out, "children/5/x")? == 122.0
+    assert at(out, "children/5/y")? == 60.333333333333336
+    assert at(out, "children/6/x")? == 122.0
+    assert at(out, "children/6/y")? == 20.333333333333336
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 37.0
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 85.33333333333334
+    assert at(out, "edges/4/sections/0/startPoint/y")? == 80.33333333333334
+    assert at(out, "edges/4/sections/0/endPoint/y")? == 80.33333333333334
+}
+
+test "layered promotes nodes in the order of the input" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.layering.nodePromotion.strategy":"MODEL_ORDER_LEFT_TO_RIGHT"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40},{"id":"g","width":30,"height":20}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"ac","sources":["a"],"targets":["c"]},{"id":"ad","sources":["a"],"targets":["d"]},{"id":"be","sources":["b"],"targets":["e"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"ag","sources":["a"],"targets":["g"]}]}"#)?)?
+    assert at(out, "width")? == 224.0
+    assert at(out, "height")? == 174.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 28.0
+    assert at(out, "children/1/x")? == 82.0
+    assert at(out, "children/1/y")? == 72.0
+    assert at(out, "children/2/x")? == 82.0
+    assert at(out, "children/2/y")? == 12.0
+    assert at(out, "children/3/x")? == 82.0
+    assert at(out, "children/3/y")? == 122.0
+    assert at(out, "children/4/x")? == 132.0
+    assert at(out, "children/4/y")? == 72.0
+    assert at(out, "children/5/x")? == 182.0
+    assert at(out, "children/5/y")? == 67.0
+    assert at(out, "children/6/x")? == 182.0
+    assert at(out, "children/6/y")? == 142.0
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 36.0
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 87.0
+    assert at(out, "edges/4/sections/0/startPoint/y")? == 87.0
+    assert at(out, "edges/4/sections/0/endPoint/y")? == 87.0
+}
+
+test "layered gives trees next to high degree nodes their own layers" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.highDegreeNodes.treatment":true,"elk.layered.highDegreeNodes.threshold":4},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40},{"id":"g","width":30,"height":20}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"ac","sources":["a"],"targets":["c"]},{"id":"ad","sources":["a"],"targets":["d"]},{"id":"ae","sources":["a"],"targets":["e"]},{"id":"af","sources":["a"],"targets":["f"]},{"id":"gf","sources":["g"],"targets":["f"]}]}"#)?)?
+    assert at(out, "width")? == 184.0
+    assert at(out, "height")? == 240.66666666666666
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 23.666666666666668
+    assert at(out, "children/1/x")? == 92.0
+    assert at(out, "children/1/y")? == 12.0
+    assert at(out, "children/2/x")? == 92.0
+    assert at(out, "children/2/y")? == 152.0
+    assert at(out, "children/3/x")? == 92.0
+    assert at(out, "children/3/y")? == 112.0
+    assert at(out, "children/4/x")? == 92.0
+    assert at(out, "children/4/y")? == 62.0
+    assert at(out, "children/5/x")? == 142.0
+    assert at(out, "children/5/y")? == 188.66666666666666
+    assert at(out, "children/6/x")? == 12.0
+    assert at(out, "children/6/y")? == 205.33333333333331
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 27.0
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 27.0
+    assert at(out, "edges/4/sections/0/startPoint/y")? == 40.33333333333333
+    assert at(out, "edges/4/sections/0/endPoint/y")? == 202.0
+}
+
+test "layered refuses what node promotion and partitions could never finish" {
+    assert failure(r#"{"id":"r","layoutOptions":{"elk.layered.layering.nodePromotion.strategy":"MODEL_ORDER_LEFT_TO_RIGHT"},"children":[{"id":"a"},{"id":"b"},{"id":"c"}],"edges":[{"id":"1","sources":["c"],"targets":["a"]},{"id":"2","sources":["a"],"targets":["b"]}]}"#).contains("contradict the order")
+    assert failure(r#"{"id":"r","layoutOptions":{"elk.partitioning.activate":true,"elk.layered.cycleBreaking.strategy":"INTERACTIVE"},"children":[{"id":"a","x":0,"layoutOptions":{"elk.partitioning.partition":1}},{"id":"b","x":90,"layoutOptions":{"elk.partitioning.partition":0}}],"edges":[{"id":"1","sources":["a"],"targets":["b"]}]}"#).contains("partitions contradict")
 }

@@ -1,0 +1,115 @@
+/// Partitions: groups of nodes that follow each other in the direction of the layout. `PartitionPreprocessor`,
+/// `PartitionMidprocessor` and `PartitionPostprocessor`.
+namespace elk.layered
+
+/// How much more it counts that these edges keep their new direction when cycles are broken.
+priv const PARTITION_PRIORITY: i64 = 1000
+
+/// Turns the edges around that lead back to a lower partition, directly or by way of nodes without one.
+priv fn reverse_between_partitions(mut a: Arena, part: Part) {
+    let backwards: Vec<EdgeId> = []
+    for node in part.nodes {
+        let .Some(own) = a.nodes[node.i].partition else { continue }
+        let leads_back: Option<bool> = .None
+        for edge in a.outgoing(node) {
+            let back = if a.nodes[a.target_node(edge).i].partition is .Some(other) {
+                own > other
+            } else {
+                leads_back ?? reaches_lower(a, part, node, own)
+            }
+            if a.nodes[a.target_node(edge).i].partition.is_none() { leads_back = .Some(back) }
+            if back { backwards.push(edge) }
+        }
+    }
+    for edge in backwards {
+        a.reverse(edge)
+        a.edges[edge.i].priority_direction += PARTITION_PRIORITY
+    }
+}
+
+/// Whether a lower partition can be reached from the node.
+priv fn reaches_lower(a: Arena, part: Part, start: NodeId, own: i64) -> bool {
+    let lower = Vec.filled(a.nodes.len(), false)
+    for node in part.nodes { if a.nodes[node.i].partition is .Some(other) { lower[node.i] = other < own } }
+    let seen = Vec.filled(a.nodes.len(), false)
+    let queue: Vec<NodeId> = [start]
+    seen[start.i] = true
+    let next = 0u64
+    while next < queue.len() {
+        let node = queue[next]
+        next += 1
+        if lower[node.i] { return true }
+        for edge in a.outgoing(node) {
+            let target = a.target_node(edge)
+            if seen[target.i] { continue }
+            seen[target.i] = true
+            queue.push(target)
+        }
+    }
+    false
+}
+
+/// Connects all nodes of each partition to all of the next, so that they get later layers. Returns the ports for that.
+priv fn connect_partitions(mut a: Arena, part: Part) -> Vec<PortId> fails { elk.Error } {
+    let groups: Map<i64, Vec<NodeId>> = Map.new()
+    for node in part.nodes {
+        let .Some(own) = a.nodes[node.i].partition else { continue }
+        let group = groups.lookup(own) ?? []
+        group.push(node)
+        groups.insert(own, move group)
+    }
+    let numbers = [own for own in groups.keys()]
+    numbers.sort()
+    let added: Vec<PortId> = []
+    for k in 1..numbers.len() {
+        for node in groups.lookup(numbers[k - 1]) ?? [] {
+            let source = a.add_port(node, .East)
+            added.push(source)
+            for other in groups.lookup(numbers[k]) ?? [] {
+                let target = a.add_port(other, .West)
+                added.push(target)
+                let _ = a.add_edge(.None, source, target)
+            }
+        }
+    }
+    // Not every strategy for cycles respects the partitions.
+    if !added.is_empty() && has_cycle(a, part) {
+        fail elk.Error.InvalidGraph("The partitions contradict the edges as this cycle breaking strategy directs them.")
+    }
+    added
+}
+
+priv fn has_cycle(a: Arena, part: Part) -> bool {
+    let missing = Vec.filled(a.nodes.len(), 0u64)
+    let ready: Vec<NodeId> = []
+    for node in part.nodes {
+        missing[node.i] = a.incoming(node).len()
+        if missing[node.i] == 0 { ready.push(node) }
+    }
+    let next = 0u64
+    while next < ready.len() {
+        let node = ready[next]
+        next += 1
+        for edge in a.outgoing(node) {
+            let target = a.target_node(edge)
+            missing[target.i] -= 1
+            if missing[target.i] == 0 { ready.push(target) }
+        }
+    }
+    ready.len() < part.nodes.len()
+}
+
+priv fn disconnect_partitions(mut a: Arena, added: Vec<PortId>) {
+    if added.is_empty() { return }
+    let extra = Vec.filled(a.ports.len(), false)
+    let owners: Vec<NodeId> = []
+    let known = Vec.filled(a.nodes.len(), false)
+    for port in added {
+        extra[port.i] = true
+        let node = a.ports[port.i].node
+        if known[node.i] { continue }
+        known[node.i] = true
+        owners.push(node)
+    }
+    for node in owners { a.nodes[node.i].ports = [p for p in a.nodes[node.i].ports if !extra[p.i]] }
+}

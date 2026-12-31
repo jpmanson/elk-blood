@@ -19,7 +19,7 @@ pub struct Level {
     priv external: bool
     /// `HYPEREDGES`: a port with several edges in, or several out.
     priv shared_ports: bool
-    /// `NON_FREE_PORTS`: a node with port constraints.
+    /// `NON_FREE_PORTS`: a node with port constraints. Set as well if ports get their sides early.
     priv fixed_ports: bool
     /// `NORTH_SOUTH_PORTS`: a port on a side that edges do not run to.
     priv lateral_ports: bool
@@ -45,6 +45,7 @@ priv fn open_level(g: elk.graph.Graph, origin: elk.graph.NodeId, direction: Opti
     settings.port_label_group = box.group
     settings.size_for_port_labels = box.constraints & elk.options.SIZE_CONSTRAINT_PORT_LABELS != 0
     let labels = elk.core.label_padding(box)?
+    let feedback = settings.feedback
     settings.padding = elk.options.Spacing {
         top: settings.padding.top + labels.top, right: settings.padding.right + labels.right
         bottom: settings.padding.bottom + labels.bottom, left: settings.padding.left + labels.left
@@ -54,7 +55,7 @@ priv fn open_level(g: elk.graph.Graph, origin: elk.graph.NodeId, direction: Opti
         freedom: port_freedom(g.nodes[origin.i].props), minimum: elk.graph.Point {}
         // Unlike ELK, a seed of 0 does not read the clock.
         random: elk.util.Random.new(settings.seed), settings: move settings, part: Part.new([])
-        external: false, shared_ports: false, fixed_ports: false, lateral_ports: false, center_labels: false, end_labels: false
+        external: false, shared_ports: false, fixed_ports: feedback, lateral_ports: false, center_labels: false, end_labels: false
         self_loops: false, greedy: false, split: false, loops: [], ends: [], replaced: []
     }
 }
@@ -126,15 +127,22 @@ priv fn prepare(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.
     turn_input(mut a, mut level.part, settings.direction)
     // The interactive strategy for layers leaves this out.
     if settings.layering != LAYERS_INTERACTIVE { reverse_feedback_nodes(mut a, level.part) }
+    if settings.partitioned { reverse_between_partitions(mut a, level.part) }
     level.loops = []
     if level.self_loops { level.loops = hide_loops(mut a, level.part, g) }
     if level.external && (settings.cycles == CYCLES_INTERACTIVE || settings.layering == LAYERS_INTERACTIVE) { place_outer_nodes(mut a, level.part)? }
     let marks = marks_of(a, level)
+    if settings.feedback { assign_port_sides(mut a, level.part.nodes) }
     choose_directions(mut a, mut level)?
     if level.center_labels { insert_label_nodes(mut a, mut level.part, settings) }
     let hidden = hide_outermost(mut a, mut level.part)?
+    let added: Vec<PortId> = []
+    if settings.partitioned { added = connect_partitions(mut a, level.part)? }
     choose_layers(mut a, mut level.part, settings, move marks)?
+    if settings.high_degree { layer_trees(mut a, mut level.part, settings) }
+    if settings.promotion != PROMOTE_NONE { promote_nodes(mut a, mut level.part, settings)? }
     restore_outermost(mut a, mut level.part, hidden)?
+    disconnect_partitions(mut a, added)
     if level.part.layers.is_empty() && level.external {
         fail elk.Error.InvalidGraph("This layering strategy finds no layer for northern or southern ports without edges.")
     }
@@ -142,7 +150,7 @@ priv fn prepare(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.
     // Only orthogonal routing leads edges to outer ports above and below the graph.
     if level.external && settings.is_orthogonal() { level.replaced = replace_upright_externals(mut a, mut level.part, level.freedom) }
     split_long_edges(mut a, mut level.part)
-    assign_port_sides(mut a, level.part)
+    if !settings.feedback { for layer in level.part.layers { assign_port_sides(mut a, layer) } }
     if level.shared_ports || level.fixed_ports || !settings.is_orthogonal() { wrap_inverted_ports(mut a, mut level.part) }
     sort_ports(mut a, level.part)
     if level.lateral_ports && (level.fixed_ports || !settings.is_orthogonal()) { detach_lateral_ports(mut a, mut level.part) }

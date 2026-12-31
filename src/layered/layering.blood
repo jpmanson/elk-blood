@@ -183,7 +183,7 @@ priv fn restore_reversed_edges(mut a: Arena, part: Part) {
             for k in 0..a.nodes[node.i].ports.len() {
                 let port = a.nodes[node.i].ports[k]
                 for edge in a.ports[port.i].outgoing.clone() {
-                    if a.edges[edge.i].reversed { a.reverse(edge) }
+                    if a.edges[edge.i].reversed { a.reverse_between_ports(edge) }
                 }
             }
         }
@@ -191,22 +191,20 @@ priv fn restore_reversed_edges(mut a: Arena, part: Part) {
 }
 
 /// `PortSideProcessor`: ports with more edges going out than in face east, the others west.
-priv fn assign_port_sides(mut a: Arena, part: Part) {
-    for layer in part.layers {
-        for node in layer {
-            let fixed = a.nodes[node.i].freedom.fixes_side()
-            for k in 0..a.nodes[node.i].ports.len() {
-                let port = a.nodes[node.i].ports[k]
-                if fixed && a.ports[port.i].side != .Undefined { continue }
-                if a.ports[port.i].inner is .Some(inner) {
-                    a.set_side(port, a.nodes[inner.i].external.side)
-                    continue
-                }
-                let leaves = a.ports[port.i].outgoing.len() > a.ports[port.i].incoming.len()
-                a.set_side(port, if leaves { .East } else { .West })
+priv fn assign_port_sides(mut a: Arena, nodes: Vec<NodeId>) {
+    for node in nodes {
+        let fixed = a.nodes[node.i].freedom.fixes_side()
+        for k in 0..a.nodes[node.i].ports.len() {
+            let port = a.nodes[node.i].ports[k]
+            if fixed && a.ports[port.i].side != .Undefined { continue }
+            if a.ports[port.i].inner is .Some(inner) {
+                a.set_side(port, a.nodes[inner.i].external.side)
+                continue
             }
-            if !fixed { a.nodes[node.i].freedom = .SideFixed }
+            let leaves = a.ports[port.i].outgoing.len() > a.ports[port.i].incoming.len()
+            a.set_side(port, if leaves { .East } else { .West })
         }
+        if !fixed { a.nodes[node.i].freedom = .SideFixed }
     }
 }
 
@@ -266,36 +264,11 @@ priv fn sort_ports(mut a: Arena, part: Part) {
     }
 }
 
-/// Some ports can be ordered by index and others only by position, which can contradict each other. Then
-/// the result depends on the sorting algorithm, so this is the one elkjs uses.
+/// Some ports can be ordered by index and others only by position, which can contradict each other.
 priv fn sort_fixed_ports(a: Arena, mut ports: Vec<PortId>, freedom: PortFreedom) {
-    if ports.len() < 7 {
-        for i in 1..ports.len() {
-            let j = i
-            while j > 0 && order_fixed_ports(a.ports[ports[j - 1].i], a.ports[ports[j].i], freedom) == .Greater {
-                ports.swap(j - 1, j)
-                j -= 1
-            }
-        }
-        return
-    }
-    let middle = ports.len() / 2
-    let low = [ports[k] for k in 0..middle]
-    let high = [ports[k] for k in middle..ports.len()]
-    sort_fixed_ports(a, mut low, freedom)
-    sort_fixed_ports(a, mut high, freedom)
-    let sorted = order_fixed_ports(a.ports[low[middle - 1].i], a.ports[high[0].i], freedom) != .Greater
-    let i = 0u64
-    let j = 0u64
-    for k in 0..ports.len() {
-        if j >= high.len() || (i < low.len() && (sorted || order_fixed_ports(a.ports[low[i].i], a.ports[high[j].i], freedom) != .Greater)) {
-            ports[k] = low[i]
-            i += 1
-        } else {
-            ports[k] = high[j]
-            j += 1
-        }
-    }
+    let given = ports.clone()
+    let order = elk.util.java_order(given.len(), { p, q => order_fixed_ports(a.ports[given[p].i], a.ports[given[q].i], freedom) })
+    ports = [given[k] for k in order]
 }
 
 priv fn order_fixed_ports(p: Port, q: Port, freedom: PortFreedom) -> std.Ordering {
