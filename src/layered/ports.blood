@@ -14,6 +14,7 @@ priv fn size_nodes(mut a: Arena, part: Part, g: elk.graph.Graph, direction: elk.
             filled.label_placement = a.nodes[node.i].label_placement
             filled.spacing.node_labels = turned_padding(filled.spacing.node_labels, direction)
             if as_is { filled.constraints = 0 }
+            if a.nodes[node.i].hypernode { filled.places = .Free }
             if a.nodes[node.i].nested.is_some() {
                 // The graph inside has already decided the size, and the places of the ports if it uses them.
                 filled.constraints = 0

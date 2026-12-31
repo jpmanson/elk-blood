@@ -115,6 +115,7 @@ priv fn cut_edge(mut a: Arena, edge: EdgeId, thickness: f64) -> NodeId {
     let old_target = a.edges[edge.i].target
     let dummy = a.add_node(.LongEdge, .None, elk.graph.Point { x: 0.0, y: thickness })
     a.nodes[dummy.i].freedom = .PositionFixed
+    a.nodes[dummy.i].level = a.nodes[a.source_node(edge).i].level
     let into = a.add_port(dummy, .West)
     let out = a.add_port(dummy, .East)
     a.ports[into.i].at.y = (thickness / 2.0).floor()
@@ -134,24 +135,24 @@ priv fn cut_edge(mut a: Arena, edge: EdgeId, thickness: f64) -> NodeId {
 }
 
 /// `LongEdgeJoiner`: removes the dummies and joins their edges' bend points.
-priv fn join_long_edges(mut a: Arena, mut part: Part, extra_bends: bool) {
+priv fn join_long_edges(mut a: Arena, mut part: Part, extra_bends: bool) fails { elk.Error } {
     for layer in 0..part.layers.len() {
         for node in part.layers[layer].clone() {
             if a.nodes[node.i].kind != .LongEdge { continue }
-            join_at(mut a, node, extra_bends)
+            join_at(mut a, node, extra_bends)?
         }
         part.layers[layer] = [n for n in part.layers[layer] if a.nodes[n.i].kind != .LongEdge]
     }
 }
 
 /// `joinAt`: joins the edges that meet at the node, with a bend there if asked for. Those at the same place in the lists of its ports belong together.
-priv fn join_at(mut a: Arena, node: NodeId, bent: bool) {
+priv fn join_at(mut a: Arena, node: NodeId, bent: bool) fails { elk.Error } {
     let middle = a.anchor(a.nodes[node.i].ports[0])
     for _ in 0..a.incoming(node).len() {
         // An edge may lead back to the node, so the lists change on the way.
         let into = a.incoming(node)
         let out = a.outgoing(node)
-        if into.is_empty() || out.is_empty() { return }
+        if into.is_empty() || out.is_empty() { fail elk.Error.InvalidGraph("An edge ends between its nodes. ELK cannot wrap a graph once layers are split.") }
         if bent { a.edges[into[0].i].bends.push(middle) }
         join_edges(mut a, into[0], out[0])
     }

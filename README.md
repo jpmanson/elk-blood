@@ -17,7 +17,9 @@ Lee y escribe el mismo JSON que `elkjs`.
 | `layered`: aristas `ORTHOGONAL`, `POLYLINE` y `SPLINES` (`edgeRouting`), con sus opciones | hecho |
 | `layered`: `mergeEdges`, `feedbackEdges`, particiones (`partitioning`), `nodePromotion` y `highDegreeNodes` | hecho |
 | `layered`: todas las estrategias de cruces (`crossingMinimization`), `greedySwitch` y `greedySwitchHierarchical`, y el orden de entrada (`considerModelOrder`) | hecho |
-| `layered`: `wrapping`, `layerUnzipping`, `compaction`, comentarios, hipernodos, ids de capa y posición, y layout interactivo | pendiente: devuelven `Error.Unsupported` |
+| `layered`: cortar en filas los grafos largos (`wrapping`), repartir capas (`layerUnzipping`) e hipernodos (`hypernode`) | hecho |
+| `layered`: ids de capa y posición, y `interactiveLayout` | se aceptan sin efecto, igual que en `elkjs` |
+| `layered`: `compaction`, comentarios y opciones menores | pendiente: devuelven `Error.Unsupported` |
 | Resto de algoritmos | pendiente: devuelven `Error.Unsupported` |
 
 ## Uso
@@ -53,7 +55,7 @@ puertos, etiquetas de aristas y self loops. `NESTED=ports` anida grafos con puer
 capas, y `STRATEGIES=order`, las que dependen del orden de los nodos o de sus posiciones. `STRATEGIES=place` elige otras formas de colocar los nodos dentro de su
 capa. `ROUTING=polyline` y `ROUTING=splines` trazan así la mayoría de las aristas. `EXTRAS=1` añade `mergeEdges`,
 `feedbackEdges`, particiones, `nodePromotion` y `highDegreeNodes`. `ORDERING=1` elige otras formas de reducir los cruces
-y de seguir el orden de entrada. Las opciones se pueden combinar, salvo los
+y de seguir el orden de entrada. `SHAPING=1` corta grafos en filas, reparte capas y añade hipernodos. Las opciones se pueden combinar, salvo los
 valores de una misma.
 
 `TOLERANCE=0` exige igualdad exacta; `REASONS=1` muestra los errores en que coinciden ambos.
@@ -97,7 +99,10 @@ valores de una misma.
   puertos de un grafo anidado siguen sin un orden fijo, por ejemplo con `considerModelOrder` cuando el primer intento no tiene cruces, y
   `MEDIAN_LAYER_SWEEP`, en algunos grafos con puertos que conectan hacia dentro. Este port devuelve `Error.InvalidGraph`.
 - **`cmEnforcedGroupOrders`:** `elkjs` no sabe leer ningún valor de esta opción. Este port la lee como una lista de números,
-  pero no se ha podido comparar.
+  pero no se ha podido comparar. Lo mismo ocurre con `wrapping.cutting.cuts` y `wrapping.validify.forbiddenIndices`.
+- **`wrapping` y `layerUnzipping`:** en algunos grafos ELK falla con una excepción interna. Este port devuelve
+  `Error.InvalidGraph` si una arista fuera a quedar cortada o un nodo sin sitio, y en los demás casos calcula el layout.
+- **`validify.strategy: LOOK_BACK`:** en Java, una resta desborda y se pierde el corte. Este port hace lo mismo que `elkjs`.
 
 ## Diseño
 
@@ -108,7 +113,8 @@ valores de una misma.
 ciclos (`cycles`), capas (`layering`, y `layerers`, `model_order` e `interactive` para las demás estrategias), cruces (`crossings`, `crossing_counter`, `greedy_switch`, e `input_order` para el orden de entrada), posición (`placers`, que elige entre
 `placement`, `linear_segments` y `simplex_placement`) y trazado (`routing`, `segments` y `splitting` para
 aristas ortogonales; `polyline` y `splines` para las demás). `partitions`,
-`promotion` y `high_degree` cambian las capas antes o después de calcularlas. `network_simplex` sirve
+`promotion` y `high_degree` cambian las capas antes o después de calcularlas. `cuts` y `wrapping` cortan el
+grafo en filas, `unzipping` reparte los nodos de una capa entre varias, e `hypernodes` mueve los hipernodos. `network_simplex` sirve
 tanto para las capas como para las posiciones.
 Los puertos se tratan en `ports`, `constraints` y `lateral` (los del norte y del sur); las etiquetas de aristas, en
 `labels`; los self loops, en `loops`. Los puertos del propio grafo se representan con nodos auxiliares (`external`, `layer_rules`);

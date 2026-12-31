@@ -148,6 +148,8 @@ priv fn import_node(mut all: Imported, g: elk.graph.Graph, child: elk.graph.Node
     if freedom != .Free { all.levels[level].fixed_ports = true }
     all.levels[level].part.nodes.push(node)
     all.nodes.insert(child, node)
+    let hypernode = props.flag(HYPERNODE)
+    all.arena.nodes[node.i].hypernode = hypernode
     let ordered = false
     if g.nodes[child.i].parent is .Some(around) { ordered = !props.flag(NO_ORDER) && follows_order(g.nodes[around.i].props) }
     let place = -1i64
@@ -160,6 +162,11 @@ priv fn import_node(mut all: Imported, g: elk.graph.Graph, child: elk.graph.Node
         all.arena.ports[added.i].sweep_group = g.ports[port.i].props.int(SWEEP_GROUP, 0)
         all.ports.insert(port, added)
         if is_lateral(all.arena.ports[added.i].side, direction) { all.levels[level].lateral_ports = true }
+    }
+    if hypernode {
+        all.arena.nodes[node.i].freedom = .Free
+        all.levels[level].shared_ports = true
+        all.levels[level].hypernodes = true
     }
     node
 }
@@ -262,7 +269,7 @@ priv fn import_edge(mut all: Imported, g: elk.graph.Graph, input: elk.graph.Edge
         }
         let own = if k == 0 { level } else { all.arena.nodes[nodes[k].i].level }
         let direction = all.levels[own].settings.direction
-        let added = create_port(mut all.arena, nodes[k], point, k == 0, direction, all.levels[own].settings.merge_edges)?
+        let added = create_port(mut all.arena, nodes[k], point, k == 0, direction, all.levels[own].settings.merge_edges || all.arena.nodes[nodes[k].i].hypernode)?
         if is_lateral(all.arena.ports[added.i].side, direction) { all.levels[own].lateral_ports = true }
         joined.push(added)
     }

@@ -38,6 +38,10 @@ pub struct Level {
     priv chained: bool
     /// `FIRST_TRY_WITH_INITIAL_ORDER`.
     priv first_try: bool
+    /// `HYPERNODES`: nodes that only join edges.
+    priv hypernodes: bool
+    /// Where edges were broken to wrap the graph.
+    priv breaks: Vec<Break>
 }
 
 /// `createLGraph`. The graphs inside another run in the same direction.
@@ -60,7 +64,7 @@ priv fn open_level(g: elk.graph.Graph, origin: elk.graph.NodeId, direction: Opti
         random: elk.util.Random.new(settings.seed), settings: move settings, part: Part.new([])
         external: false, shared_ports: false, fixed_ports: false, lateral_ports: false, center_labels: false, end_labels: false
         self_loops: false, greedy: false, split: false, loops: [], ends: [], replaced: []
-        chained: false, first_try: false
+        chained: false, first_try: false, hypernodes: false, breaks: []
     }
 }
 
@@ -172,6 +176,7 @@ priv fn prepare(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.
     if level.external && settings.is_orthogonal() { level.replaced = replace_upright_externals(mut a, mut level.part, level.freedom) }
     level.first_try = false
     level.chained = settings.semi_interactive && chain_by_position(mut a, level.part)
+    if settings.wrapping == WRAP_SEVERAL { numbers = insert_breaks(mut a, mut level, settings, move numbers)? }
     split_long_edges(mut a, mut level.part)
     if !settings.feedback { for layer in level.part.layers { assign_port_sides(mut a, layer) } }
     if level.shared_ports || level.fixed_ports || settings.feedback || !settings.is_orthogonal() { wrap_inverted_ports(mut a, mut level.part) }
@@ -186,6 +191,7 @@ priv fn prepare(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.
 /// The steps from there to the finished layout, which is still turned.
 priv fn finish(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.Error } {
     let settings = level.settings.clone()
+    if !level.breaks.is_empty() { wrap_rows(mut a, mut level, settings)? }
     if level.greedy {
         let nested = settings.hierarchy
         if settings.one_sided {
@@ -197,6 +203,8 @@ priv fn finish(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.E
         }
     }
     if level.self_loops { restore_loop_ports(mut a, level.part, mut level.loops)? }
+    if settings.unzips { unzip_layers(mut a, mut level.part, g, settings)? }
+    if settings.wrapping == WRAP_ONE { wrap_path(mut a, mut level.part, settings) }
     if level.external { sort_to_layer_ends(a, mut level.part) }
     size_nodes(mut a, level.part, g, settings.direction, false)?
     if level.external { place_outer_port_labels(mut a, level.part, settings) }
@@ -205,7 +213,7 @@ priv fn finish(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.E
     level.ends = []
     if level.end_labels { level.ends = reserve_end_labels(mut a, level.part, settings) }
     if level.center_labels {
-        choose_label_layers(mut a, mut level.part, settings)
+        choose_label_layers(mut a, mut level.part, settings)?
         choose_label_sides(mut a, level.part, settings)
     }
     if level.shared_ports && settings.is_orthogonal() { merge_dummies(mut a, mut level.part) }
@@ -223,11 +231,13 @@ priv fn finish(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.E
     } else {
         route_edges(mut a, mut level.part, settings, mut level.random)
     }
+    if level.hypernodes && settings.is_orthogonal() { move_hypernodes(mut a, level.part) }
     if level.external && settings.is_orthogonal() { route_outer_edges(mut a, mut level.part, settings, level.pad, level.freedom, level.replaced, mut level.random) }
-    join_long_edges(mut a, mut level.part, settings.extra_bends)
+    join_long_edges(mut a, mut level.part, settings.extra_bends)?
     if level.self_loops { restore_loops(mut a, level.loops, settings) }
+    if !level.breaks.is_empty() { mend_breaks(mut a, mut level, settings, mut curves)? }
     if !curved && level.lateral_ports && (level.fixed_ports || settings.feedback || !settings.is_orthogonal()) { reattach_lateral_ports(mut a, mut level.part, false) }
-    if level.center_labels { place_center_labels(mut a, mut level.part, settings) }
+    if level.center_labels { place_center_labels(mut a, mut level.part, settings)? }
     if curved { draw_curves(mut a, level.part, settings, move curves) }
     if level.end_labels { sort_end_labels(a, level.part, mut level.ends) }
     restore_reversed_edges(mut a, level.part)

@@ -10,7 +10,7 @@ namespace elk.layered
 /// What a node stands for: a node of the input, a bend of an edge that spans several layers, the
 /// horizontal part of the edges at a northern or southern port, the labels in the middle of an edge, or a
 /// port of the graph itself, seen from the inside.
-@derive(Copy, Eq) pub enum Kind { Normal, LongEdge, Lateral, Label, External }
+@derive(Copy, Eq) pub enum Kind { Normal, LongEdge, Lateral, Label, External, BreakingPoint }
 
 /// Which part of its edge a label belongs to.
 @derive(Copy, Eq) pub enum LabelEnd { Center, Head, Tail }
@@ -111,6 +111,11 @@ pub struct Node {
     pub flexibility: Option<u64>
     /// `PARTITIONING_PARTITION`: nodes with a lower number come first.
     pub partition: Option<i64>
+    pub hypernode: bool
+    /// For a `BreakingPoint` node, the index of what broke there.
+    pub broken: Option<u64>
+    /// `SPACING_INDIVIDUAL`: the least gap between an edge and a node, for dummy nodes that need a wider one.
+    pub edge_node: Option<f64>
 }
 
 pub struct Port {
@@ -225,7 +230,7 @@ pub fn Arena.new() -> Arena { Arena { nodes: [], ports: [], edges: [], labels: [
 
 pub fn Arena.add_node(mut a: Arena, kind: Kind, origin: Option<elk.graph.NodeId>, size: elk.graph.Point) -> NodeId {
     let node = NodeId { i: a.nodes.len() }
-    a.nodes.push(Node { kind, origin, at: elk.graph.Point {}, size, margin: elk.options.Spacing {}, labels: [], label_placement: 0, minimum: elk.graph.Point {}, ports: [], freedom: .Free, layer: 0, priority: 0, unit: .None, before: [], companions: [], alignment: .None, line_source: .None, line_target: .None, line_has_labels: false, before_label: false, carries: .None, label_side: .Below, external: External {}, rule: .None, level: 0, nested: .None, compound: false, order: .None, cycle_group: 0, sweep_group: 0, first_edges: .None, wanted: .None, cut: .None, old_height: .None, flexibility: .None, partition: .None })
+    a.nodes.push(Node { kind, origin, at: elk.graph.Point {}, size, margin: elk.options.Spacing {}, labels: [], label_placement: 0, minimum: elk.graph.Point {}, ports: [], freedom: .Free, layer: 0, priority: 0, unit: .None, before: [], companions: [], alignment: .None, line_source: .None, line_target: .None, line_has_labels: false, before_label: false, carries: .None, label_side: .Below, external: External {}, rule: .None, level: 0, nested: .None, compound: false, order: .None, cycle_group: 0, sweep_group: 0, first_edges: .None, wanted: .None, cut: .None, old_height: .None, flexibility: .None, partition: .None, hypernode: false, broken: .None, edge_node: .None })
     node
 }
 

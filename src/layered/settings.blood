@@ -84,22 +84,33 @@ priv const NEUTRAL: str = """
 org.eclipse.elk.alignment AUTOMATIC
 org.eclipse.elk.commentBox false
 org.eclipse.elk.contentAlignment []
-org.eclipse.elk.hypernode false
 org.eclipse.elk.insideSelfLoops.activate false
 org.eclipse.elk.interactive false
-org.eclipse.elk.interactiveLayout false
 org.eclipse.elk.spacing.individual -
 org.eclipse.elk.spacing.portsSurrounding -
 org.eclipse.elk.layered.allowNonFlowPortsToSwitchSides false
 org.eclipse.elk.layered.compaction.connectedComponents false
 org.eclipse.elk.layered.compaction.postCompaction.strategy NONE
 org.eclipse.elk.layered.directionCongruency READING_DIRECTION
-org.eclipse.elk.layered.generatePositionAndLayerIds false
-org.eclipse.elk.layered.layerUnzipping.strategy NONE
-org.eclipse.elk.layered.wrapping.strategy OFF
 """
 
+/// Options that this port follows, or that have no effect in ELK either: the last eight are for tools around it.
 priv const HANDLED: str = """
+org.eclipse.elk.layered.wrapping.strategy
+org.eclipse.elk.layered.wrapping.additionalEdgeSpacing
+org.eclipse.elk.layered.wrapping.correctionFactor
+org.eclipse.elk.layered.wrapping.cutting.strategy
+org.eclipse.elk.layered.wrapping.cutting.cuts
+org.eclipse.elk.layered.wrapping.cutting.msd.freedom
+org.eclipse.elk.layered.wrapping.validify.strategy
+org.eclipse.elk.layered.wrapping.validify.forbiddenIndices
+org.eclipse.elk.layered.wrapping.multiEdge.improveCuts
+org.eclipse.elk.layered.wrapping.multiEdge.distancePenalty
+org.eclipse.elk.layered.wrapping.multiEdge.improveWrappedEdges
+org.eclipse.elk.layered.layerUnzipping.strategy
+org.eclipse.elk.layered.layerUnzipping.layerSplit
+org.eclipse.elk.layered.layerUnzipping.resetOnLongEdges
+org.eclipse.elk.layered.layerUnzipping.minimizeEdgeLength
 org.eclipse.elk.layered.crossingMinimization.strategy
 org.eclipse.elk.layered.crossingMinimization.semiInteractive
 org.eclipse.elk.layered.crossingMinimization.forceNodeModelOrder
@@ -160,7 +171,40 @@ org.eclipse.elk.layered.nodePlacement.linearSegments.deflectionDampening
 org.eclipse.elk.layered.nodePlacement.networkSimplex.nodeFlexibility
 org.eclipse.elk.layered.nodePlacement.networkSimplex.nodeFlexibility.default
 org.eclipse.elk.layered.nodePlacement.networkSimplex.nodeFlexibility.recomputeNodePlacement
+org.eclipse.elk.hypernode
+org.eclipse.elk.layered.crossingMinimization.positionChoiceConstraint
+org.eclipse.elk.layered.crossingMinimization.positionId
+org.eclipse.elk.layered.crossingMinimization.inLayerPredOf
+org.eclipse.elk.layered.crossingMinimization.inLayerSuccOf
+org.eclipse.elk.layered.layering.layerChoiceConstraint
+org.eclipse.elk.layered.layering.layerId
+org.eclipse.elk.layered.generatePositionAndLayerIds
+org.eclipse.elk.interactiveLayout
 """
+
+priv const WRAPPING: str = "org.eclipse.elk.layered.wrapping.strategy"
+priv const WRAP_SPACING: str = "org.eclipse.elk.layered.wrapping.additionalEdgeSpacing"
+priv const WRAP_CORRECTION: str = "org.eclipse.elk.layered.wrapping.correctionFactor"
+priv const CUTTING: str = "org.eclipse.elk.layered.wrapping.cutting.strategy"
+priv const WRAP_CUTS: str = "org.eclipse.elk.layered.wrapping.cutting.cuts"
+priv const CUT_FREEDOM: str = "org.eclipse.elk.layered.wrapping.cutting.msd.freedom"
+priv const VALIDIFY: str = "org.eclipse.elk.layered.wrapping.validify.strategy"
+priv const WRAP_FORBIDDEN: str = "org.eclipse.elk.layered.wrapping.validify.forbiddenIndices"
+priv const IMPROVE_CUTS: str = "org.eclipse.elk.layered.wrapping.multiEdge.improveCuts"
+priv const CUT_PENALTY: str = "org.eclipse.elk.layered.wrapping.multiEdge.distancePenalty"
+priv const IMPROVE_WRAPPED: str = "org.eclipse.elk.layered.wrapping.multiEdge.improveWrappedEdges"
+priv const UNZIPPING: str = "org.eclipse.elk.layered.layerUnzipping.strategy"
+priv const LAYER_SPLIT: str = "org.eclipse.elk.layered.layerUnzipping.layerSplit"
+priv const RESET_ON_LONG_EDGES: str = "org.eclipse.elk.layered.layerUnzipping.resetOnLongEdges"
+priv const MINIMIZE_EDGE_LENGTH: str = "org.eclipse.elk.layered.layerUnzipping.minimizeEdgeLength"
+priv const HYPERNODE: str = "org.eclipse.elk.hypernode"
+priv const WRAP_ONE: u64 = 1
+priv const WRAP_SEVERAL: u64 = 2
+priv const CUT_BY_RATIO: u64 = 0
+priv const CUT_BY_SCALE: u64 = 1
+priv const CUT_BY_HAND: u64 = 2
+priv const VALIDIFY_GREEDILY: u64 = 1
+priv const VALIDIFY_BACKWARDS: u64 = 2
 
 priv const HIERARCHY_HANDLING: str = "org.eclipse.elk.hierarchyHandling"
 priv const HIERARCHICAL_SWEEPINESS: str = "org.eclipse.elk.layered.crossingMinimization.hierarchicalSweepiness"
@@ -322,6 +366,21 @@ pub struct Settings {
     priv high_degree: bool
     priv high_degree_limit: i64
     priv high_degree_trees: i64
+    /// Whether layers are split, and whether and how the graph is cut into rows.
+    priv unzips: bool
+    priv wrapping: u64
+    /// Added to `edge_node` for edges that lead back to the next row.
+    priv wrap_spacing: f64
+    priv wrap_correction: f64
+    priv cutting: u64
+    priv wrap_cuts: Vec<i64>
+    priv wrap_forbidden: Vec<i64>
+    priv cut_freedom: i64
+    priv validify: u64
+    priv validify_given: bool
+    priv improve_cuts: bool
+    priv cut_penalty: f64
+    priv improve_wrapped: bool
 }
 
 priv fn read_settings(props: elk.options.Props, owner: str) -> Settings fails { elk.Error } {
@@ -375,7 +434,7 @@ priv fn read_settings(props: elk.options.Props, owner: str) -> Settings fails { 
         ordering: props.ordinal(ORDERING), port_order: props.flag(PORT_ORDER)
         long_edge_order: match props.ordinal(LONG_EDGE_ORDER) { 0 => std.i32.MAX.to_i64(), 1 => std.i32.MIN.to_i64(), _ => 0 }
         node_influence: props.double(NODE_INFLUENCE, 0.0), port_influence: props.double(PORT_INFLUENCE, 0.0)
-        sweep_group_order: props.ordinal(SWEEP_GROUP_ORDER), enforced_groups: enforced_groups(props)?
+        sweep_group_order: props.ordinal(SWEEP_GROUP_ORDER), enforced_groups: if props.has(SWEEP_ENFORCED) { numbers(props, SWEEP_ENFORCED)? } else { [1, 2, 6, 7, 10, 11] }
         component_order: props.ordinal(COMPONENT_ORDER)
         placement: if props.has(NODE_PLACEMENT) { props.ordinal(NODE_PLACEMENT) } else { PLACE_BRANDES_KOEPF }
         placement_again: if props.has(PLACEMENT_AGAIN) { .Some(props.ordinal(PLACEMENT_AGAIN)) } else { .None }
@@ -389,6 +448,14 @@ priv fn read_settings(props: elk.options.Props, owner: str) -> Settings fails { 
         promotion: props.ordinal(PROMOTION), promotion_limit: props.int(PROMOTION_LIMIT, 0)
         high_degree: props.flag(HIGH_DEGREE), high_degree_limit: props.int(HIGH_DEGREE_LIMIT, 16)
         high_degree_trees: props.int(HIGH_DEGREE_TREES, 5)
+        unzips: props.ordinal(UNZIPPING) != 0, wrapping: props.ordinal(WRAPPING)
+        wrap_spacing: props.double(WRAP_SPACING, 10.0), wrap_correction: props.double(WRAP_CORRECTION, 1.0)
+        cutting: if props.has(CUTTING) { props.ordinal(CUTTING) } else { CUT_BY_SCALE }
+        wrap_cuts: numbers(props, WRAP_CUTS)?, wrap_forbidden: numbers(props, WRAP_FORBIDDEN)?
+        cut_freedom: props.int(CUT_FREEDOM, 1)
+        validify: if props.has(VALIDIFY) { props.ordinal(VALIDIFY) } else { VALIDIFY_GREEDILY }, validify_given: props.has(VALIDIFY)
+        improve_cuts: !props.has(IMPROVE_CUTS) || props.flag(IMPROVE_CUTS), cut_penalty: props.double(CUT_PENALTY, 2.0)
+        improve_wrapped: !props.has(IMPROVE_WRAPPED) || props.flag(IMPROVE_WRAPPED)
         spline_mode: if props.has(SPLINE_MODE) { props.ordinal(SPLINE_MODE) } else { SLOPPY }
         sloppy_spacing: props.double(SLOPPY_SPACING, 0.2)
         port_labels: 0, port_label_group: true, size_for_port_labels: false
@@ -401,7 +468,15 @@ priv fn read_settings(props: elk.options.Props, owner: str) -> Settings fails { 
 pub fn Settings.is_orthogonal(s: Settings) -> bool { s.routing != elk.options.EDGE_ROUTING_POLYLINE && s.routing != elk.options.EDGE_ROUTING_SPLINES }
 
 /// `Spacings.getVerticalSpacing`: the gap to keep between two neighbours in a layer.
-pub fn Settings.gap(s: Settings, a: Node, b: Node) -> f64 { s.kind_gap(a.kind, b.kind) }
+pub fn Settings.gap(s: Settings, a: Node, b: Node) -> f64 {
+    let gap = s.kind_gap(a.kind, b.kind)
+    if a.edge_node.is_none() && b.edge_node.is_none() { return gap }
+    match (a.kind, b.kind) {
+        (.LongEdge, .Normal | .Label | .BreakingPoint) | (.Normal | .Label | .BreakingPoint, .LongEdge) =>
+            elk.util.java_max(a.edge_node ?? gap, b.edge_node ?? gap)
+        _ => gap
+    }
+}
 
 pub fn Settings.kind_gap(s: Settings, a: Kind, b: Kind) -> f64 {
     match (a, b) {
@@ -410,7 +485,7 @@ pub fn Settings.kind_gap(s: Settings, a: Kind, b: Kind) -> f64 {
         (.Normal | .Label, .Normal) | (.Normal, .Label) => s.node_node
         (.Lateral, .Label) | (.Label, .Lateral) => s.label_node
         (.Label, .Label) => s.edge_edge
-        (.Normal | .Label, _) | (_, .Normal | .Label) => s.edge_node
+        (.Normal | .Label, _) | (_, .Normal | .Label) | (.BreakingPoint, .LongEdge) | (.LongEdge, .BreakingPoint) => s.edge_node
         _ => s.edge_edge
     }
 }
@@ -422,16 +497,17 @@ priv fn follows_order(props: elk.options.Props) -> bool {
         || props.double(NODE_INFLUENCE, 0.0) != 0.0 || props.double(PORT_INFLUENCE, 0.0) != 0.0
 }
 
-/// ELK documents this option, but cannot read any value for it.
-priv fn enforced_groups(props: elk.options.Props) -> Vec<i64> fails { elk.Error } {
-    if !props.has(SWEEP_ENFORCED) { return [1, 2, 6, 7, 10, 11] }
-    let groups: Vec<i64> = []
-    for part in props.text(SWEEP_ENFORCED).split(",") {
+/// The numbers in a list. ELK documents three options with such lists, but elkjs cannot read any value for them.
+priv fn numbers(props: elk.options.Props, id: str) -> Vec<i64> fails { elk.Error } {
+    let found: Vec<i64> = []
+    if !props.has(id) { return found }
+    for part in props.text(id).split(",") {
         let digits = part.replace("[", "").replace("]", "").trim()
-        let group = std.num.parse_i64(digits) catch { _ => fail elk.Error.InvalidGraph("`cmEnforcedGroupOrders` needs numbers, not `${digits}`.") }
-        groups.push(group)
+        if digits.is_empty() { continue }
+        let number = std.num.parse_i64(digits) catch { _ => fail elk.Error.InvalidGraph("'$id' needs numbers, not '${digits}'.") }
+        found.push(number)
     }
-    groups
+    found
 }
 
 /// Whether nodes or ports that are out of order count along with crossings.

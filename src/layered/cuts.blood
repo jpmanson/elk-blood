@@ -1,0 +1,260 @@
+/// Where to cut a graph that is too long, as indices of the layers that begin a new row: `GraphStats` and the heuristics
+/// `ARDCutIndexHeuristic` and `MSDCutIndexHeuristic`, and how their cuts are made valid and improved.
+namespace elk.layered
+
+/// `GraphStats`: estimates from the sizes of the nodes in each layer.
+priv struct Stretch {
+    /// The aspect ratio to reach.
+    priv ratio: f64
+    priv widths: Vec<f64>
+    priv heights: Vec<f64>
+    /// Whether there can be a cut before each layer, for wrapping one edge and for wrapping several.
+    priv single: Vec<bool>
+    priv several: Vec<bool>
+}
+
+priv fn measure_stretch(a: Arena, part: Part, settings: Settings) -> Stretch {
+    let wanted = settings.aspect * settings.wrap_correction
+    if settings.direction == .Down || settings.direction == .Up { wanted = 1.0 / wanted }
+    let s = Stretch { ratio: wanted, widths: [], heights: [], single: [], several: [] }
+    let labels = [layer.any({ n => a.nodes[n.i].kind == .Label }) for layer in part.layers]
+    for k in 0..part.layers.len() {
+        let width = 0.0
+        let height = 0.0
+        for node in part.layers[k] {
+            let n = a.nodes[node.i]
+            width = elk.util.java_max(width, n.size.x + n.margin.right + n.margin.left + settings.node_node_between)
+            height += n.size.y + n.margin.bottom + n.margin.top + settings.node_node
+            for edge in a.incoming(node) {
+                let source = a.source_node(edge)
+                if a.nodes[source.i].kind != .Lateral { continue }
+                let .Some(owner) = a.nodes[source.i].unit else { continue }
+                height += a.nodes[owner.i].size.y + a.nodes[owner.i].margin.bottom + a.nodes[owner.i].margin.top
+            }
+        }
+        s.widths.push(width)
+        s.heights.push(height)
+        let open = k > 0 && !labels[k] && !labels[k - 1] && !settings.wrap_forbidden.contains(k.to_i64())
+        s.several.push(open)
+        s.single.push(open && joins_two(a, part.layers[k]))
+    }
+    s
+}
+
+/// Whether all edges into the layer connect the same two nodes.
+priv fn joins_two(a: Arena, layer: Vec<NodeId>) -> bool {
+    let ends: Option<(NodeId, NodeId)> = .None
+    for node in layer {
+        for edge in a.incoming(node) {
+            let source = a.source_node(edge)
+            if ends is .Some(found) { if found.0 != source || found.1 != node { return false } }
+            ends = .Some((source, node))
+        }
+    }
+    true
+}
+
+priv fn total_width(s: Stretch) -> f64 {
+    let total = s.widths[0]
+    for k in 1..s.widths.len() { total += s.widths[k] }
+    total
+}
+
+priv fn full_height(s: Stretch) -> f64 {
+    let most = s.heights[0]
+    for height in s.heights { most = elk.util.java_max(most, height) }
+    most
+}
+
+/// `getChunkCount`: how many rows the graph should have.
+priv fn count_rows(s: Stretch) -> i64 {
+    let rows = (total_width(s) / (s.ratio * full_height(s))).sqrt()
+    if rows.is_nan() { return 0 }
+    // Java turns a number that is far too large into -1.
+    if rows >= 9.2e18 { return -1 }
+    std.num.min((rows + 0.5).floor().to_i64(), s.widths.len().to_i64())
+}
+
+/// The cuts for the graph, by the strategy the options ask for.
+priv fn choose_cuts(s: Stretch, settings: Settings) -> Vec<i64> {
+    let allowed = if settings.wrapping == WRAP_SEVERAL { s.several.clone() } else { s.single.clone() }
+    match settings.cutting {
+        CUT_BY_HAND => settings.wrap_cuts.clone()
+        CUT_BY_RATIO => cut_evenly(s, allowed)
+        _ => cut_by_scale(s, allowed, settings.cut_freedom)
+    }
+}
+
+/// `ARDCutIndexHeuristic`: rows with the same number of layers.
+priv fn cut_evenly(s: Stretch, allowed: Vec<bool>) -> Vec<i64> {
+    let rows = count_rows(s)
+    let count = allowed.len().to_i64()
+    let step = count.to_f64() / rows.to_f64()
+    let cuts: Vec<i64> = []
+    for k in 1..rows {
+        let wanted = (k.to_f64() * step + 0.5).floor().to_i64()
+        let lower = wanted - 1
+        while lower > 0 && (!allowed[lower.to_u64()] || cuts.contains(lower)) { lower -= 1 }
+        let upper = wanted
+        while upper < count && (!allowed[upper.to_u64()] || cuts.contains(upper)) { upper += 1 }
+        let cut = if lower == 0 { upper } else if upper >= count || wanted - lower <= upper - wanted { lower } else { upper }
+        if cut > 0 && cut < count && allowed[cut.to_u64()] && !cuts.contains(cut) {
+            cuts.push(cut)
+            cuts.sort_by({ m, n => m.cmp(n) })
+        }
+    }
+    cuts
+}
+
+/// `MSDCutIndexHeuristic`: rows of the same width. Of several numbers of rows, takes the one that fits the ratio best.
+priv fn cut_by_scale(s: Stretch, allowed: Vec<bool>, freedom: i64) -> Vec<i64> {
+    let count = allowed.len()
+    let ends: Vec<f64> = [s.widths[0]]
+    for k in 1..count { ends.push(ends[k - 1] + s.widths[k]) }
+    let total = total_width(s)
+    let guess = count_rows(s) - 1
+    let best = std.f64.NEG_INFINITY
+    let chosen: Vec<i64> = []
+    for m in std.num.max(0i64, guess - freedom)..std.num.min(count.to_i64() - 1, guess + freedom) + 1 {
+        let cuts: Vec<i64> = []
+        let width = total
+        let height = full_height(s)
+        if m > 0 {
+            let share = total / (m + 1).to_f64()
+            let before = 0.0
+            let last = 0.0
+            let row = s.heights[0]
+            width = std.f64.NEG_INFINITY
+            height = 0.0
+            for k in 1..count {
+                if ends[k - 1] - before >= share && allowed[k] {
+                    cuts.push(k.to_i64())
+                    width = elk.util.java_max(width, ends[k - 1] - last)
+                    height += row
+                    before += ends[k - 1] - before
+                    last = ends[k - 1]
+                    row = s.heights[k]
+                }
+                row = elk.util.java_max(row, s.heights[k])
+            }
+            height += row
+        }
+        let scale = elk.util.java_min(1.0 / width, 1.0 / s.ratio / height)
+        if scale > best {
+            best = scale
+            chosen = cuts.clone()
+        }
+    }
+    chosen
+}
+
+/// `validifyIndexesGreedily`: moves each cut on to the next place where there can be one, and those after it with it.
+priv fn push_cuts_on(s: Stretch, cuts: Vec<i64>) -> Vec<i64> {
+    let count = s.single.len().to_i64()
+    let valid: Vec<i64> = []
+    let offset = 0i64
+    for given in cuts {
+        let cut = given + offset
+        while cut < count && !(cut >= 0 && s.single[cut.to_u64()]) {
+            cut += 1
+            offset += 1
+        }
+        if cut >= count { break }
+        valid.push(cut)
+    }
+    valid
+}
+
+/// `validifyIndexesLookingBack`: moves each cut to the closest place where there can be one. In Java the distance to the
+/// left of the first place overflows, and the cut is lost; this does what elkjs does.
+priv fn move_cuts_close(s: Stretch, cuts: Vec<i64>) -> Vec<i64> {
+    let least = std.i32.MIN.to_i64()
+    let valid: Vec<i64> = [least]
+    for k in 1..s.single.len() { if s.single[k] { valid.push(k.to_i64()) } }
+    if cuts.is_empty() || valid.len() == 1 { return [] }
+    valid.push(std.i32.MAX.to_i64())
+    let moved: Vec<i64> = []
+    let at = 0u64
+    let next = 0u64
+    let offset = 0i64
+    while at < valid.len() - 1 && next < cuts.len() {
+        let wanted = cuts[next] + offset
+        while valid[at + 1] < wanted { at += 1 }
+        let chosen = if wanted - valid[at] > valid[at + 1] - wanted { at + 1 } else { at }
+        moved.push(valid[chosen])
+        offset += valid[chosen] - wanted
+        next += 1
+        while next < cuts.len() && cuts[next] + offset <= valid[chosen] { next += 1 }
+        at = chosen + 1
+    }
+    moved
+}
+
+/// A cut that can still move, and the place found for it.
+@derive(Copy) priv struct Cut { priv index: i64, priv found: i64, priv placed: bool }
+
+/// `improveCuts`: moves cuts to where fewer edges cross them.
+priv fn improve_cuts(a: Arena, part: Part, s: Stretch, given: Vec<i64>, penalty: f64) -> Vec<i64> {
+    let cuts: Vec<Cut> = [Cut { index, found: 0, placed: false } for index in given]
+    let spans = count_spans(a, part)
+    let improved: Vec<i64> = []
+    for _ in 0..cuts.len() {
+        let left: Option<u64> = .None
+        let right = next_open(cuts, 0)
+        let best: Option<u64> = .None
+        let lowest = std.f64.INFINITY
+        for k in 1..part.layers.len() {
+            if !s.several[k] { continue }
+            let here = k.to_i64()
+            let to_right = if right is .Some(r) { (cuts[r].index - here).abs() } else if left is .Some(l) { (here - cuts[l].index).abs() + 1 } else { 0 }
+            let to_left = if left is .Some(l) { (here - cuts[l].index).abs() } else { to_right + 1 }
+            let hit = if to_left < to_right { left } else { right }
+            let score = spans[k].to_f64() + std.num.min(to_left, to_right).to_f64().pow(penalty)
+            if score < lowest {
+                lowest = score
+                best = hit
+                if hit is .Some(h) { cuts[h].found = here }
+            }
+            if right is .Some(r) {
+                if cuts[r].index == here {
+                    left = right
+                    right = next_open(cuts, r + 1)
+                }
+            }
+        }
+        let .Some(b) = best else { continue }
+        improved.push(cuts[b].found)
+        cuts[b].placed = true
+        // Neighbours that have no place yet move along.
+        let offset = cuts[b].found - cuts[b].index
+        cuts[b].index += offset
+        let k = b
+        while k > 0 && !cuts[k - 1].placed {
+            k -= 1
+            cuts[k].index += offset
+        }
+        k = b + 1
+        while k < cuts.len() && !cuts[k].placed {
+            cuts[k].index += offset
+            k += 1
+        }
+    }
+    improved.sort_by({ m, n => m.cmp(n) })
+    improved
+}
+
+priv fn next_open(cuts: Vec<Cut>, from: u64) -> Option<u64> {
+    for k in from..cuts.len() { if !cuts[k].placed { return .Some(k) } }
+    .None
+}
+
+/// `computeEdgeSpans`: how many edges pass over from the layers before each one.
+priv fn count_spans(a: Arena, part: Part) -> Vec<i64> {
+    let spans: Vec<i64> = []
+    let open = 0i64
+    for layer in part.layers {
+        spans.push(open)
+        for node in layer { open += a.outgoing(node).len().to_i64() - a.incoming(node).len().to_i64() }
+    }
+    spans
+}

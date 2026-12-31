@@ -326,12 +326,14 @@ priv fn follow_path(a: Arena, start: NodeId, first: EdgeId, mut progress: Vec<Pr
     path
 }
 
-/// Marks the edges between two layers that cross others.
+/// Marks the edges between two layers that cross others. Edges of split layers may lead elsewhere.
 priv fn mark_crossing_edges(a: Arena, left: Vec<NodeId>, right: Vec<NodeId>, mut crossing: Vec<bool>) {
+    if left.is_empty() || right.is_empty() { return }
+    let (from, to) = (a.nodes[left[0].i].layer, a.nodes[right[0].i].layer)
     let open: Vec<EdgeId> = []
     for node in left {
         for port in a.ports_down(node, .East) {
-            for edge in a.ports[port.i].outgoing { if !a.is_in_layer(edge) { open.push(edge) } }
+            for edge in a.ports[port.i].outgoing { if a.nodes[a.target_node(edge).i].layer == to { open.push(edge) } }
         }
     }
     for i in 0..right.len() {
@@ -339,7 +341,7 @@ priv fn mark_crossing_edges(a: Arena, left: Vec<NodeId>, right: Vec<NodeId>, mut
         ports.reverse()
         for port in ports {
             for edge in a.ports[port.i].incoming {
-                if a.is_in_layer(edge) || open.is_empty() { continue }
+                if a.nodes[a.source_node(edge).i].layer != from || open.is_empty() { continue }
                 let k = open.len() - 1
                 while open[k] != edge && k > 0 {
                     crossing[open[k].i] = true

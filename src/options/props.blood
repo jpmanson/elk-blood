@@ -83,7 +83,12 @@ pub fn Props.double(p: Props, id: str, fallback: f64) -> f64 {
 }
 
 pub fn Props.text(p: Props, id: str) -> str {
-    if p.values.get_view_str(id) is .Some(v) { if v is .Str(s) { return s.clone() } }
+    if p.values.get_view_str(id) is .Some(v) {
+        match v {
+            .Str(s) | .Raw(s) => { return s.clone() }
+            _ => {}
+        }
+    }
     ""
 }
 

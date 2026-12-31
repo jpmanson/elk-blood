@@ -55,26 +55,32 @@ priv struct Line {
     priv nodes: Vec<NodeId>
     /// Where the node with the labels was at first.
     priv label: u64
+    /// The layers of the first and the last node. Those in between follow on each other unless the graph is wrapped.
     priv first_layer: u64
+    priv last_layer: u64
     priv strategy: u64
 }
 
-priv fn Line.last_layer(l: Line) -> u64 { l.first_layer + l.nodes.len() - 1 }
+/// The node at the other end of the first of these edges.
+priv fn line_neighbour(a: Arena, node: NodeId, edges: Vec<EdgeId>) -> NodeId fails { elk.Error } {
+    if edges.is_empty() { fail elk.Error.InvalidGraph("An edge with a label ends between its nodes.") }
+    a.opposite(edges[0], node)
+}
 
-priv fn read_line(a: Arena, label: NodeId, strategy: u64) -> Line {
+priv fn read_line(a: Arena, label: NodeId, strategy: u64) -> Line fails { elk.Error } {
     let nodes: Vec<NodeId> = []
-    let node = a.source_node(a.incoming(label)[0])
+    let node = line_neighbour(a, label, a.incoming(label))?
     while a.nodes[node.i].kind == .LongEdge {
         nodes.push(node)
-        node = a.source_node(a.incoming(node)[0])
+        node = line_neighbour(a, node, a.incoming(node))?
     }
     nodes.reverse()
     let at = nodes.len()
     nodes.push(label)
-    node = a.target_node(a.outgoing(label)[0])
+    node = line_neighbour(a, label, a.outgoing(label))?
     while a.nodes[node.i].kind == .LongEdge {
         nodes.push(node)
-        node = a.target_node(a.outgoing(node)[0])
+        node = line_neighbour(a, node, a.outgoing(node))?
     }
     let chosen = strategy
     for l in a.nodes[label.i].labels {
@@ -83,16 +89,17 @@ priv fn read_line(a: Arena, label: NodeId, strategy: u64) -> Line {
             break
         }
     }
-    Line { first_layer: a.nodes[nodes[0].i].layer, nodes: move nodes, label: at, strategy: chosen }
+    let last = a.nodes[nodes[nodes.len() - 1].i].layer
+    Line { first_layer: a.nodes[nodes[0].i].layer, last_layer: last, nodes: move nodes, label: at, strategy: chosen }
 }
 
 /// `LabelDummySwitcher`: moves each label node to one of the layers that its edge crosses.
-priv fn choose_label_layers(mut a: Arena, mut part: Part, settings: Settings) {
+priv fn choose_label_layers(mut a: Arena, mut part: Part, settings: Settings) fails { elk.Error } {
     let groups: Vec<Vec<Line>> = [[] for _ in 0..6]
     for layer in part.layers {
         for node in layer {
             if a.nodes[node.i].kind != .Label { continue }
-            let line = read_line(a, node, settings.label_layers)
+            let line = read_line(a, node, settings.label_layers)?
             groups[line.strategy].push(move line)
         }
     }
@@ -107,25 +114,28 @@ priv fn choose_label_layers(mut a: Arena, mut part: Part, settings: Settings) {
     }
     for strategy in 0..6u64 {
         if strategy == SPACE_EFFICIENT_LAYER {
-            save_space(mut a, mut part, groups[strategy], mut widths)
+            save_space(mut a, mut part, groups[strategy], mut widths)?
             continue
         }
         for line in groups[strategy] {
             let reversed = a.edges[a.incoming(line.nodes[line.label])[0].i].reversed || a.edges[a.outgoing(line.nodes[line.label])[0].i].reversed
             let at_end = (strategy == HEAD_LAYER) != reversed
+            if line.last_layer + 1 < line.first_layer && (strategy == MEDIAN_LAYER || strategy == CENTER_LAYER) {
+                fail elk.Error.InvalidGraph("ELK finds no layer for the label of an edge that wraps around.")
+            }
             let to = match strategy {
-                MEDIAN_LAYER => line.first_layer + (line.nodes.len() - 1) / 2
+                MEDIAN_LAYER => if line.last_layer < line.first_layer { line.first_layer } else { (line.first_layer + line.last_layer) / 2 }
                 WIDEST_LAYER => widest_layer(line, widths)
-                CENTER_LAYER => center_layer(line, widths, settings)
-                _ => if at_end { line.last_layer() } else { line.first_layer }
+                CENTER_LAYER => center_layer(a, line, widths, settings)
+                _ => if at_end { line.last_layer } else { line.first_layer }
             }
             let label = line.nodes[line.label]
             if strategy == HEAD_LAYER || strategy == TAIL_LAYER { a.nodes[label.i].alignment = .Some(if at_end { 1.0 } else { 0.0 }) }
-            move_label(mut a, mut part, line, to, mut widths)
-            let before = a.source_node(a.incoming(label)[0])
+            move_label(mut a, mut part, line, to, mut widths)?
+            let before = line_neighbour(a, label, a.incoming(label))?
             while a.nodes[before.i].kind == .LongEdge {
                 a.nodes[before.i].before_label = true
-                before = a.source_node(a.incoming(before)[0])
+                before = line_neighbour(a, before, a.incoming(before))?
             }
         }
     }
@@ -133,17 +143,17 @@ priv fn choose_label_layers(mut a: Arena, mut part: Part, settings: Settings) {
 
 priv fn widest_layer(line: Line, widths: Vec<f64>) -> u64 {
     let widest = line.first_layer
-    for k in line.first_layer..line.last_layer() + 1 { if widths[k] > widths[widest] { widest = k } }
+    for k in line.first_layer..line.last_layer + 1 { if widths[k] > widths[widest] { widest = k } }
     widest
 }
 
 /// The first layer that reaches the middle of the edge.
-priv fn center_layer(line: Line, widths: Vec<f64>, settings: Settings) -> u64 {
+priv fn center_layer(a: Arena, line: Line, widths: Vec<f64>, settings: Settings) -> u64 {
     let gap = elk.util.java_max(settings.edge_node_between * 2.0, settings.node_node_between)
     let sum = -gap
     let sums: Vec<f64> = []
-    for k in line.first_layer..line.last_layer() + 1 {
-        sum += widths[k] + gap
+    for node in line.nodes {
+        sum += widths[a.nodes[node.i].layer] + gap
         sums.push(sum)
     }
     for k in 0..sums.len() { if sums[k] >= sum / 2.0 { return line.first_layer + k } }
@@ -151,13 +161,15 @@ priv fn center_layer(line: Line, widths: Vec<f64>, settings: Settings) -> u64 {
 }
 
 /// `computeSpaceEfficientAssignment`.
-priv fn save_space(mut a: Arena, mut part: Part, lines: Vec<Line>, mut widths: Vec<f64>) {
+priv fn save_space(mut a: Arena, mut part: Part, lines: Vec<Line>, mut widths: Vec<f64>) fails { elk.Error } {
     let hard: Vec<u64> = []
     let sizes = [a.nodes[line.nodes[line.label].i].size.x for line in lines]
     for k in 0..lines.len() {
         // ELK looks for a layer that is wide enough before it has measured the layers, so they all have a width of 0.
-        if lines[k].nodes.len() == 1 || sizes[k] <= 0.0 {
-            move_label(mut a, mut part, lines[k], lines[k].first_layer, mut widths)
+        let (first, last) = (lines[k].first_layer, lines[k].last_layer)
+        if last + 1 < first { fail elk.Error.InvalidGraph("ELK finds no layer for the label of an edge that wraps around.") }
+        if first == last || (sizes[k] <= 0.0 && first < last) {
+            move_label(mut a, mut part, lines[k], first, mut widths)?
         } else {
             hard.push(k)
         }
@@ -167,7 +179,7 @@ priv fn save_space(mut a: Arena, mut part: Part, lines: Vec<Line>, mut widths: V
         let line = lines[hard[i]].clone()
         let best = line.first_layer
         let best_width = 0.0
-        for layer in line.first_layer..line.last_layer() + 1 {
+        for layer in line.first_layer..line.last_layer + 1 {
             if sizes[hard[i]] <= widths[layer] {
                 best = layer
                 break
@@ -175,7 +187,7 @@ priv fn save_space(mut a: Arena, mut part: Part, lines: Vec<Line>, mut widths: V
             let width = widths[layer]
             let other: Option<u64> = .None
             for j in i + 1..hard.len() {
-                if lines[hard[j]].first_layer <= layer && lines[hard[j]].last_layer() >= layer { other = .Some(hard[j]) }
+                if lines[hard[j]].first_layer <= layer && lines[hard[j]].last_layer >= layer { other = .Some(hard[j]) }
             }
             if other is .Some(o) { width = elk.util.java_max(width, sizes[o]) }
             if width > best_width {
@@ -183,19 +195,25 @@ priv fn save_space(mut a: Arena, mut part: Part, lines: Vec<Line>, mut widths: V
                 best_width = width
             }
         }
-        move_label(mut a, mut part, line, best, mut widths)
+        move_label(mut a, mut part, line, best, mut widths)?
     }
 }
 
 /// Swaps the label node with the edge's dummy node in the layer `to`.
-priv fn move_label(mut a: Arena, mut part: Part, line: Line, to: u64, mut widths: Vec<f64>) {
+priv fn move_label(mut a: Arena, mut part: Part, line: Line, to: u64, mut widths: Vec<f64>) fails { elk.Error } {
     let label = line.nodes[line.label]
-    let from = line.first_layer + line.label
-    if to != from {
+    if to != line.first_layer + line.label {
+        if to < line.first_layer || to - line.first_layer >= line.nodes.len() {
+            fail elk.Error.InvalidGraph("ELK finds no layer for the label of an edge that wraps around.")
+        }
         let other = line.nodes[to - line.first_layer]
-        for k in 0..part.layers[from].len() { if part.layers[from][k] == label { part.layers[from][k] = other } }
-        for k in 0..part.layers[to].len() { if part.layers[to][k] == other { part.layers[to][k] = label } }
-        a.nodes[label.i].layer = to
+        let from = a.nodes[label.i].layer
+        let onto = a.nodes[other.i].layer
+        let place = part.layers[from].find_index({ n => n == label }) ?? 0
+        let other_place = part.layers[onto].find_index({ n => n == other }) ?? 0
+        part.layers[from][place] = other
+        part.layers[onto][other_place] = label
+        a.nodes[label.i].layer = onto
         a.nodes[other.i].layer = from
         let label_in = a.incoming(label)
         let label_out = a.outgoing(label)
@@ -208,7 +226,8 @@ priv fn move_label(mut a: Arena, mut part: Part, line: Line, to: u64, mut widths
             for edge in outgoing { a.set_source(edge, out) }
         }
     }
-    widths[to] = elk.util.java_max(widths[to], a.nodes[label.i].size.x)
+    let layer = a.nodes[label.i].layer
+    widths[layer] = elk.util.java_max(widths[layer], a.nodes[label.i].size.x)
 }
 
 /// `LabelSideSelector`. Labels at the ends of edges are placed before that, so their sides make no difference.
@@ -297,7 +316,7 @@ priv fn set_label_side(mut a: Arena, node: NodeId, side: LabelSide, settings: Se
 }
 
 /// `LabelDummyRemover`: puts the labels where their node was, and gives them back to the edge.
-priv fn place_center_labels(mut a: Arena, mut part: Part, settings: Settings) {
+priv fn place_center_labels(mut a: Arena, mut part: Part, settings: Settings) fails { elk.Error } {
     for layer in 0..part.layers.len() {
         for node in part.layers[layer].clone() {
             if a.nodes[node.i].kind != .Label { continue }
@@ -324,7 +343,7 @@ priv fn place_center_labels(mut a: Arena, mut part: Part, settings: Settings) {
                 }
             }
             for label in labels { a.edges[edge.i].labels.push(label) }
-            join_at(mut a, node, settings.routing == elk.options.EDGE_ROUTING_POLYLINE)
+            join_at(mut a, node, settings.routing == elk.options.EDGE_ROUTING_POLYLINE)?
         }
         part.layers[layer] = [n for n in part.layers[layer] if a.nodes[n.i].kind != .Label]
     }
@@ -382,8 +401,10 @@ priv fn reserve_end_labels(mut a: Arena, part: Part, settings: Settings) -> Vec<
             margin.right = bounds.width - margin.left - size.x
             margin.bottom = bounds.height - margin.top - size.y
             a.nodes[node.i].margin = margin
-            // A northern or southern port shares its labels with its dummy node, which only needs the space.
-            if a.nodes[node.i].kind != .Lateral { for group in groups { all.push(group.clone()) } }
+            // A northern or southern port shares its labels with its dummy node, which only needs the space. Labels
+            // at dummy nodes are never placed: once a graph is wrapped, ELK keeps some with a part of the edge that does
+            // not reach its node.
+            if a.nodes[node.i].kind == .Normal || a.nodes[node.i].kind == .External { for group in groups { all.push(group.clone()) } }
         }
     }
     all
@@ -443,7 +464,7 @@ priv fn sort_end_labels(a: Arena, part: Part, mut groups: Vec<EndLabels>) {
         }
     }
     for k in 0..groups.len() {
-        if a.nodes[groups[k].node.i].kind != .Normal { continue }
+        if a.nodes[groups[k].node.i].kind != .Normal || labelled_edges(a, groups[k].port) < 2 { continue }
         // Stable, so the labels of each edge keep their order.
         groups[k].labels.sort_by({ l, m =>
             let .Some(e) = a.labels[l.i].edge else { return .Equal }
@@ -455,6 +476,16 @@ priv fn sort_end_labels(a: Arena, part: Part, mut groups: Vec<EndLabels>) {
             rank_of_port[a.edges[f.i].target.i].cmp(rank_of_port[a.edges[e.i].target.i])
         })
     }
+}
+
+/// `needsSorting`: how many edges have a label at the port. `move_hypernodes` may have taken some away.
+priv fn labelled_edges(a: Arena, port: PortId) -> u64 {
+    let count = 0u64
+    for edge in a.port_edges(port) {
+        let end: LabelEnd = if a.edges[edge.i].source == port { .Tail } else { .Head }
+        if a.edges[edge.i].labels.any({ l => a.labels[l.i].end == end }) { count += 1 }
+    }
+    count
 }
 
 /// `EndLabelPostprocessor`.

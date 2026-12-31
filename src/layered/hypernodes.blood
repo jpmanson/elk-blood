@@ -1,0 +1,51 @@
+/// `HypernodesProcessor`: moves a small node that only joins edges to where most of those edges bend.
+namespace elk.layered
+
+/// ELK also means to move nodes to the left, but never finds an edge to do so.
+priv fn move_hypernodes(mut a: Arena, part: Part) {
+    for layer in part.layers {
+        for node in layer {
+            if !a.nodes[node.i].hypernode || a.nodes[node.i].ports.len() > 2 { continue }
+            let sides = [a.ports[p.i].side for p in a.nodes[node.i].ports]
+            if sides.any({ s => s != .East && s != .West }) { continue }
+            let left = [s for s in sides if s == .West].len()
+            if left <= sides.len() - left { move_to_bend(mut a, node, part.size.x) }
+        }
+    }
+}
+
+/// `moveHypernode`, to the right: the edges that bend first leave from the middle of the node, up or down.
+priv fn move_to_bend(mut a: Arena, node: NodeId, width: f64) {
+    let far = std.i32.MAX.to_f64()
+    let x = width
+    let across = far
+    let along = far
+    let bent: Vec<EdgeId> = []
+    for edge in a.outgoing(node) {
+        let bends = a.edges[edge.i].bends.clone()
+        if bends.is_empty() { continue }
+        if bends[0].x < x {
+            across = x - bends[0].x
+            along = far
+            bent.clear()
+            x = bends[0].x
+        }
+        if bends[0].x > x { continue }
+        bent.push(edge)
+        if bends.len() > 1 { along = elk.util.java_min(along, (bends[1].y - bends[0].y).abs()) }
+    }
+    let size = a.nodes[node.i].size
+    if bent.is_empty() || across <= size.x / 2.0 || along <= size.y / 2.0 { return }
+    let north = a.add_port(node, .North)
+    a.ports[north.i].at = elk.graph.Point { x: size.x / 2.0, y: 0.0 }
+    let south = a.add_port(node, .South)
+    a.ports[south.i].at = elk.graph.Point { x: size.x / 2.0, y: size.y }
+    for edge in bent {
+        let first = a.edges[edge.i].bends[0]
+        let _ = a.edges[edge.i].bends.try_remove(0)
+        let second = if a.edges[edge.i].bends.is_empty() { a.anchor(a.edges[edge.i].target) } else { a.edges[edge.i].bends[0] }
+        a.set_source(edge, if second.y >= first.y { south } else { north })
+        if a.edges[edge.i].junctions.find_index({ p => p == first }) is .Some(k) { let _ = a.edges[edge.i].junctions.try_remove(k) }
+    }
+    a.nodes[node.i].at.x = x - size.x / 2.0
+}

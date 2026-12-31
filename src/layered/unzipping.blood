@@ -1,0 +1,134 @@
+/// `AlternatingLayerUnzipper`: spreads the nodes of a layer over several layers, in turn, without changing their order.
+namespace elk.layered
+
+/// A place in a layer that is being split.
+@derive(Copy, Eq) priv enum Slot {
+    Taken { node: NodeId }
+    /// `PLACEHOLDER`: keeps the place of a node without a way in, and moves on like a node.
+    Kept
+    /// `NONSHIFTING_PLACEHOLDER`: keeps the place next to a node for one more of its outgoing edges.
+    Blank
+}
+
+/// What the nodes of a layer say about it.
+@derive(Copy) priv struct SplitRule { priv parts: i64, priv resets: bool, priv saves_length: bool }
+
+priv fn unzip_layers(mut a: Arena, mut part: Part, g: elk.graph.Graph, settings: Settings) fails { elk.Error } {
+    let layers: Vec<Vec<NodeId>> = []
+    for layer in part.layers.clone() {
+        let rule = split_rule(a, g, layer)
+        let stays = (rule.saves_length && is_wide(a, layer, settings)) || layer.len().to_i64() < rule.parts
+        if stays {
+            layers.push(layer.clone())
+            continue
+        }
+        if rule.parts < 1 { fail elk.Error.InvalidGraph("A layer cannot be split into ${rule.parts} layers.") }
+        let split: Vec<Vec<Slot>> = Vec.filled(rule.parts.to_u64(), [])
+        split[0] = [Slot.Taken { node } for node in layer]
+        let moved = 0u64
+        let place = 0u64
+        let turn = 0u64
+        while moved < layer.len() {
+            if place >= split[0].len() { fail elk.Error.InvalidGraph("ELK loses count of the nodes in a layer that it splits.") }
+            let slot = split[0][place]
+            if slot == .Blank {
+                place += 1
+                continue
+            }
+            place += shift_slot(mut a, mut split, turn % split.len(), place) + 1
+            moved += 1
+            turn += 1
+            if slot is .Taken { node } { if rule.resets && a.nodes[node.i].kind == .LongEdge { turn = 0 } }
+        }
+        for slots in split {
+            let nodes: Vec<NodeId> = []
+            for slot in slots { if slot is .Taken { node } { nodes.push(node) } }
+            layers.push(move nodes)
+        }
+    }
+    part.layers = move layers
+    renumber_layers(mut a, part)
+}
+
+/// The fewest layers any node asks for. One node is enough to turn off resets, or to save edge length.
+priv fn split_rule(a: Arena, g: elk.graph.Graph, layer: Vec<NodeId>) -> SplitRule {
+    let parts: Option<i64> = .None
+    let rule = SplitRule { parts: 2, resets: true, saves_length: false }
+    for node in layer {
+        let .Some(origin) = a.nodes[node.i].origin else { continue }
+        let props = g.nodes[origin.i].props.clone()
+        if props.has(LAYER_SPLIT) { parts = .Some(std.num.min(parts ?? std.i32.MAX.to_i64(), props.int(LAYER_SPLIT, 2))) }
+        if props.has(RESET_ON_LONG_EDGES) && !props.flag(RESET_ON_LONG_EDGES) { rule.resets = false }
+        if props.flag(MINIMIZE_EDGE_LENGTH) { rule.saves_length = true }
+    }
+    rule.parts = parts ?? 2
+    rule
+}
+
+/// Whether the layer is so wide for its height that splitting it would make edges longer.
+priv fn is_wide(a: Arena, layer: Vec<NodeId>, settings: Settings) -> bool {
+    let count = layer.len().to_f64()
+    let width = 0.0
+    let height = 0.0
+    for node in layer {
+        width = elk.util.java_max(width, a.nodes[node.i].size.x)
+        height += a.nodes[node.i].size.y
+    }
+    height /= count
+    width += elk.util.java_max(2.0 * settings.edge_node_between, elk.util.java_max(count * settings.edge_edge_between, settings.node_node_between))
+    height += elk.util.java_max(settings.node_node, settings.edge_node)
+    width / height >= count / 4.0
+}
+
+/// `shiftNode`: moves what is at the `place` of the first layer to the layer `to`, and leads its edges through the
+/// layers it leaves and those it does not reach. Returns how many more places it takes now.
+priv fn shift_slot(mut a: Arena, mut split: Vec<Vec<Slot>>, to: u64, place: u64) -> u64 {
+    let slot = split[0][place]
+    if to > 0 {
+        let _ = split[0].try_remove(place)
+        split[to].push(slot)
+    }
+    let incoming: Vec<EdgeId> = []
+    let outgoing: Vec<EdgeId> = []
+    if slot is .Taken { node } {
+        incoming = a.incoming(node)
+        outgoing = a.outgoing(node)
+    }
+    incoming.reverse()
+    let taken = 0u64
+    for edge in incoming {
+        let rest = edge
+        for layer in 0..to {
+            let dummy = split_edge(mut a, rest)
+            put_slot(mut split[layer], place + taken, .Taken { node: dummy })
+            rest = a.outgoing(dummy)[0]
+        }
+        if to > 0 { taken += 1 }
+    }
+    if incoming.is_empty() && to > 0 {
+        for layer in 0..to { put_slot(mut split[layer], place + taken, .Kept) }
+        taken += 1
+    }
+    for k in 0..outgoing.len() {
+        let rest = outgoing[k]
+        for layer in to + 1..split.len() {
+            let dummy = split_edge(mut a, rest)
+            split[layer].push(.Taken { node: dummy })
+            rest = a.outgoing(dummy)[0]
+        }
+        if k == 0 { continue }
+        for layer in 0..to + 1 { put_slot(mut split[layer], place + 1, .Blank) }
+        taken += 1
+    }
+    if taken > 0 { taken - 1 } else { 0 }
+}
+
+/// Puts the slot before the one at `place`, or at the end if there are not so many.
+priv fn put_slot(mut slots: Vec<Slot>, place: u64, slot: Slot) {
+    slots.push(slot)
+    let k = slots.len() - 1
+    while k > place {
+        slots.swap(k - 1, k)
+        k -= 1
+    }
+}

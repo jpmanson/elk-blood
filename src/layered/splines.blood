@@ -46,6 +46,8 @@ pub struct Curve {
     priv source: PortId
     priv target: PortId
     priv done: bool
+    /// Whether the edge that goes on through here runs the other way.
+    priv backward: bool
 }
 
 @derive(Copy) priv struct CurveOrder { priv source: u64, priv target: u64, priv weight: i64 }
@@ -156,7 +158,7 @@ pub fn Curves.collect(mut c: Curves, a: Arena, part: Part, gap: u64) {
                     let to = a.target_node(edge)
                     if to == node { continue }
                     let kind = a.nodes[to.i].kind
-                    if kind != .Normal {
+                    if kind != .Normal && kind != .BreakingPoint {
                         let later = a.outgoing(to)
                         if !later.is_empty() { c.next[edge.i] = .Some(later[0]) }
                     }
@@ -228,7 +230,7 @@ pub fn Curves.add_curve(mut c: Curves, a: Arena, edges: Vec<EdgeId>, port: PortI
         let target = a.edges[edge.i].target
         curved.push(CurvedEdge {
             edge, from: curve_end(a, source), to: curve_end(a, target)
-            from_normal: a.nodes[a.source_node(edge).i].kind == .Normal, to_normal: a.nodes[a.target_node(edge).i].kind == .Normal
+            from_normal: is_real(a, a.source_node(edge)), to_normal: is_real(a, a.target_node(edge))
             leaves_left: a.ports[source.i].side == .West, enters_right: a.ports[target.i].side == .East
         })
     }
@@ -245,7 +247,7 @@ pub fn Curves.add_curve(mut c: Curves, a: Arena, edges: Vec<EdgeId>, port: PortI
         edges: move curved, lefts: move lefts, rights: move rights, straight: (own - far).abs() < STRAIGHT_HEIGHT
         top: if down { near_own } else { near_far }, bottom: if down { near_far } else { near_own }, middle
         x: 0.0, width: 0.0, delta: 0.0, before_all: false, mark: 0, rank: 0, in_weight: 0, out_weight: 0, leaving: [], entering: []
-        source: port, target: port, done: false
+        source: port, target: port, done: false, backward: false
     })
     c.all.len() - 1
 }
@@ -442,6 +444,25 @@ pub fn Curves.follow_edges(mut c: Curves, a: Arena) fails { elk.Error } {
     }
 }
 
+/// `isNormalNode`.
+priv fn is_real(a: Arena, node: NodeId) -> bool { a.nodes[node.i].kind == .Normal || a.nodes[node.i].kind == .BreakingPoint }
+
+/// Makes one curve of three, the second of which runs backwards. It belongs to the last edge.
+pub fn Curves.join_chains(mut c: Curves, first: EdgeId, back: EdgeId, last: EdgeId) fails { elk.Error } {
+    if [first, back, last].any({ e => c.chains[e.i].is_empty() }) { fail elk.Error.InvalidGraph("Splines cannot follow an edge that wraps around.") }
+    let chain = c.chains[first.i].clone()
+    let middle = c.chains[back.i].clone()
+    middle.reverse()
+    for edge in middle {
+        if c.of[edge.i] is .Some(curve) { c.all[curve].backward = true }
+        chain.push(edge)
+    }
+    for edge in c.chains[last.i] { chain.push(edge) }
+    c.chains[last.i] = move chain
+    c.chains[first.i] = []
+    c.chains[back.i] = []
+}
+
 /// `FinalSplineBendpointsCalculator`, once long edges are in one piece again.
 priv fn draw_curves(mut a: Arena, part: Part, settings: Settings, move curves: Curves) {
     let c = move curves
@@ -460,6 +481,7 @@ priv fn draw_curves(mut a: Arena, part: Part, settings: Settings, move curves: C
             c.all[curve].done = true
             for e in c.all[curve].edges.clone() {
                 for p in control_points(a, part, settings, c.all[curve], e, places) { a.edges[e.edge.i].bends.push(p) }
+                if c.all[curve].backward { a.edges[e.edge.i].bends.reverse() }
             }
         }
     }
@@ -547,8 +569,9 @@ priv fn sloppy_points(a: Arena, part: Part, curve: Curve, e: CurvedEdge, places:
         x: start.x * 0.25 + middle.x * 0.5 + end.x * 0.25
         y: start.y * 0.25 + middle.y * 0.5 + end.y * 0.25
     }
-    let free_start = e.from_normal && passes(a, part, places, a.ports[curve.source.i].node, down, start, half)
-    let free_end = e.to_normal && passes(a, part, places, a.ports[curve.target.i].node, !down, half, end)
+    // `mend_breaks` has already taken the ends of rows out of their layers.
+    let free_start = e.from_normal && a.nodes[a.ports[curve.source.i].node.i].kind == .Normal && passes(a, part, places, a.ports[curve.source.i].node, down, start, half)
+    let free_end = e.to_normal && a.nodes[a.ports[curve.target.i].node.i].kind == .Normal && passes(a, part, places, a.ports[curve.target.i].node, !down, half, end)
     let points: Vec<elk.graph.Point> = []
     if free_start && free_end { points.push(middle) }
     if !free_start {

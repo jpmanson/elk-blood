@@ -63,7 +63,7 @@ priv fn place_by_alignment(mut a: Arena, part: Part, settings: Settings) fails {
         let b = Alignment.new(a.nodes.len(), leftward, up)
         b.align_nodes(a, part, around)
         b.shift_inside_blocks(a, part)?
-        b.compact(a, part, around, settings)
+        b.compact(a, part, around, settings)?
         built.push(move b)
     }
     if settings.alignment == ALIGN_BALANCED || (settings.alignment == 0 && !settings.favor_straight) {
@@ -164,7 +164,9 @@ priv fn straightest(a: Arena, position: Vec<u64>, edges: Vec<EdgeId>, node: Node
 priv fn is_inner(a: Arena, node: NodeId) -> bool {
     if a.nodes[node.i].kind != .LongEdge { return false }
     for edge in a.incoming(node) {
-        if a.nodes[a.source_node(edge).i].kind == .LongEdge && !a.is_in_layer(edge) { return true }
+        let source = a.source_node(edge)
+        // Edges may lead back a layer once `unzip_layers` has cut them.
+        if a.nodes[source.i].kind == .LongEdge && a.nodes[source.i].layer + 1 == a.nodes[node.i].layer { return true }
     }
     false
 }
@@ -288,7 +290,7 @@ pub fn Alignment.block(b: Alignment, first: NodeId) -> Vec<NodeId> {
 }
 
 /// `horizontalCompaction`: gives each block a y coordinate.
-pub fn Alignment.compact(mut b: Alignment, a: Arena, part: Part, around: Surroundings, settings: Settings) {
+pub fn Alignment.compact(mut b: Alignment, a: Arena, part: Part, around: Surroundings, settings: Settings) fails { elk.Error } {
     for i in b.layer_order(part.layers.len()) {
         let nodes = part.layers[i].clone()
         if b.up { nodes.reverse() }
@@ -300,6 +302,7 @@ pub fn Alignment.compact(mut b: Alignment, a: Arena, part: Part, around: Surroun
     for i in b.layer_order(part.layers.len()) {
         for node in part.layers[i] {
             let root = b.root[node.i]
+            if !b.placed[root.i] { fail elk.Error.InvalidGraph("ELK cannot place nodes whose edges lead back a layer. Try another strategy for `nodePlacement`.") }
             b.y[node.i] = b.y[root.i]
             if root == node {
                 let shift = b.shift[b.sink[node.i].i]

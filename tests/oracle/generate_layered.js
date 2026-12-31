@@ -12,6 +12,7 @@
 // ROUTING=polyline or splines draws most edges that way. It goes along with all of the above.
 // EXTRAS=1 adds options that merge edges, keep feedback edges on their side, group nodes or change layers afterwards.
 // ORDERING=1 adds options for the order of nodes and ports within layers, many of which follow the order of the input.
+// SHAPING=1 adds options that split layers or cut the graph into rows, and nodes that only join edges.
 // DENSE=1 prints equally sized, densely connected rows of nodes instead. Their edges often need split segments.
 const count = +(process.argv[2] ?? 1000);
 let state = +(process.argv[3] ?? 1);
@@ -43,6 +44,7 @@ const byOrder = process.env.STRATEGIES === 'order';
 const routing = process.env.ROUTING;
 const withExtras = !!process.env.EXTRAS;
 const withOrdering = !!process.env.ORDERING;
+const withShaping = !!process.env.SHAPING;
 const withLoops = !!process.env.LOOPS;
 const withEdgeLabels = !!process.env.EDGE_LABELS;
 const strategies = ['MEDIAN_LAYER', 'TAIL_LAYER', 'HEAD_LAYER', 'SPACE_EFFICIENT_LAYER', 'WIDEST_LAYER', 'CENTER_LAYER'];
@@ -152,6 +154,7 @@ function options() {
     if (chance(0.2)) o['elk.layered.unnecessaryBendpoints'] = chance(0.8);
   }
   if (withExtras) extraOptions(o);
+  if (withShaping) shapingOptions(o);
   if (withStrategies) {
     delete o['elk.nodeSize.fixedGraphSize'];
     if (byOrder) return orderOptions(o);
@@ -177,6 +180,22 @@ function extraOptions(o) {
     if (chance(0.9)) o['elk.layered.highDegreeNodes.threshold'] = int(1, 6);
     if (chance(0.5)) o['elk.layered.highDegreeNodes.treeHeight'] = int(0, 4);
   }
+}
+/** Options that split layers or cut the graph into rows. */
+function shapingOptions(o) {
+  const wrap = 'elk.layered.wrapping.', kind = pick(['', 'unzip', 'one', 'several', 'several']);
+  if (kind === 'unzip' || chance(0.1)) o['elk.layered.layerUnzipping.strategy'] = 'ALTERNATING';
+  if (kind === 'one') o[wrap + 'strategy'] = 'SINGLE_EDGE';
+  if (kind === 'several') o[wrap + 'strategy'] = 'MULTI_EDGE';
+  if (chance(0.6)) o['elk.aspectRatio'] = pick([0.2, 0.5, 1, 1.6]);
+  if (chance(0.3)) o[wrap + 'additionalEdgeSpacing'] = pick([0, int(1, 40), next() * 20]);
+  if (chance(0.3)) o[wrap + 'correctionFactor'] = pick([0.3, 0.7, 1.5, 3]);
+  if (chance(0.5)) o[wrap + 'cutting.strategy'] = pick(['ARD', 'MSD']);
+  if (chance(0.3)) o[wrap + 'cutting.msd.freedom'] = int(0, 4);
+  if (chance(0.5)) o[wrap + 'validify.strategy'] = pick(['NO', 'GREEDY', 'LOOK_BACK', 'LOOK_BACK']);
+  if (chance(0.3)) o[wrap + 'multiEdge.improveCuts'] = chance(0.3);
+  if (chance(0.3)) o[wrap + 'multiEdge.distancePenalty'] = pick([0, 0.5, 1, 3]);
+  if (chance(0.3)) o[wrap + 'multiEdge.improveWrappedEdges'] = chance(0.3);
 }
 /** Options for the order within layers. Graphs that are laid out together need the same `strategy`. */
 function orderingOptions(o, strategy, depth) {
@@ -255,6 +274,12 @@ function graph(n) {
         if (chance(0.3)) o['elk.layered.considerModelOrder.groupModelOrder.cycleBreakingId'] = int(0, 3);
         if (chance(0.03)) o['elk.layered.considerModelOrder.noModelOrder'] = true;
         child.x = int(0, 60) * 10; child.y = int(0, 300);
+      }
+      if (withShaping) {
+        if (chance(0.15)) o['elk.hypernode'] = chance(0.95);
+        if (chance(0.15)) o['elk.layered.layerUnzipping.layerSplit'] = int(1, 4);
+        if (chance(0.1)) o['elk.layered.layerUnzipping.resetOnLongEdges'] = chance(0.2);
+        if (chance(0.05)) o['elk.layered.layerUnzipping.minimizeEdgeLength'] = chance(0.9);
       }
       if (withOrdering) {
         if (chance(0.4)) o['elk.position'] = `(${int(0, 300)}, ${int(0, 300)})`;

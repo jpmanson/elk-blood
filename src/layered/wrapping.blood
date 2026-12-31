@@ -1,0 +1,401 @@
+/// `SingleEdgeGraphWrapper`, `BreakingPointInserter`, `BreakingPointProcessor` and `BreakingPointRemover`: cut a long graph
+/// into rows. Rows after the first run back to the first layer, below those before.
+namespace elk.layered
+
+/// `BPInfo`: where an edge leaves its row, and where it comes back in the next one.
+@derive(Copy) pub struct Break {
+    priv start: NodeId
+    priv end: NodeId
+    /// The parts of the edge: up to the start, from there back to the end, and on.
+    priv first: EdgeId
+    priv back: EdgeId
+    priv last: EdgeId
+    /// The dummy nodes next to the start and the end, and the edge between the latter and its next dummy.
+    priv start_dummy: NodeId
+    priv end_dummy: NodeId
+    priv end_edge: EdgeId
+    priv before: Option<u64>
+    priv after: Option<u64>
+}
+
+/// `SingleEdgeGraphWrapper`, for graphs that are mostly a path.
+priv fn wrap_path(mut a: Arena, mut part: Part, settings: Settings) {
+    let count = part.layers.len()
+    if count == 0 { return }
+    let s = measure_stretch(a, part, settings)
+    let widest = s.widths[0]
+    for width in s.widths { widest = elk.util.java_max(widest, width) }
+    if s.ratio > widest * count.to_f64() / widest { return }
+    let cuts = make_valid(s, choose_cuts(s, settings), settings.validify)
+    if cuts.is_empty() { return }
+    let next = 0u64
+    let to = 0u64
+    for k in 0..count {
+        if next < cuts.len() && k.to_i64() == cuts[next] {
+            to = 0
+            next += 1
+        }
+        if k != to {
+            for node in part.layers[k].clone() {
+                part.layers[k] = [n for n in part.layers[k] if n != node]
+                part.layers[to].push(node)
+                a.nodes[node.i].layer = to
+                if to > 0 { continue }
+                for edge in a.incoming(node) {
+                    a.reverse(edge)
+                    let _ = lead_through_layers(mut a, mut part, edge, 1, settings)
+                }
+            }
+        }
+        to += 1
+    }
+    drop_empty_layers(mut a, mut part)
+}
+
+priv fn make_valid(s: Stretch, cuts: Vec<i64>, how: u64) -> Vec<i64> {
+    match how {
+        VALIDIFY_GREEDILY => push_cuts_on(s, cuts)
+        VALIDIFY_BACKWARDS => move_cuts_close(s, cuts)
+        _ => cuts
+    }
+}
+
+priv fn drop_empty_layers(mut a: Arena, mut part: Part) {
+    part.layers = [layer.clone() for layer in part.layers if !layer.is_empty()]
+    renumber_layers(mut a, part)
+}
+
+/// `CuttingUtils.insertDummies`: gives the edge a dummy node in each layer from its source's to its target's. The first
+/// comes before the last `offset` nodes of its layer. Returns the parts of the edge after each dummy.
+priv fn lead_through_layers(mut a: Arena, mut part: Part, edge: EdgeId, offset: u64, settings: Settings) -> Vec<EdgeId> {
+    let from = a.nodes[a.source_node(edge).i].layer
+    let to = a.nodes[a.target_node(edge).i].layer
+    let parts: Vec<EdgeId> = []
+    let part_of_edge = edge
+    for layer in from..to + 1 {
+        if a.edges[part_of_edge.i].thickness < 0.0 { a.edges[part_of_edge.i].thickness = 0.0 }
+        // Labels stay where they are, unlike with other long edges.
+        let labels = a.edges[part_of_edge.i].labels.clone()
+        let dummy = cut_edge(mut a, part_of_edge, a.edges[part_of_edge.i].thickness)
+        let rest = a.outgoing(dummy)[0]
+        a.edges[part_of_edge.i].labels = move labels
+        a.edges[rest.i].labels = []
+        let before = a.source_node(part_of_edge)
+        if a.nodes[before.i].kind == .LongEdge {
+            a.nodes[dummy.i].line_source = a.nodes[before.i].line_source
+            a.nodes[dummy.i].line_target = a.nodes[before.i].line_target
+        } else {
+            a.nodes[dummy.i].line_source = .Some(a.edges[part_of_edge.i].source)
+            a.nodes[dummy.i].line_target = .Some(a.edges[rest.i].target)
+        }
+        a.nodes[dummy.i].edge_node = .Some(settings.edge_node + settings.wrap_spacing)
+        a.nodes[dummy.i].layer = layer
+        let place = part.layers[layer].len()
+        if layer == from { place -= std.num.min(offset, place) }
+        put_node(mut part.layers[layer], place, dummy)
+        parts.push(rest)
+        part_of_edge = rest
+    }
+    parts
+}
+
+priv fn put_node(mut nodes: Vec<NodeId>, place: u64, node: NodeId) {
+    nodes.push(node)
+    let k = nodes.len() - 1
+    while k > place {
+        nodes.swap(k - 1, k)
+        k -= 1
+    }
+}
+
+/// `BreakingPointInserter`: puts two new layers at every cut, where each edge that passes ends and begins again. Returns
+/// the numbers of all layers, where new ones count as 0.
+priv fn insert_breaks(mut a: Arena, mut level: Level, settings: Settings, move numbers: Vec<i64>) -> Vec<i64> fails { elk.Error } {
+    level.breaks = []
+    if level.part.layers.is_empty() { return numbers }
+    let s = measure_stretch(a, level.part, settings)
+    let cuts = choose_cuts(s, settings)
+    if settings.improve_cuts { cuts = improve_cuts(a, level.part, s, cuts, settings.cut_penalty) }
+    if settings.validify_given { cuts = make_valid(s, cuts, settings.validify) }
+    let count = level.part.layers.len()
+    cuts = [c for c in cuts if c > 0 && c < count.to_i64() && s.several[c.to_u64()]]
+    let layers: Vec<Vec<NodeId>> = []
+    let renumbered: Vec<i64> = []
+    let open: Vec<EdgeId> = []
+    let is_open = Vec.filled(a.edges.len(), false)
+    let next = 0u64
+    for k in 0..count {
+        let layer = level.part.layers[k].clone()
+        layers.push(layer.clone())
+        renumbered.push(numbers[k])
+        if next >= cuts.len() { continue }
+        for node in layer {
+            for edge in a.outgoing(node) {
+                open.push(edge)
+                is_open[edge.i] = true
+            }
+            for edge in a.incoming(node) { is_open[edge.i] = false }
+        }
+        if k.to_i64() + 1 != cuts[next] { continue }
+        next += 1
+        open = [e for e in open if is_open[e.i]]
+        if open.is_empty() && settings.crossings != CROSSINGS_INTERACTIVE && settings.crossings != CROSSINGS_LEFT_ALONE {
+            fail elk.Error.InvalidGraph("The graph cannot be wrapped where no edge connects its layers.")
+        }
+        let starts: Vec<NodeId> = []
+        let ends: Vec<NodeId> = []
+        for edge in open {
+            let one = break_edge(mut a, mut level.breaks, edge)
+            starts.push(one.start)
+            ends.push(one.end)
+        }
+        layers.push(move starts)
+        layers.push(move ends)
+        for _ in 0..2 { renumbered.push(0) }
+    }
+    level.part.layers = move layers
+    renumber_layers(mut a, level.part)
+    renumbered
+}
+
+priv fn break_edge(mut a: Arena, mut breaks: Vec<Break>, edge: EdgeId) -> Break {
+    let ends: Vec<NodeId> = []
+    let ports: Vec<PortId> = []
+    for _ in 0..2 {
+        let node = a.add_node(.BreakingPoint, .None, elk.graph.Point {})
+        a.nodes[node.i].freedom = .SideFixed
+        a.nodes[node.i].level = a.nodes[a.source_node(edge).i].level
+        a.nodes[node.i].broken = .Some(breaks.len())
+        ports.push(a.add_port(node, .West))
+        ports.push(a.add_port(node, .East))
+        ends.push(node)
+    }
+    let source = a.edges[edge.i].source
+    let first = a.add_edge(.None, source, ports[0])
+    let back = a.add_edge(.None, ports[1], ports[2])
+    for added in [first, back] { a.edges[added.i].order = a.edges[edge.i].order }
+    a.set_source(edge, ports[3])
+    let before = a.nodes[a.ports[source.i].node.i].broken
+    if before is .Some(earlier) { breaks[earlier].after = .Some(breaks.len()) }
+    let one = Break { start: ends[0], end: ends[1], first, back, last: edge, start_dummy: ends[0], end_dummy: ends[1], end_edge: back, before, after: .None }
+    breaks.push(one)
+    one
+}
+
+/// `BreakingPointProcessor`: moves every row to the first layer, and leads edges back from the end of one to the next.
+priv fn wrap_rows(mut a: Arena, mut level: Level, settings: Settings) fails { elk.Error } {
+    let layers: Vec<Vec<NodeId>> = [[]]
+    for layer in level.part.layers { layers.push(layer.clone()) }
+    level.part.layers = move layers
+    renumber_layers(mut a, level.part)
+    let to = 1u64
+    let comes_back = false
+    for k in 1..level.part.layers.len() {
+        let moved = level.part.layers[k].clone()
+        level.part.layers[k] = []
+        for node in moved {
+            level.part.layers[to].push(node)
+            a.nodes[node.i].layer = to
+        }
+        to += 1
+        if comes_back {
+            for back in 0..moved.len() {
+                let node = moved[moved.len() - 1 - back]
+                for edge in a.incoming(node) {
+                    a.reverse(edge)
+                    let parts = lead_through_layers(mut a, mut level.part, edge, moved.len(), settings)
+                    let .Some(one) = a.nodes[node.i].broken else { continue }
+                    level.breaks[one].start_dummy = a.source_node(parts[parts.len() - 1])
+                    level.breaks[one].end_dummy = a.target_node(edge)
+                    level.breaks[one].end_edge = edge
+                }
+            }
+            comes_back = false
+        } else if !moved.is_empty() && a.nodes[moved[0].i].kind == .BreakingPoint {
+            comes_back = true
+            to = 0
+        }
+    }
+    drop_empty_layers(mut a, mut level.part)
+    if !settings.improve_wrapped { return }
+    let w = Wrapping { places: Vec.filled(a.nodes.len(), 0i64) }
+    for layer in level.part.layers { for k in 0..layer.len() { w.places[layer[k].i] = k.to_i64() } }
+    w.join_breaks(mut a, mut level.part, mut level.breaks)?
+    for forward in [true, false] { w.shorten_edges(mut a, mut level.part, level.breaks, forward)? }
+}
+
+/// The numbers of the nodes within their layers, as ELK keeps them while it moves nodes.
+priv struct Wrapping { priv places: Vec<i64> }
+
+/// `updateIndexesAfter`.
+priv fn Wrapping.close_gap(mut w: Wrapping, a: Arena, part: Part, node: NodeId) {
+    let layer = part.layers[a.nodes[node.i].layer]
+    let k = w.places[node.i] + 1
+    while k < layer.len().to_i64() {
+        if k >= 0 { w.places[layer[k.to_u64()].i] -= 1 }
+        k += 1
+    }
+}
+
+priv fn lift_out(a: Arena, mut part: Part, node: NodeId) {
+    let layer = a.nodes[node.i].layer
+    part.layers[layer] = [n for n in part.layers[layer] if n != node]
+}
+
+priv fn move_to_place(mut a: Arena, mut part: Part, node: NodeId, layer: u64, place: i64) {
+    lift_out(a, mut part, node)
+    a.nodes[node.i].layer = layer
+    put_node(mut part.layers[layer], std.num.max(place, 0).to_u64(), node)
+}
+
+/// `improveMultiCutIndexEdges`: an edge that passes several cuts comes back only once.
+priv fn Wrapping.join_breaks(mut w: Wrapping, mut a: Arena, mut part: Part, mut breaks: Vec<Break>) fails { elk.Error } {
+    for l in 0..part.layers.len() {
+        for node in part.layers[l].clone() {
+            let .Some(known) = a.nodes[node.i].broken else { continue }
+            if breaks[known].start != node || breaks[known].before.is_some() { continue }
+            let current = breaks[known]
+            while current.after is .Some(k) {
+                let next = breaks[k]
+                let _ = w.drop_dummies(mut a, mut part, next.start, next.start_dummy, false, true)?
+                for moved in [current.end, next.start, next.start_dummy, next.end_dummy] { w.close_gap(a, part, moved) }
+                a.set_target(next.end_edge, a.edges[current.end_edge.i].target)
+                let old = a.edges[current.end_edge.i].target
+                detach(mut a.ports[old.i].incoming, current.end_edge)
+                for gone in [current.end, next.start, next.start_dummy, next.end_dummy] { lift_out(a, mut part, gone) }
+                let joined = Break {
+                    start: current.start, end: next.end, first: current.first, back: next.back, last: next.last
+                    start_dummy: current.start_dummy, end_dummy: current.end_dummy, end_edge: next.end_edge
+                    before: current.before, after: next.after
+                }
+                a.nodes[joined.start.i].broken = .Some(breaks.len())
+                a.nodes[joined.end.i].broken = .Some(breaks.len())
+                breaks.push(joined)
+                current = joined
+            }
+        }
+    }
+}
+
+/// `improveUnneccesarilyLongEdges`: moves the ends of rows closer to the nodes that their edges come from or lead to.
+priv fn Wrapping.shorten_edges(mut w: Wrapping, mut a: Arena, mut part: Part, breaks: Vec<Break>, forward: bool) fails { elk.Error } {
+    let again = true
+    while again {
+        // Like ELK, only asks about the last one.
+        again = false
+        for step in 0..part.layers.len() {
+            let l = if forward { part.layers.len() - 1 - step } else { step }
+            for node in part.layers[l].clone() {
+                let .Some(known) = a.nodes[node.i].broken else { continue }
+                let one = breaks[known]
+                if (if forward { one.end } else { one.start }) != node { continue }
+                again = w.drop_dummies(mut a, mut part, node, if forward { one.end_dummy } else { one.start_dummy }, forward, false)?
+            }
+        }
+    }
+}
+
+/// `dropDummies`: moves the end of a row and the dummy node beside it to the next layer, as long as they stay together.
+priv fn Wrapping.drop_dummies(mut w: Wrapping, mut a: Arena, mut part: Part, node: NodeId, dummy: NodeId, forward: bool, force: bool) -> bool fails { elk.Error } {
+    let one = next_dummy(a, node, forward)
+    let two = next_dummy(a, dummy, forward)
+    let moved = false
+    while one is .Some(first) {
+        let .Some(second) = two else { break }
+        if !force && !w.stay_together(a, part, first, second, forward) { break }
+        one = next_dummy(a, first, forward)
+        two = next_dummy(a, second, forward)
+        w.close_gap(a, part, dummy)
+        w.close_gap(a, part, node)
+        let layer = a.nodes[first.i].layer
+        join_at(mut a, first, false)?
+        join_at(mut a, second, false)?
+        let at_first = w.places[first.i]
+        let at_second = w.places[second.i]
+        if forward {
+            move_to_place(mut a, mut part, dummy, layer, at_second)
+            move_to_place(mut a, mut part, node, layer, at_first + 1)
+        } else {
+            move_to_place(mut a, mut part, node, layer, at_first)
+            move_to_place(mut a, mut part, dummy, layer, at_second + 1)
+        }
+        w.places[dummy.i] = at_second
+        w.places[node.i] = at_first
+        lift_out(a, mut part, first)
+        lift_out(a, mut part, second)
+        moved = true
+    }
+    moved
+}
+
+/// `isAdjacentOrSeparatedByBreakingpoints`.
+priv fn Wrapping.stay_together(w: Wrapping, a: Arena, part: Part, one: NodeId, two: NodeId, forward: bool) -> bool {
+    let layer = part.layers[a.nodes[one.i].layer]
+    let k = w.places[if forward { two.i } else { one.i }] + 1
+    let end = w.places[if forward { one.i } else { two.i }]
+    while k < end {
+        let between = layer[k.to_u64()]
+        if a.nodes[between.i].kind != .BreakingPoint && !turns_back(a, between) { return false }
+        k += 1
+    }
+    true
+}
+
+/// `isInLayerDummy`.
+priv fn turns_back(a: Arena, node: NodeId) -> bool {
+    if a.nodes[node.i].kind != .LongEdge { return false }
+    a.connected(node).any({ e => a.source_node(e) != a.target_node(e) && a.is_in_layer(e) })
+}
+
+/// `nextLongEdgeDummy`.
+priv fn next_dummy(a: Arena, node: NodeId, forward: bool) -> Option<NodeId> {
+    for edge in if forward { a.outgoing(node) } else { a.incoming(node) } {
+        let other = a.opposite(edge, node)
+        if a.nodes[other.i].kind == .LongEdge && a.nodes[other.i].layer != a.nodes[node.i].layer { return .Some(other) }
+    }
+    .None
+}
+
+/// `BreakingPointRemover`: puts the parts of each broken edge together again.
+priv fn mend_breaks(mut a: Arena, mut level: Level, settings: Settings, mut curves: Curves) fails { elk.Error } {
+    for layer in level.part.layers.clone() {
+        for node in layer {
+            let known = a.nodes[node.i].broken
+            while known is .Some(k) {
+                let one = level.breaks[k]
+                // Edges that pass several cuts are mended from their last break on.
+                if one.end == node && one.after.is_some() { break }
+                if one.start == node { break }
+                mend(mut a, one, settings, mut curves)?
+                known = one.before
+            }
+        }
+    }
+    for k in 0..level.part.layers.len() {
+        level.part.layers[k] = [n for n in level.part.layers[k] if a.nodes[n.i].kind != .BreakingPoint]
+    }
+}
+
+priv fn mend(mut a: Arena, one: Break, settings: Settings, mut curves: Curves) fails { elk.Error } {
+    let curved = settings.routing == elk.options.EDGE_ROUTING_SPLINES
+    if curved { curves.join_chains(one.first, one.back, one.last)? }
+    let slanted = settings.routing == elk.options.EDGE_ROUTING_POLYLINE
+    let bends = a.edges[one.first.i].bends.clone()
+    if slanted { bends.push(a.nodes[one.start.i].at) }
+    let back = a.edges[one.back.i].bends.clone()
+    back.reverse()
+    for bend in back { bends.push(bend) }
+    if slanted { bends.push(a.nodes[one.end.i].at) }
+    for bend in a.edges[one.last.i].bends { bends.push(bend) }
+    // Curves get their points later, from all three parts.
+    if curved { bends = [] }
+    a.edges[one.last.i].bends = move bends
+    a.set_source(one.last, a.edges[one.first.i].source)
+    for part in [one.back, one.first] {
+        for point in a.edges[part.i].junctions.clone() { a.edges[one.last.i].junctions.push(point) }
+        let source = a.edges[part.i].source
+        let target = a.edges[part.i].target
+        detach(mut a.ports[source.i].outgoing, part)
+        detach(mut a.ports[target.i].incoming, part)
+    }
+}
