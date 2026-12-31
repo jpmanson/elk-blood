@@ -93,6 +93,7 @@ priv fn straightest(a: Arena, position: Vec<u64>, edges: Vec<EdgeId>, node: Node
     let found: Vec<Neighbour> = []
     let highest = 0i64
     for edge in edges {
+        if a.is_in_layer(edge) { continue }
         let priority = a.edges[edge.i].priority_straightness
         if priority > highest {
             highest = priority
@@ -108,7 +109,7 @@ priv fn straightest(a: Arena, position: Vec<u64>, edges: Vec<EdgeId>, node: Node
 priv fn is_inner(a: Arena, node: NodeId) -> bool {
     if a.nodes[node.i].kind != .LongEdge { return false }
     for edge in a.incoming(node) {
-        if a.nodes[a.source_node(edge).i].kind == .LongEdge { return true }
+        if a.nodes[a.source_node(edge).i].kind == .LongEdge && !a.is_in_layer(edge) { return true }
     }
     false
 }
@@ -190,18 +191,18 @@ pub fn Alignment.shift_inside_blocks(mut b: Alignment, a: Arena, part: Part) {
     for layer in part.layers {
         for root in layer {
             if b.root[root.i] != root { continue }
-            let above = 0.0
-            let below = a.nodes[root.i].size.y
+            let above = a.nodes[root.i].margin.top
+            let below = a.nodes[root.i].size.y + a.nodes[root.i].margin.bottom
             let current = root
             while b.align[current.i] != root {
                 let next = b.align[current.i]
                 let edge = connecting_edge(a, current, next)
-                let source = a.ports[a.edges[edge.i].source.i].at.y
-                let target = a.ports[a.edges[edge.i].target.i].at.y
-                let inner = b.inner[current.i] + (if b.leftward { target - source } else { source - target })
+                let near = if b.leftward { a.edges[edge.i].target } else { a.edges[edge.i].source }
+                let far = a.opposite_port(edge, near)
+                let inner = b.inner[current.i] + (a.ports[near.i].at.y + a.ports[near.i].anchor.y - a.ports[far.i].at.y - a.ports[far.i].anchor.y)
                 b.inner[next.i] = inner
-                above = elk.util.java_max(above, -inner)
-                below = elk.util.java_max(below, inner + a.nodes[next.i].size.y)
+                above = elk.util.java_max(above, a.nodes[next.i].margin.top - inner)
+                below = elk.util.java_max(below, inner + a.nodes[next.i].size.y + a.nodes[next.i].margin.bottom)
                 current = next
             }
             for node in b.block(root) { b.inner[node.i] = b.inner[node.i] + above }
@@ -274,14 +275,16 @@ pub fn Alignment.place_block(mut b: Alignment, a: Arena, part: Part, around: Sur
         if b.sink[root.i] == root { b.sink[root.i] = b.sink[near_root.i] }
         let height = a.nodes[node.i].size.y
         let near_height = a.nodes[near.i].size.y
+        let margin = a.nodes[node.i].margin
+        let near_margin = a.nodes[near.i].margin
         if b.sink[root.i] == b.sink[near_root.i] {
             let gap = settings.gap(a.nodes[node.i], a.nodes[near.i])
             if b.up {
-                let y = b.y[near_root.i] + b.inner[near.i] - gap - height - b.inner[node.i]
+                let y = b.y[near_root.i] + b.inner[near.i] - near_margin.top - gap - margin.bottom - height - b.inner[node.i]
                 y = elk.util.java_min(y, threshold)
                 b.y[root.i] = if is_first { y } else { elk.util.java_min(b.y[root.i], y) }
             } else {
-                let y = b.y[near_root.i] + b.inner[near.i] + near_height + gap - b.inner[node.i]
+                let y = b.y[near_root.i] + b.inner[near.i] + near_height + near_margin.bottom + gap + margin.top - b.inner[node.i]
                 y = elk.util.java_max(y, threshold)
                 b.y[root.i] = if is_first { y } else { elk.util.java_max(b.y[root.i], y) }
             }
@@ -292,8 +295,8 @@ pub fn Alignment.place_block(mut b: Alignment, a: Arena, part: Part, around: Sur
             let near_y = b.y[near_root.i]
             let near_inner = b.inner[near.i]
             // In ELK's order of operations, because rounding can decide between equally high layouts.
-            let separation = here - near_y - near_inner - near_height - gap
-            if b.up { separation = here + height + gap - (near_y + near_inner) }
+            let separation = here - margin.top - near_y - near_inner - near_height - near_margin.bottom - gap
+            if b.up { separation = here + height + margin.bottom + gap - (near_y + near_inner - near_margin.top) }
             let from = b.class_of(b.sink[root.i])
             let to = b.class_of(b.sink[near_root.i])
             b.classes[from].outgoing.push(ClassEdge { target: to, separation })
@@ -354,28 +357,32 @@ pub fn Alignment.bound(mut b: Alignment, a: Arena, node: NodeId, is_root: bool) 
     let other = a.opposite(edge, node)
     b.straightened[b.root[node.i].i] = true
     b.straightened[b.root[other.i].i] = true
-    b.y[b.root[other.i].i] + b.inner[other.i] + port_y(a, edge, other) - b.inner[node.i] - port_y(a, edge, node)
+    let near = a.ports[port_at(a, edge, node).i]
+    let far = a.ports[port_at(a, edge, other).i]
+    b.y[b.root[other.i].i] + b.inner[other.i] + far.at.y + far.anchor.y - b.inner[node.i] - near.at.y - near.anchor.y
 }
 
-/// Where on the node the edge meets it.
-priv fn port_y(a: Arena, edge: EdgeId, node: NodeId) -> f64 {
+/// The port at which the edge meets the node.
+priv fn port_at(a: Arena, edge: EdgeId, node: NodeId) -> PortId {
     let source = a.edges[edge.i].source
-    let port = if a.ports[source.i].node == node { source } else { a.edges[edge.i].target }
-    a.ports[port.i].at.y
+    if a.ports[source.i].node == node { source } else { a.edges[edge.i].target }
 }
 
 /// Looks for an edge from the end of a block to one that already has its place.
 pub fn Alignment.pick_edge(b: Alignment, a: Arena, node: NodeId, is_root: bool) -> Pending {
     let edges = if is_root == b.leftward { a.outgoing(node) } else { a.incoming(node) }
+    // Only blocks made of dummies alone can lean on edges that stay within their layer.
+    let only_dummies = b.only_dummies[b.root[node.i].i]
     let free = !b.straightened[b.root[node.i].i]
+    let usable = [e for e in edges if only_dummies || !a.is_in_layer(e)]
     if free {
-        for edge in edges {
+        for edge in usable {
             if b.finished[b.root[a.opposite(edge, node).i].i] {
                 return Pending { node, is_root, edge: .Some(edge), has_edges: true }
             }
         }
     }
-    Pending { node, is_root, edge: .None, has_edges: free && !edges.is_empty() }
+    Pending { node, is_root, edge: .None, has_edges: free && !usable.is_empty() }
 }
 
 /// `postProcess`: with all blocks in place, moves those that could not be lined up before.
@@ -394,7 +401,9 @@ pub fn Alignment.straighten_pending(mut b: Alignment, a: Arena, part: Part, arou
 /// Moves the node's block towards making the edge straight, as far as its neighbours let it.
 pub fn Alignment.straighten(mut b: Alignment, a: Arena, part: Part, around: Surroundings, settings: Settings, node: NodeId, edge: EdgeId) -> bool {
     let other = a.opposite(edge, node)
-    let delta = (b.y[node.i] + b.inner[node.i] + port_y(a, edge, node)) - (b.y[other.i] + b.inner[other.i] + port_y(a, edge, other))
+    let near = a.ports[port_at(a, edge, node).i]
+    let far = a.ports[port_at(a, edge, other).i]
+    let delta = (b.y[node.i] + b.inner[node.i] + near.at.y + near.anchor.y) - (b.y[other.i] + b.inner[other.i] + far.at.y + far.anchor.y)
     if delta == 0.0 { return false }
     let upwards = delta > 0.0
     let room = if upwards { delta } else { -delta }
@@ -406,8 +415,8 @@ pub fn Alignment.straighten(mut b: Alignment, a: Arena, part: Part, around: Surr
         let near = part.layers[layer][if upwards { at - 1 } else { at + 1 }]
         let gap = settings.gap(a.nodes[member.i], a.nodes[near.i])
         let (above, below) = if upwards { (near, member) } else { (member, near) }
-        let bottom = b.y[b.root[above.i].i] + b.inner[above.i] + a.nodes[above.i].size.y
-        room = elk.util.java_min(room, b.y[b.root[below.i].i] + b.inner[below.i] - (bottom + gap))
+        let bottom = b.y[b.root[above.i].i] + b.inner[above.i] + a.nodes[above.i].size.y + a.nodes[above.i].margin.bottom
+        room = elk.util.java_min(room, b.y[b.root[below.i].i] + b.inner[below.i] - a.nodes[below.i].margin.top - (bottom + gap))
     }
     for member in block { b.y[member.i] = b.y[member.i] + (if upwards { -room } else { room }) }
     room > 0.0
@@ -430,8 +439,9 @@ pub fn Alignment.keeps_order(b: Alignment, a: Arena, part: Part) -> bool {
     for layer in part.layers {
         let end = std.f64.NEG_INFINITY
         for node in layer {
-            let top = b.y[node.i] + b.inner[node.i]
-            let bottom = top + a.nodes[node.i].size.y
+            let at = b.y[node.i] + b.inner[node.i]
+            let top = at - a.nodes[node.i].margin.top
+            let bottom = at + a.nodes[node.i].size.y + a.nodes[node.i].margin.bottom
             if !(top > end && bottom > end) { return false }
             end = bottom
         }

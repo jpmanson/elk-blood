@@ -1,0 +1,124 @@
+/// Northern and southern ports: `NorthSouthPortPreprocessor` and `NorthSouthPortPostprocessor`. Edges
+/// run to such a port horizontally, above or below the node, and then turn. Until the edges are
+/// routed, a dummy node in the same layer stands for the horizontal part.
+namespace elk.layered
+
+/// Moves the edges of northern and southern ports to dummy nodes.
+priv fn detach_lateral_ports(mut a: Arena, mut part: Part) {
+    for layer in 0..part.layers.len() {
+        let all: Vec<NodeId> = []
+        for node in part.layers[layer] {
+            if a.nodes[node.i].kind != .Normal {
+                all.push(node)
+                continue
+            }
+            if !a.nodes[node.i].freedom.fixes_order() { sort_lateral_ports(mut a, node) }
+            a.nodes[node.i].unit = .Some(node)
+            let above = detach_side(mut a, node, .North, layer)
+            // The first dummy ends up next to the node.
+            for k in 0..above.len() {
+                let dummy = above[above.len() - 1 - k]
+                a.nodes[dummy.i].before.push(node)
+                all.push(dummy)
+            }
+            all.push(node)
+            for dummy in detach_side(mut a, node, .South, layer) {
+                a.nodes[node.i].before.push(dummy)
+                all.push(dummy)
+            }
+        }
+        part.layers[layer] = move all
+    }
+}
+
+/// `sortPortList`: from left to right, ports with incoming edges, with both kinds, with outgoing edges.
+priv fn sort_lateral_ports(mut a: Arena, node: NodeId) {
+    let ports = a.nodes[node.i].ports.clone()
+    ports.sort_by({ p, q =>
+        let side = a.ports[p.i].side
+        if side != a.ports[q.i].side { return side_rank(side).cmp(side_rank(a.ports[q.i].side)) }
+        match side {
+            .North => flow_rank(a.ports[p.i]).cmp(flow_rank(a.ports[q.i]))
+            .South => flow_rank(a.ports[q.i]).cmp(flow_rank(a.ports[p.i]))
+            _ => .Equal
+        }
+    })
+    // Southern ports run from right to left, also among those of the same kind.
+    let first = 0u64
+    while first < ports.len() {
+        let end = first + 1
+        while end < ports.len() && a.ports[ports[end].i].side == a.ports[ports[first].i].side
+            && flow_rank(a.ports[ports[end].i]) == flow_rank(a.ports[ports[first].i]) { end += 1 }
+        if a.ports[ports[first].i].side == .South {
+            for k in 0..(end - first) / 2 { ports.swap(first + k, end - 1 - k) }
+        }
+        first = end
+    }
+    a.nodes[node.i].ports = move ports
+}
+
+priv fn flow_rank(port: Port) -> i64 {
+    if port.outgoing.is_empty() { return 0 }
+    if port.incoming.is_empty() { 2 } else { 1 }
+}
+
+/// `createDummyNodes`: one dummy for each connected port on the side.
+priv fn detach_side(mut a: Arena, node: NodeId, side: elk.options.PortSide, layer: u64) -> Vec<NodeId> {
+    let ports = a.ports_along(node, side)
+    let dummies: Vec<NodeId> = []
+    for (enters, leaves) in [(true, false), (false, true), (true, true)] {
+        for port in ports {
+            let incoming = a.ports[port.i].incoming.clone()
+            let outgoing = a.ports[port.i].outgoing.clone()
+            // An earlier pass may have moved the port's edges.
+            if a.ports[port.i].dummy.is_some() || enters == incoming.is_empty() || leaves == outgoing.is_empty() { continue }
+            let dummy = a.add_node(.Lateral, .None, elk.graph.Point {})
+            a.nodes[dummy.i].freedom = .PositionFixed
+            a.nodes[dummy.i].layer = layer
+            a.nodes[dummy.i].unit = .Some(node)
+            if enters {
+                let into = a.add_port(dummy, .West)
+                a.ports[into.i].stands_for = .Some(port)
+                for edge in incoming { a.set_target(edge, into) }
+            }
+            if leaves {
+                let out = a.add_port(dummy, .East)
+                a.ports[out.i].stands_for = .Some(port)
+                for edge in outgoing { a.set_source(edge, out) }
+            }
+            a.ports[port.i].dummy = .Some(dummy)
+            a.nodes[node.i].companions.push(dummy)
+            dummies.push(dummy)
+        }
+    }
+    dummies
+}
+
+/// Gives the edges back to the ports, with a bend where the dummy node was, and removes the dummies.
+priv fn reattach_lateral_ports(mut a: Arena, mut part: Part) {
+    for layer in 0..part.layers.len() {
+        for node in part.layers[layer] {
+            if a.nodes[node.i].kind != .Lateral { continue }
+            let y = a.nodes[node.i].at.y
+            // A port with edges in both directions has a line running past it.
+            let passes = a.nodes[node.i].ports.len() > 1
+            for port in a.nodes[node.i].ports.clone() {
+                let .Some(origin) = a.ports[port.i].stands_for else { continue }
+                let bend = elk.graph.Point { x: a.anchor(origin).x, y }
+                for edge in a.ports[port.i].incoming.clone() {
+                    a.set_target(edge, origin)
+                    a.edges[edge.i].bends.push(bend)
+                    if passes { a.edges[edge.i].junctions.push(bend) }
+                }
+                for edge in a.ports[port.i].outgoing.clone() {
+                    a.set_source(edge, origin)
+                    let bends: Vec<elk.graph.Point> = [bend]
+                    for later in a.edges[edge.i].bends { bends.push(later) }
+                    a.edges[edge.i].bends = move bends
+                    if passes { a.edges[edge.i].junctions.push(bend) }
+                }
+            }
+        }
+        part.layers[layer] = [n for n in part.layers[layer] if a.nodes[n.i].kind != .Lateral]
+    }
+}

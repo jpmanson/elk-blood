@@ -22,6 +22,16 @@ pub struct Sweeper {
     /// Mean position of the ports each port connects to.
     priv port_centers: Vec<f64>
     priv node_centers: Vec<f64>
+    /// Sum and number of the ranks behind each node's center, and whether they are up to date.
+    priv rank_sums: Vec<f64>
+    priv degrees: Vec<u64>
+    priv visited: Vec<bool>
+    /// Each node's place in its layer when its ports were last distributed.
+    priv places: Vec<u64>
+    priv counter: CrossingCounter
+    /// The members of each node's unit, if the layer has dummy nodes for northern and southern ports.
+    priv units: Map<NodeId, Vec<NodeId>>
+    priv constrained: Vec<bool>
 }
 
 priv fn snapshot(a: Arena, layers: Vec<Vec<NodeId>>) -> Order {
@@ -40,12 +50,28 @@ priv fn minimize_crossings(mut a: Arena, mut part: Part, mut random: elk.util.Ra
     let s = Sweeper {
         layers: part.layers.clone(), random: elk.util.Random.new(seed), relative
         ranks: Vec.filled(a.ports.len(), 0.0), port_centers: Vec.filled(a.ports.len(), 0.0)
-        node_centers: Vec.filled(a.nodes.len(), 0.0)
+        node_centers: Vec.filled(a.nodes.len(), 0.0), rank_sums: Vec.filled(a.nodes.len(), 0.0)
+        degrees: Vec.filled(a.nodes.len(), 0u64), visited: Vec.filled(a.nodes.len(), false)
+        places: Vec.filled(a.nodes.len(), 0u64), counter: CrossingCounter.new(a, part.layers)
+        units: Map.new(), constrained: Vec.filled(part.layers.len(), false)
     }
-    let best = snapshot(a, s.layers)
+    for l in 0..part.layers.len() {
+        for k in 0..part.layers[l].len() {
+            let node = part.layers[l][k]
+            s.places[node.i] = k
+            if a.nodes[node.i].kind == .Lateral { s.constrained[l] = true }
+            if a.nodes[node.i].unit is .Some(owner) {
+                let members = s.units.lookup(owner) ?? []
+                members.push(node)
+                s.units.insert(owner, move members)
+            }
+        }
+    }
+    let best = Order { layers: [], ports: [] }
     let fewest = std.u64.MAX
     for _ in 0..std.num.max(thoroughness, 0) {
-        let (crossings, found) = s.improve_from_random_start(mut a)
+        let (count, found) = s.improve_from_random_start(mut a)
+        let .Some(crossings) = count else { continue }
         if crossings < fewest {
             fewest = crossings
             best = move found
@@ -55,12 +81,28 @@ priv fn minimize_crossings(mut a: Arena, mut part: Part, mut random: elk.util.Ra
     for layer in best.layers {
         for node in layer {
             a.nodes[node.i].ports = best.ports[node.i].clone()
-            a.nodes[node.i].freedom = .OrderFixed
+            if !a.nodes[node.i].freedom.fixes_order() { a.nodes[node.i].freedom = .OrderFixed }
         }
     }
-    part.layers = best.layers.clone()
+    sort_owners_of_dummies(mut a, best.layers)
+    // Without any result, the nodes keep their order, and the ports that of the last try.
+    if !best.layers.is_empty() { part.layers = best.layers.clone() }
     // ELK draws from one generator throughout, so later phases go on where the sweeps stopped.
     random = move s.random
+}
+
+/// `transferNodeAndPortOrdersToGraph` sorts these nodes' ports by their places in the input once more,
+/// even if the order was free.
+priv fn sort_owners_of_dummies(mut a: Arena, layers: Vec<Vec<NodeId>>) {
+    for layer in layers {
+        for node in layer {
+            if a.nodes[node.i].companions.is_empty() { continue }
+            let ports = a.nodes[node.i].ports.clone()
+            let freedom = a.nodes[node.i].freedom
+            sort_fixed_ports(a, mut ports, freedom)
+            a.nodes[node.i].ports = move ports
+        }
+    }
 }
 
 /// Whether there is nothing to order: no nodes, or only one.
@@ -70,33 +112,37 @@ priv fn is_trivial(part: Part) -> bool {
 
 /// `minimizeCrossingsWithCounter`: sweeps until that stops helping. Returns the best order and how
 /// many crossings it has.
-pub fn Sweeper.improve_from_random_start(mut s: Sweeper, mut a: Arena) -> (u64, Order) {
+pub fn Sweeper.improve_from_random_start(mut s: Sweeper, mut a: Arena) -> (Option<u64>, Order) {
     let forward = s.random.next_bool()
-    s.shuffle_first_layer(forward)
+    // ELK counts here without using the result, but the counter remembers positions.
+    let _ = s.counter.count(a, s.layers)
+    s.shuffle_first_layer(a, forward)
     s.sweep(mut a, forward, true)
-    let crossings = count_crossings(a, s.layers)
+    let crossings = s.counter.count(a, s.layers)
     let best = snapshot(a, s.layers)
-    while crossings > 0 {
+    while crossings != .Some(0) {
         forward = !forward
         s.sweep(mut a, forward, false)
-        let now = count_crossings(a, s.layers)
-        if now >= crossings { break }
-        crossings = now
+        let .Some(before) = crossings else { break }
+        let .Some(now) = s.counter.count(a, s.layers) else { break }
+        if now >= before { break }
+        crossings = .Some(now)
         best = snapshot(a, s.layers)
     }
     (crossings, move best)
 }
 
-pub fn Sweeper.sort_layer(mut s: Sweeper, layer: u64) {
+pub fn Sweeper.sort_layer(mut s: Sweeper, a: Arena, layer: u64) {
     if s.layers[layer].len() < 2 { return }
     let centers = s.node_centers.clone()
     s.layers[layer].sort_by({ m, n => elk.util.order(centers[m.i], centers[n.i]) })
+    if s.constrained[layer] { resolve_constraints(a, mut s.layers[layer], mut centers, s.units) }
 }
 
-pub fn Sweeper.shuffle_first_layer(mut s: Sweeper, forward: bool) {
+pub fn Sweeper.shuffle_first_layer(mut s: Sweeper, a: Arena, forward: bool) {
     let first = if forward { 0 } else { s.layers.len() - 1 }
     for node in s.layers[first].clone() { s.node_centers[node.i] = s.random.next_double() }
-    s.sort_layer(first)
+    s.sort_layer(a, first)
 }
 
 pub fn Sweeper.sweep(mut s: Sweeper, mut a: Arena, forward: bool, first_sweep: bool) {
@@ -109,7 +155,7 @@ pub fn Sweeper.sweep(mut s: Sweeper, mut a: Arena, forward: bool, first_sweep: b
             previous = .Some(fixed)
             s.rank_ports(a, fixed, forward)
             s.center_nodes(a, layer, forward, !first_sweep)
-            s.sort_layer(layer)
+            s.sort_layer(a, layer)
         }
         s.distribute_ports(mut a, layer, previous, forward)
     }
@@ -119,9 +165,9 @@ pub fn Sweeper.sweep(mut s: Sweeper, mut a: Arena, forward: bool, first_sweep: b
 pub fn Sweeper.rank_ports(mut s: Sweeper, a: Arena, layer: u64, outgoing: bool) {
     let above = 0.0
     for node in s.layers[layer].clone() {
-        let side: elk.options.PortSide = if outgoing { .East } else { .West }
-        let ports = a.ports_down(node, side)
-        let step = if s.relative { 1.0 / (ports.len() + 1).to_f64() } else { 1.0 }
+        let ports = [p for p in a.nodes[node.i].ports if if outgoing { !a.ports[p.i].outgoing.is_empty() } else { !a.ports[p.i].incoming.is_empty() }]
+        let count = ports.len().to_f64()
+        let step = if s.relative { 1.0 / (count + 1.0) } else { 1.0 }
         if outgoing {
             let rank = above
             for port in ports {
@@ -130,43 +176,62 @@ pub fn Sweeper.rank_ports(mut s: Sweeper, a: Arena, layer: u64, outgoing: bool) 
             }
         } else {
             // From the bottom up, as ELK does: with fractional steps the rounding depends on it.
-            let rank = if s.relative { above + 1.0 - step } else { above + ports.len().to_f64() }
-            for k in 0..ports.len() {
-                s.ranks[ports[ports.len() - 1 - k].i] = rank
-                rank -= step
+            let northern = [p for p in ports if a.ports[p.i].side == .North].len().to_f64()
+            let north = above + northern * step
+            let rank = if s.relative { above + 1.0 - step } else { above + count }
+            for port in ports {
+                if a.ports[port.i].side == .North {
+                    s.ranks[port.i] = north
+                    north -= step
+                } else {
+                    s.ranks[port.i] = rank
+                    rank -= step
+                }
             }
         }
-        above += if s.relative { 1.0 } else { ports.len().to_f64() }
+        above += if s.relative { 1.0 } else { count }
     }
 }
 
-/// Gives each node the mean rank of the ports it connects to in the fixed layer. Nodes without any
-/// stay between their neighbours, or go to a random place in the first sweep.
-pub fn Sweeper.center_nodes(mut s: Sweeper, a: Arena, layer: u64, forward: bool, ordered: bool) {
-    let nodes = s.layers[layer].clone()
-    let known = Vec.filled(nodes.len(), false)
-    for k in 0..nodes.len() {
-        let sum = 0.0
-        let degree = 0u64
-        for port in a.nodes[nodes[k].i].ports {
-            if forward {
-                for edge in a.ports[port.i].incoming {
-                    sum += s.ranks[a.edges[edge.i].source.i]
-                    degree += 1
-                }
-            } else {
-                for edge in a.ports[port.i].outgoing {
-                    sum += s.ranks[a.edges[edge.i].target.i]
-                    degree += 1
-                }
+/// `calculateBarycenter`: gives the node the mean rank of the ports it connects to in the fixed layer.
+/// Neighbours in its own layer contribute the ranks behind their own center.
+pub fn Sweeper.center_node(mut s: Sweeper, a: Arena, node: NodeId, forward: bool) {
+    if s.visited[node.i] { return }
+    s.visited[node.i] = true
+    s.degrees[node.i] = 0
+    s.rank_sums[node.i] = 0.0
+    for port in a.nodes[node.i].ports {
+        for edge in if forward { a.ports[port.i].incoming } else { a.ports[port.i].outgoing } {
+            let end = if forward { a.edges[edge.i].source } else { a.edges[edge.i].target }
+            let other = a.ports[end.i].node
+            if a.nodes[other.i].layer != a.nodes[node.i].layer {
+                s.rank_sums[node.i] = s.rank_sums[node.i] + s.ranks[end.i]
+                s.degrees[node.i] += 1
+            } else if other != node {
+                s.center_node(a, other, forward)
+                s.degrees[node.i] += s.degrees[other.i]
+                s.rank_sums[node.i] = s.rank_sums[node.i] + s.rank_sums[other.i]
             }
         }
-        if degree > 0 {
-            sum += s.random.next_float() * JITTER - JITTER / 2.0
-            s.node_centers[nodes[k].i] = sum / degree.to_f64()
-            known[k] = true
-        }
     }
+    for dummy in a.nodes[node.i].companions {
+        s.center_node(a, dummy, forward)
+        s.degrees[node.i] += s.degrees[dummy.i]
+        s.rank_sums[node.i] = s.rank_sums[node.i] + s.rank_sums[dummy.i]
+    }
+    if s.degrees[node.i] > 0 {
+        s.rank_sums[node.i] = s.rank_sums[node.i] + (s.random.next_float() * JITTER - JITTER / 2.0)
+        s.node_centers[node.i] = s.rank_sums[node.i] / s.degrees[node.i].to_f64()
+    }
+}
+
+/// Gives each node of the layer a center. Nodes without one stay between their neighbours, or go to
+/// a random place in the first sweep.
+pub fn Sweeper.center_nodes(mut s: Sweeper, a: Arena, layer: u64, forward: bool, ordered: bool) {
+    let nodes = s.layers[layer].clone()
+    for node in nodes { s.visited[node.i] = false }
+    for node in nodes { s.center_node(a, node, forward) }
+    let known = [s.degrees[n.i] > 0 for n in nodes]
     if ordered {
         let last = -1.0
         for k in 0..nodes.len() {
@@ -198,6 +263,7 @@ pub fn Sweeper.center_nodes(mut s: Sweeper, a: Arena, layer: u64, forward: bool,
 pub fn Sweeper.distribute_ports(mut s: Sweeper, mut a: Arena, layer: u64, previous: Option<u64>, forward: bool) {
     let near: elk.options.PortSide = if forward { .West } else { .East }
     let far: elk.options.PortSide = if forward { .East } else { .West }
+    for k in 0..s.layers[layer].len() { s.places[s.layers[layer][k].i] = k }
     let .Some(fixed) = previous else {
         s.sort_ports_of_layer(mut a, layer, near)
         return
@@ -209,25 +275,87 @@ pub fn Sweeper.distribute_ports(mut s: Sweeper, mut a: Arena, layer: u64, previo
 }
 
 pub fn Sweeper.sort_ports_of_layer(mut s: Sweeper, mut a: Arena, layer: u64, side: elk.options.PortSide) {
+    let size = s.layers[layer].len()
     for node in s.layers[layer].clone() {
-        if a.nodes[node.i].freedom == .OrderFixed { continue }
-        for port in a.nodes[node.i].ports {
-            if a.ports[port.i].side != side { continue }
-            let sum = 0.0
-            for edge in a.ports[port.i].outgoing { sum += s.ranks[a.edges[edge.i].target.i] }
-            // Negative, because western ports are listed from bottom to top.
-            for edge in a.ports[port.i].incoming { sum -= s.ranks[a.edges[edge.i].source.i] }
-            s.port_centers[port.i] = sum / (a.ports[port.i].outgoing.len() + a.ports[port.i].incoming.len()).to_f64()
-        }
+        if a.nodes[node.i].freedom.fixes_order() { continue }
+        s.center_ports(a, node, [p for p in a.nodes[node.i].ports if a.ports[p.i].side == side], size)
+        s.center_lateral_ports(a, node, size)
         let ports = a.nodes[node.i].ports.clone()
         ports.sort_by({ p, q =>
             if a.ports[p.i].side != a.ports[q.i].side {
-                if a.ports[p.i].side == .East { .Less } else { .Greater }
+                side_rank(a.ports[p.i].side).cmp(side_rank(a.ports[q.i].side))
             } else {
                 order_centers(s.port_centers[p.i], s.port_centers[q.i])
             }
         })
         a.nodes[node.i].ports = move ports
+    }
+}
+
+/// `distributePorts`: gives each port on one side of the node the mean rank of the ports it connects
+/// to. Ports with edges that stay in the layer go to the end of the side that is nearer to the other end.
+pub fn Sweeper.center_ports(mut s: Sweeper, a: Arena, node: NodeId, ports: Vec<PortId>, layer_size: u64) {
+    let lowest = 0.0
+    let highest = 0.0
+    let inner: Vec<PortId> = []
+    for port in ports {
+        let degree = a.ports[port.i].outgoing.len() + a.ports[port.i].incoming.len()
+        if degree == 0 { continue }
+        let sum = 0.0
+        let stays = false
+        for edge in a.ports[port.i].outgoing {
+            if a.is_in_layer(edge) { stays = true }
+            sum += s.ranks[a.edges[edge.i].target.i]
+        }
+        // Negative, because western ports are listed from bottom to top.
+        for edge in a.ports[port.i].incoming {
+            if a.is_in_layer(edge) { stays = true }
+            sum -= s.ranks[a.edges[edge.i].source.i]
+        }
+        if stays {
+            inner.push(port)
+            continue
+        }
+        let center = sum / degree.to_f64()
+        s.port_centers[port.i] = center
+        lowest = elk.util.java_min(lowest, center)
+        highest = elk.util.java_max(highest, center)
+    }
+    let here = (s.places[node.i] + 1).to_f64()
+    let size = (layer_size + 1).to_f64()
+    for port in inner {
+        let sum = 0u64
+        let count = 0u64
+        for edge in a.port_edges(port) {
+            if !a.is_in_layer(edge) { continue }
+            sum += s.places[a.opposite(edge, node).i] + 1
+            count += 1
+        }
+        let mean = sum.to_f64() / count.to_f64()
+        let east = a.ports[port.i].side == .East
+        s.port_centers[port.i] = if mean < here {
+            if east { lowest - mean } else { highest + mean }
+        } else {
+            if east { highest + (size - mean) } else { lowest - (size - mean) }
+        }
+    }
+}
+
+/// `dealWithNorthSouthPorts`: sorts northern ports so that lines from the left end before those to the
+/// right start, and nearer dummy nodes have ports further in. Southern ports go the other way around.
+pub fn Sweeper.center_lateral_ports(mut s: Sweeper, a: Arena, node: NodeId, layer_size: u64) {
+    let large = (2 * layer_size + 1).to_f64()
+    for port in a.nodes[node.i].ports {
+        let .Some(dummy) = a.ports[port.i].dummy else { continue }
+        let north = a.ports[port.i].side == .North
+        let place = s.places[dummy.i].to_f64()
+        let leaves = a.nodes[dummy.i].ports.any({ p => !a.ports[p.i].outgoing.is_empty() })
+        let enters = a.nodes[dummy.i].ports.any({ p => !a.ports[p.i].incoming.is_empty() })
+        s.port_centers[port.i] = if enters && leaves {
+            if north { 0.0 } else { large / 2.0 }
+        } else if enters {
+            if north { -place } else { large - place }
+        } else if leaves { place + 1.0 } else { 0.0 }
     }
 }
 
@@ -237,48 +365,4 @@ priv fn order_centers(p: f64, q: f64) -> std.Ordering {
     if p == 0.0 { return .Less }
     if q == 0.0 { return .Greater }
     elk.util.order(p, q)
-}
-
-/// Edge crossings between all neighbouring layers.
-priv fn count_crossings(a: Arena, layers: Vec<Vec<NodeId>>) -> u64 {
-    let total = 0u64
-    let position = Vec.filled(a.ports.len(), 0u64)
-    for k in 1..layers.len() {
-        let count = 0u64
-        for node in layers[k] {
-            for port in a.ports_down(node, .West) {
-                position[port.i] = count
-                count += 1
-            }
-        }
-        let ends: Vec<u64> = []
-        for node in layers[k - 1] {
-            for port in a.ports_down(node, .East) {
-                for edge in a.ports[port.i].outgoing { ends.push(position[a.edges[edge.i].target.i]) }
-            }
-        }
-        total += inversions(ends, count)
-    }
-    total
-}
-
-/// Pairs that are out of order in a list of numbers below `limit`, counted with a Fenwick tree.
-priv fn inversions(values: Vec<u64>, limit: u64) -> u64 {
-    let tree = Vec.filled(limit + 1, 0u64)
-    let total = 0u64
-    for seen in 0..values.len() {
-        let not_above = 0u64
-        let k = values[seen] + 1
-        while k > 0 {
-            not_above += tree[k]
-            k -= k & (0 - k.to_i64()).to_u64()
-        }
-        total += seen - not_above
-        k = values[seen] + 1
-        while k <= limit {
-            tree[k] += 1
-            k += k & (0 - k.to_i64()).to_u64()
-        }
-    }
-    total
 }

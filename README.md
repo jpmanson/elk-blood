@@ -9,8 +9,9 @@ Lee y escribe el mismo JSON que `elkjs`.
 |---|---|
 | Grafo, JSON, opciones, motor recursivo | hecho |
 | `fixed`, `random` | hecho |
-| `layered` (el algoritmo por defecto), grafos planos con opciones por defecto | hecho |
-| `layered`: puertos, etiquetas, self loops, hiperaristas, `INCLUDE_CHILDREN` y demás estrategias | pendiente: devuelven `Error.Unsupported` |
+| `layered` (el algoritmo por defecto), grafos planos | hecho |
+| `layered`: puertos, etiquetas de nodos, puertos y aristas, self loops | hecho |
+| `layered`: `INCLUDE_CHILDREN` y demás estrategias | pendiente: devuelven `Error.Unsupported` |
 | Resto de algoritmos | pendiente: devuelven `Error.Unsupported` |
 
 ## Uso
@@ -40,6 +41,9 @@ GENERATOR=generate_layered.js SIZE=30 node compare.js 1000 1  # SIZE: máximo de
 GENERATOR=generate_layered.js DENSE=1 node compare.js 1000 1  # grafos densos, con segmentos divididos
 ```
 
+Con `generate_layered.js`, `PORTS=1`, `LABELS=1`, `EDGE_LABELS=1` y `LOOPS=1` añaden puertos, etiquetas de nodos y
+puertos, etiquetas de aristas y self loops. Se pueden combinar.
+
 `TOLERANCE=0` exige igualdad exacta; `REASONS=1` muestra los errores en que coinciden ambos.
 
 ## Diferencias deliberadas
@@ -50,6 +54,9 @@ GENERATOR=generate_layered.js DENSE=1 node compare.js 1000 1  # grafos densos, c
 - **Sin portar aún:** `individualSpacings`, layout topdown, self loops interiores, ids de opciones antiguos
   (`de.cau.cs.kieler.*`) y las referencias entre secciones de una arista (se copian sin validar).
 
+- **Fallos de `elkjs`:** en unos pocos grafos con etiquetas o self loops, `elkjs` se cae con un error interno y este
+  port devuelve un layout. `compare.js` los cuenta en `onlyElkFails`.
+
 ## Diseño
 
 `Graph` guarda nodos, puertos, aristas y etiquetas en `Vec`s, y los relaciona con índices tipados (`NodeId`,
@@ -57,7 +64,9 @@ GENERATOR=generate_layered.js DENSE=1 node compare.js 1000 1  # grafos densos, c
 
 `src/layered` trabaja sobre su propio modelo (`Arena`), como el `LGraph` de ELK. `layout.blood` encadena las fases:
 ciclos (`cycles`), capas (`layering`), cruces (`crossings`, `greedy_switch`), posición (`placement`) y trazado
-(`routing`, `segments`, `splitting`). Además de `direction`, espaciados, `padding`, prioridades y semilla, admite las
+(`routing`, `segments`, `splitting`).
+Los puertos se tratan en `ports`, `constraints` y `lateral` (los del norte y del sur); las etiquetas de aristas, en
+`labels`; los self loops, en `loops`. El tamaño de los nodos según puertos y etiquetas se calcula en `src/core/sizing.blood`. Además de `direction`, espaciados, `padding`, prioridades y semilla, admite las
 opciones de `HANDLED` en `settings.blood`; cualquier otra que cambiaría el resultado se rechaza.
 
 ## Licencia

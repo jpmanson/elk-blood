@@ -1,11 +1,9 @@
 /// `ElkGraphImporter` for flat graphs, and `ElkGraphLayoutTransferrer`, its inverse.
 namespace elk.layered
 
-priv fn has_visible_label(g: elk.graph.Graph, labels: Vec<elk.graph.LabelId>) -> bool {
-    for label in labels {
-        if !g.labels[label.i].props.flag(elk.options.NO_LAYOUT) { return true }
-    }
-    false
+/// Labels without text are not laid out.
+priv fn is_visible(label: elk.graph.Label) -> bool {
+    !label.props.flag(elk.options.NO_LAYOUT) && !label.text.is_empty()
 }
 
 /// Refuses graphs that need features outside this port's reach.
@@ -16,49 +14,65 @@ priv fn check_graph(g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Er
     if !g.nodes[parent.i].ports.is_empty() {
         fail elk.Error.Unsupported("Ports on a laid out graph are not ported yet ('$top').")
     }
-    if !g.nodes[parent.i].labels.is_empty() && g.nodes[parent.i].props.has("org.eclipse.elk.nodeLabels.placement") {
-        fail elk.Error.Unsupported("Placing the labels of a graph is not ported yet ('$top').")
-    }
-    let minimum = elk.options.SIZE_CONSTRAINT_MINIMUM_SIZE
-    let constraints = g.nodes[parent.i].props.bits(elk.options.NODE_SIZE_CONSTRAINTS, 0)
-    if g.nodes[parent.i].parent.is_some() && constraints != 0 && constraints != minimum {
-        fail elk.Error.Unsupported("Only the MINIMUM_SIZE constraint is ported ('$top').")
-    }
     for child in g.nodes[parent.i].children {
         let id = g.nodes[child.i].id
         if g.nodes[child.i].props.flag(elk.options.NO_LAYOUT) { continue }
         check_options(allowed, g.nodes[child.i].props, id)?
-        if !g.nodes[child.i].ports.is_empty() {
-            fail elk.Error.Unsupported("Ports are not ported yet ('$id').")
-        }
-        if has_visible_label(g, g.nodes[child.i].labels) {
-            fail elk.Error.Unsupported("Node labels are not ported yet ('$id').")
-        }
-        if g.nodes[child.i].props.bits(elk.options.NODE_SIZE_CONSTRAINTS, 0) != 0 {
-            fail elk.Error.Unsupported("Computing node sizes is not ported yet ('$id').")
-        }
-        if g.nodes[child.i].props.ordinal(elk.options.PORT_CONSTRAINTS) > elk.options.PORT_CONSTRAINTS_FREE {
-            fail elk.Error.Unsupported("Port constraints are not ported yet ('$id').")
-        }
-        let size_options = g.nodes[child.i].props.bits(elk.options.NODE_SIZE_OPTIONS, 0)
-        if size_options & SIZE_OPTION_PORTS_OVERHANG != 0 {
-            fail elk.Error.Unsupported("Overhanging ports are not ported yet ('$id').")
+        for port in g.nodes[child.i].ports {
+            check_options(allowed, g.ports[port.i].props, g.ports[port.i].id)?
         }
     }
 }
 
+/// The graph as the algorithm sees it, and which special cases occur anywhere in it.
+pub struct Imported {
+    priv arena: Arena
+    /// `HYPEREDGES`: a port with several edges in, or several out.
+    priv shared_ports: bool
+    /// `NON_FREE_PORTS`: a node with port constraints.
+    priv fixed_ports: bool
+    /// `NORTH_SOUTH_PORTS`: a port on a side that edges do not run to.
+    priv lateral_ports: bool
+    /// `CENTER_LABELS` and `END_LABELS`: an edge with labels in its middle, or at its ends.
+    priv center_labels: bool
+    priv end_labels: bool
+    priv self_loops: bool
+}
+
 /// Fills the arena with the graph's direct children and the edges between them.
-priv fn import_graph(g: elk.graph.Graph, parent: elk.graph.NodeId) -> Arena fails { elk.Error } {
+priv fn import_graph(g: elk.graph.Graph, parent: elk.graph.NodeId, settings: Settings) -> Imported fails { elk.Error } {
     check_graph(g, parent)?
     let allowed = Allowed.new()
-    let a = Arena.new()
+    let all = Imported { arena: Arena.new(), shared_ports: false, fixed_ports: false, lateral_ports: false, center_labels: false, end_labels: false, self_loops: false }
     let known: Map<elk.graph.NodeId, NodeId> = Map.new()
+    let known_ports: Map<elk.graph.PortId, PortId> = Map.new()
     for child in g.nodes[parent.i].children {
         if g.nodes[child.i].props.flag(elk.options.NO_LAYOUT) { continue }
         let rect = g.nodes[child.i].rect
-        let node = a.add_node(.Normal, .Some(child), elk.graph.Point { x: rect.width, y: rect.height })
-        a.nodes[node.i].priority = g.nodes[child.i].props.int(PRIORITY, 0)
+        let node = all.arena.add_node(.Normal, .Some(child), elk.graph.Point { x: rect.width, y: rect.height })
+        all.arena.nodes[node.i].at = elk.graph.Point { x: rect.x, y: rect.y }
+        all.arena.nodes[node.i].priority = g.nodes[child.i].props.int(PRIORITY, 0)
+        all.arena.nodes[node.i].minimum = g.nodes[child.i].props.vector(elk.options.NODE_SIZE_MINIMUM) ?? elk.graph.Point {}
+        all.arena.nodes[node.i].label_placement = g.nodes[child.i].props.bits(elk.options.NODE_LABELS_PLACEMENT, 0)
+        for label in g.nodes[child.i].labels {
+            if is_visible(g.labels[label.i]) { all.arena.nodes[node.i].labels.push(all.arena.add_label(g, label)) }
+        }
+        let freedom: PortFreedom = match g.nodes[child.i].props.ordinal(elk.options.PORT_CONSTRAINTS) {
+            2 => .SideFixed
+            3 => .OrderFixed
+            4 => .RatioFixed
+            5 => .PositionFixed
+            _ => .Free
+        }
+        all.arena.nodes[node.i].freedom = freedom
+        if freedom != .Free { all.fixed_ports = true }
         known.insert(child, node)
+        for port in g.nodes[child.i].ports {
+            if g.ports[port.i].props.flag(elk.options.NO_LAYOUT) { continue }
+            let added = import_port(mut all.arena, g, node, port, settings.direction)
+            known_ports.insert(port, added)
+            if is_lateral(all.arena.ports[added.i].side, settings.direction) { all.lateral_ports = true }
+        }
     }
     for i in 0..g.edges.len() {
         if g.edges[i].container != parent || g.edges[i].props.flag(elk.options.NO_LAYOUT) { continue }
@@ -79,19 +93,139 @@ priv fn import_graph(g: elk.graph.Graph, parent: elk.graph.NodeId) -> Arena fail
         let .Some(target) = known.lookup(to) else {
             fail elk.Error.InvalidGraph("The source or the target of edge '$id' could not be found.")
         }
-        if source == target { fail elk.Error.Unsupported("Self loops are not ported yet ('$id').") }
-        if has_visible_label(g, g.edges[i].labels) {
-            fail elk.Error.Unsupported("Edge labels are not ported yet ('$id').")
-        }
+        if source == target { all.self_loops = true }
         check_options(allowed, g.edges[i].props, id)?
-        let out = a.add_port(source, .East)
-        let into = a.add_port(target, .West)
-        let edge = a.add_edge(.Some(elk.graph.EdgeId { i }), out, into)
-        a.edges[edge.i].priority_direction = g.edges[i].props.int(PRIORITY_DIRECTION, 0)
-        a.edges[edge.i].priority_shortness = g.edges[i].props.int(PRIORITY_SHORTNESS, 0)
-        a.edges[edge.i].priority_straightness = g.edges[i].props.int(PRIORITY_STRAIGHTNESS, 0)
+        let from_point: Option<elk.graph.Point> = .None
+        let to_point: Option<elk.graph.Point> = .None
+        if !g.edges[i].sections.is_empty() {
+            from_point = .Some(g.edges[i].sections[0].start)
+            to_point = .Some(g.edges[i].sections[0].end)
+        }
+        let out = known_port(known_ports, g.edges[i].sources[0])
+            ?? create_port(mut all.arena, g, parent, source, from_point, true, settings.direction)?
+        let into = known_port(known_ports, g.edges[i].targets[0])
+            ?? create_port(mut all.arena, g, parent, target, to_point, false, settings.direction)?
+        let edge = all.arena.add_edge(.Some(elk.graph.EdgeId { i }), out, into)
+        for port in [out, into] {
+            if is_lateral(all.arena.ports[port.i].side, settings.direction) { all.lateral_ports = true }
+            if all.arena.ports[port.i].incoming.len() > 1 || all.arena.ports[port.i].outgoing.len() > 1 { all.shared_ports = true }
+        }
+        all.arena.edges[edge.i].thickness = g.edges[i].props.double(EDGE_THICKNESS, 1.0)
+        for label in g.edges[i].labels {
+            if !is_visible(g.labels[label.i]) { continue }
+            let added = all.arena.add_label(g, label)
+            let props = g.labels[label.i].props.clone()
+            let end: LabelEnd = match props.ordinal(EDGE_LABEL_END) { 1 => .Head, 2 => .Tail, _ => .Center }
+            if end == .Center { all.center_labels = true } else { all.end_labels = true }
+            all.arena.labels[added.i].edge = .Some(edge)
+            all.arena.labels[added.i].end = end
+            all.arena.labels[added.i].inline = props.flag(EDGE_LABEL_INLINE)
+            if props.has(EDGE_LABEL_LAYERS) { all.arena.labels[added.i].strategy = .Some(props.ordinal(EDGE_LABEL_LAYERS)) }
+            all.arena.edges[edge.i].labels.push(added)
+        }
+        all.arena.edges[edge.i].priority_direction = g.edges[i].props.int(PRIORITY_DIRECTION, 0)
+        all.arena.edges[edge.i].priority_shortness = g.edges[i].props.int(PRIORITY_SHORTNESS, 0)
+        all.arena.edges[edge.i].priority_straightness = g.edges[i].props.int(PRIORITY_STRAIGHTNESS, 0)
     }
-    a
+    all
+}
+
+/// Whether edges do not run to this side of nodes.
+priv fn is_lateral(side: elk.options.PortSide, direction: elk.options.Direction) -> bool {
+    if is_vertical(direction) { side == .East || side == .West } else { side == .North || side == .South }
+}
+
+priv fn known_port(known: Map<elk.graph.PortId, PortId>, end: elk.graph.End) -> Option<PortId> {
+    if end is .Port(port) { known.lookup(port) } else { .None }
+}
+
+/// `transformPort` and `initializePort`.
+priv fn import_port(mut a: Arena, g: elk.graph.Graph, node: NodeId, port: elk.graph.PortId, direction: elk.options.Direction) -> PortId {
+    let rect = g.ports[port.i].rect
+    let side = g.ports[port.i].props.port_side()
+    let added = a.add_port(node, side)
+    let fixed = a.nodes[node.i].freedom.fixes_side()
+    let size = a.nodes[node.i].size
+    a.ports[added.i].origin = .Some(port)
+    a.ports[added.i].at = elk.graph.Point { x: rect.x, y: rect.y }
+    a.ports[added.i].size = elk.graph.Point { x: rect.width, y: rect.height }
+    if g.ports[port.i].props.has(PORT_OFFSET) { a.ports[added.i].offset = .Some(g.ports[port.i].props.double(PORT_OFFSET, 0.0)) }
+    if g.ports[port.i].props.has(PORT_INDEX) { a.ports[added.i].index = .Some(g.ports[port.i].props.int(PORT_INDEX, 0)) }
+    if fixed && side == .Undefined {
+        side = elk.core.port_side(elk.graph.Rect { x: 0.0, y: 0.0, width: size.x, height: size.y }, rect, direction)
+        if a.ports[added.i].offset.is_none() && side != .Undefined && (rect.x != 0.0 || rect.y != 0.0) {
+            a.ports[added.i].offset = .Some(border_offset(rect, size, side))
+        }
+    }
+    if a.nodes[node.i].freedom == .RatioFixed {
+        let along = if side == .North || side == .South { (rect.x, size.x) } else { (rect.y, size.y) }
+        if side != .Undefined && along.1 > 0.0 { a.ports[added.i].ratio = along.0 / along.1 }
+    }
+    // Until its side is known, a port's anchor is its center.
+    a.ports[added.i].anchor = elk.graph.Point { x: rect.width / 2.0, y: rect.height / 2.0 }
+    if g.ports[port.i].props.vector(PORT_ANCHOR) is .Some(anchor) {
+        a.ports[added.i].anchor = anchor
+        a.ports[added.i].anchor_given = true
+    }
+    if fixed { a.set_side(added, side) }
+    for label in g.ports[port.i].labels {
+        if is_visible(g.labels[label.i]) { a.ports[added.i].labels.push(a.add_label(g, label)) }
+    }
+    added
+}
+
+/// `calcPortOffset`: how far the port is from touching the outside of its side.
+priv fn border_offset(port: elk.graph.Rect, node: elk.graph.Point, side: elk.options.PortSide) -> f64 {
+    match side {
+        .North => -(port.y + port.height)
+        .East => port.x - node.x
+        .South => port.y - node.y
+        .West => -(port.x + port.width)
+        .Undefined => 0.0
+    }
+}
+
+/// `LGraphUtil.createPort`: a port for an edge that ends directly at its node. `end` is where the
+/// edge ended before; it counts if the node's ports may not change sides.
+priv fn create_port(mut a: Arena, g: elk.graph.Graph, parent: elk.graph.NodeId, node: NodeId, end: Option<elk.graph.Point>, leaves: bool, direction: elk.options.Direction) -> PortId fails { elk.Error } {
+    let port = a.add_port(node, .Undefined)
+    if a.nodes[node.i].freedom.fixes_side() {
+        if end is .Some(point) {
+            let inside = there_and_back(g, parent, point)
+            let origin = a.nodes[node.i].at
+            let size = a.nodes[node.i].size
+            if size.x < 0.0 || size.y < 0.0 { fail elk.Error.InvalidGraph("A node has a negative size.") }
+            a.ports[port.i].at = elk.graph.Point { x: within(inside.x - origin.x, size.x), y: within(inside.y - origin.y, size.y) }
+            let rect = elk.graph.Rect { x: a.ports[port.i].at.x, y: a.ports[port.i].at.y, width: 0.0, height: 0.0 }
+            a.ports[port.i].side = elk.core.port_side(elk.graph.Rect { x: 0.0, y: 0.0, width: size.x, height: size.y }, rect, direction)
+            return port
+        }
+    }
+    a.ports[port.i].side = match direction {
+        .Left => if leaves { .West } else { .East }
+        .Down => if leaves { .South } else { .North }
+        .Up => if leaves { .North } else { .South }
+        .Right | .Undefined => if leaves { .East } else { .West }
+    }
+    port
+}
+
+priv fn within(x: f64, highest: f64) -> f64 {
+    if x < 0.0 { return 0.0 }
+    if x > highest { highest } else { x }
+}
+
+/// Converts the point to absolute coordinates and back, as ELK does; that can change the last digit.
+priv fn there_and_back(g: elk.graph.Graph, parent: elk.graph.NodeId, point: elk.graph.Point) -> elk.graph.Point {
+    let p = point
+    for sign in [1.0f64, -1.0] {
+        let node: Option<elk.graph.NodeId> = .Some(parent)
+        while node is .Some(n) {
+            p = elk.graph.Point { x: p.x + sign * g.nodes[n.i].rect.x, y: p.y + sign * g.nodes[n.i].rect.y }
+            node = g.nodes[n.i].parent
+        }
+    }
+    p
 }
 
 priv fn shifted(p: elk.graph.Point, by: elk.graph.Point) -> elk.graph.Point {
@@ -107,6 +241,26 @@ priv fn export_graph(mut g: elk.graph.Graph, parent: elk.graph.NodeId, a: Arena,
             let at = shifted(a.nodes[node.i].at, offset)
             g.nodes[origin.i].rect.x = at.x
             g.nodes[origin.i].rect.y = at.y
+            let box = elk.core.node_box(g, origin)
+            if box.constraints != 0 {
+                g.nodes[origin.i].rect.width = a.nodes[node.i].size.x
+                g.nodes[origin.i].rect.height = a.nodes[node.i].size.y
+            }
+            for label in a.nodes[node.i].labels {
+                if box.label_placement != 0 || (a.labels[label.i].placement ?? 0) != 0 { export_label(mut g, a.labels[label.i], elk.graph.Point {}) }
+            }
+            if box.port_labels & (elk.core.PORT_LABELS_INSIDE | elk.core.PORT_LABELS_OUTSIDE) != 0 {
+                for port in a.nodes[node.i].ports {
+                    for label in a.ports[port.i].labels { export_label(mut g, a.labels[label.i], elk.graph.Point {}) }
+                }
+            }
+        }
+        for port in a.nodes[node.i].ports {
+            if a.ports[port.i].origin is .Some(origin) {
+                g.ports[origin.i].rect.x = a.ports[port.i].at.x
+                g.ports[origin.i].rect.y = a.ports[port.i].at.y
+                g.ports[origin.i].props.set_port_side(a.ports[port.i].side)
+            }
         }
         for edge in a.outgoing(node) { export_edge(mut g, a, edge, offset) }
     }
@@ -120,6 +274,12 @@ priv fn export_graph(mut g: elk.graph.Graph, parent: elk.graph.NodeId, a: Arena,
     g.nodes[parent.i].props.set(elk.options.NODE_SIZE_CONSTRAINTS, elk.options.Value.EnumSet(kept))
 }
 
+priv fn export_label(mut g: elk.graph.Graph, label: Label, offset: elk.graph.Point) {
+    let .Some(origin) = label.origin else { return }
+    let at = shifted(label.at, offset)
+    g.labels[origin.i].rect = elk.graph.Rect { x: at.x, y: at.y, width: label.size.x, height: label.size.y }
+}
+
 priv fn export_edge(mut g: elk.graph.Graph, a: Arena, edge: EdgeId, offset: elk.graph.Point) {
     let .Some(origin) = a.edges[edge.i].origin else { return }
     let section = elk.graph.Section.new()
@@ -129,6 +289,7 @@ priv fn export_edge(mut g: elk.graph.Graph, a: Arena, edge: EdgeId, offset: elk.
     section.incoming_shape = .Some(g.edges[origin.i].sources[0])
     section.outgoing_shape = .Some(g.edges[origin.i].targets[0])
     g.edges[origin.i].sections = [move section]
+    for label in a.edges[edge.i].labels { export_label(mut g, a.labels[label.i], offset) }
     if a.edges[edge.i].junctions.is_empty() {
         g.edges[origin.i].props.unset(elk.options.JUNCTION_POINTS)
     } else {

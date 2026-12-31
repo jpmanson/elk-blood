@@ -1,0 +1,149 @@
+/// The steps between ordering and placing nodes: sizes nodes with their ports and labels, measures how far they
+/// stick out, and merges dummy nodes of edges that share a port.
+namespace elk.layered
+
+/// `LabelAndNodeSizeProcessor`: gives nodes their sizes, and ports and labels their places.
+priv fn size_nodes(mut a: Arena, part: Part, g: elk.graph.Graph, direction: elk.options.Direction) fails { elk.Error } {
+    for layer in part.layers {
+        for node in layer {
+            let .Some(origin) = a.nodes[node.i].origin else { continue }
+            let filled = elk.core.node_box(g, origin)
+            filled.size = a.nodes[node.i].size
+            filled.minimum = a.nodes[node.i].minimum
+            filled.label_placement = a.nodes[node.i].label_placement
+            filled.spacing.node_labels = turned_padding(filled.spacing.node_labels, direction)
+            filled.sideways = is_vertical(direction)
+            filled.labels = label_boxes(a, a.nodes[node.i].labels)
+            for port in a.nodes[node.i].ports {
+                let p = a.ports[port.i]
+                filled.ports.push(elk.core.PortBox {
+                    side: p.side, at: p.at, size: p.size, offset: p.offset, ratio: p.ratio, before: 0.0, after: 0.0
+                    labels: label_boxes(a, p.labels)
+                    connected: !p.incoming.is_empty() || !p.outgoing.is_empty() || p.dummy.is_some() || p.looped
+                })
+            }
+            elk.core.size_node(mut filled)?
+            a.nodes[node.i].size = filled.size
+            for k in 0..filled.labels.len() { a.labels[a.nodes[node.i].labels[k].i].at = filled.labels[k].at }
+            for k in 0..filled.ports.len() {
+                let port = a.nodes[node.i].ports[k]
+                a.ports[port.i].at = filled.ports[k].at
+                for j in 0..filled.ports[k].labels.len() { a.labels[a.ports[port.i].labels[j].i].at = filled.ports[k].labels[j].at }
+            }
+        }
+    }
+}
+
+priv fn label_boxes(a: Arena, labels: Vec<LabelId>) -> Vec<elk.core.LabelBox> {
+    [elk.core.LabelBox { at: a.labels[l.i].at, size: a.labels[l.i].size, placement: a.labels[l.i].placement } for l in labels]
+}
+
+/// The node's ports on one side, from top to bottom or from left to right.
+pub fn Arena.ports_along(a: Arena, node: NodeId, side: elk.options.PortSide) -> Vec<PortId> {
+    let ports = a.ports_down(node, side)
+    if side == .South { ports.reverse() }
+    ports
+}
+
+priv fn label_rect(label: Label, corner: elk.graph.Point) -> elk.graph.Rect {
+    elk.graph.Rect { x: label.at.x + corner.x, y: label.at.y + corner.y, width: label.size.x, height: label.size.y }
+}
+
+/// `NodeMarginCalculator`.
+priv fn measure_margins(mut a: Arena, part: Part) {
+    for layer in part.layers {
+        for node in layer {
+            if a.nodes[node.i].kind != .Normal { continue }
+            let at = a.nodes[node.i].at
+            let size = a.nodes[node.i].size
+            let bounds = elk.graph.Rect { x: at.x, y: at.y, width: size.x, height: size.y }
+            for label in a.nodes[node.i].labels { bounds = elk.core.united(bounds, label_rect(a.labels[label.i], at)) }
+            for port in a.nodes[node.i].ports {
+                let p = a.ports[port.i]
+                let corner = elk.graph.Point { x: p.at.x + at.x, y: p.at.y + at.y }
+                bounds = elk.core.united(bounds, elk.graph.Rect { x: corner.x, y: corner.y, width: p.size.x, height: p.size.y })
+                for label in p.labels { bounds = elk.core.united(bounds, label_rect(a.labels[label.i], corner)) }
+            }
+            a.nodes[node.i].margin = elk.options.Spacing {
+                top: elk.util.java_max(0.0, at.y - bounds.y)
+                right: elk.util.java_max(0.0, bounds.x + bounds.width - (at.x + size.x))
+                bottom: elk.util.java_max(0.0, bounds.y + bounds.height - (at.y + size.y))
+                left: elk.util.java_max(0.0, at.x - bounds.x)
+            }
+        }
+    }
+}
+
+/// `HyperedgeDummyMerger`: joins neighbouring dummy nodes whose edges are connected through ports.
+priv fn merge_dummies(mut a: Arena, mut part: Part) {
+    let group = Vec.filled(a.ports.len(), 0u64)
+    let groups = 0u64
+    for layer in part.layers {
+        for node in layer {
+            for port in a.nodes[node.i].ports {
+                if group[port.i] != 0 { continue }
+                groups += 1
+                mark_connected(a, port, groups, mut group)
+            }
+        }
+    }
+    for i in 0..part.layers.len() {
+        let kept: Vec<NodeId> = []
+        for node in part.layers[i] {
+            if a.nodes[node.i].kind == .LongEdge && !kept.is_empty() {
+                let last = kept[kept.len() - 1]
+                if a.nodes[last.i].kind == .LongEdge {
+                    let connected = group[a.nodes[node.i].ports[0].i] == group[a.nodes[last.i].ports[0].i]
+                    let same_source = a.nodes[node.i].line_source.is_some() && a.nodes[node.i].line_source == a.nodes[last.i].line_source
+                    let same_target = a.nodes[node.i].line_target.is_some() && a.nodes[node.i].line_target == a.nodes[last.i].line_target
+                    if can_merge(a.nodes[node.i], a.nodes[last.i], connected, same_source, same_target) {
+                        move_edges(mut a, node, last)
+                        if !same_source { a.nodes[last.i].line_source = .None }
+                        if !same_target { a.nodes[last.i].line_target = .None }
+                        continue
+                    }
+                }
+            }
+            kept.push(node)
+        }
+        part.layers[i] = move kept
+    }
+}
+
+/// `checkMergeAllowed`. Edges with labels only share the part before their labels, if they start at the same port,
+/// or the part after them, if they end at the same port.
+priv fn can_merge(m: Node, n: Node, connected: bool, same_source: bool, same_target: bool) -> bool {
+    if !m.line_has_labels && !n.line_has_labels { return connected }
+    let before = (!m.line_has_labels || m.before_label) && (!n.line_has_labels || n.before_label)
+    let after = (!m.line_has_labels || !m.before_label) && (!n.line_has_labels || !n.before_label)
+    (same_source && before) || (same_target && after)
+}
+
+priv fn mark_connected(a: Arena, first: PortId, number: u64, mut group: Vec<u64>) {
+    group[first.i] = number
+    let waiting: Vec<PortId> = [first]
+    let next = 0u64
+    while next < waiting.len() {
+        let port = waiting[next]
+        next += 1
+        let near: Vec<PortId> = []
+        for edge in a.ports[port.i].incoming { near.push(a.edges[edge.i].source) }
+        for edge in a.ports[port.i].outgoing { near.push(a.edges[edge.i].target) }
+        let node = a.ports[port.i].node
+        if a.nodes[node.i].kind == .LongEdge { for other in a.nodes[node.i].ports { near.push(other) } }
+        for other in near {
+            if group[other.i] != 0 { continue }
+            group[other.i] = number
+            waiting.push(other)
+        }
+    }
+}
+
+priv fn move_edges(mut a: Arena, from: NodeId, to: NodeId) {
+    let into = a.ports_down(to, .West)[0]
+    let out = a.ports_down(to, .East)[0]
+    for port in a.nodes[from.i].ports.clone() {
+        for edge in a.ports[port.i].incoming.clone() { a.set_target(edge, into) }
+        for edge in a.ports[port.i].outgoing.clone() { a.set_source(edge, out) }
+    }
+}

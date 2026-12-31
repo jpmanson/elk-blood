@@ -40,7 +40,6 @@ test "bad input and unported algorithms fail with a reason" {
     assert failure("{").starts_with("Error.InvalidJson")
     assert failure(r#"{"id":"r","children":[{"id":"r"}]}"#).contains("Duplicate id")
     assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"force"},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
-    assert failure(r#"{"id":"r","children":[{"id":"a","ports":[{"id":"p"}]}]}"#).starts_with("Error.Unsupported")
     assert failure(r#"{"id":"r","layoutOptions":{"elk.layered.mergeEdges":true},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
     assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"nope"},"children":[{"id":"a"}]}"#).contains("not found")
 }
@@ -63,4 +62,18 @@ test "layered splits a segment that would overlap another" {
     assert at(out, "children/0/x")? == 62.0
     assert at(out, "edges/3/sections/0/bendPoints/1/x")? == 52.0
     assert at(out, "edges/3/sections/0/bendPoints/2/y")? == 72.0
+}
+
+test "layered places ports, labels and self loops" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","children":[{"id":"a","width":40,"height":30,"labels":[{"id":"al","text":"a","width":20,"height":10}],"layoutOptions":{"elk.nodeLabels.placement":"[H_CENTER, V_TOP, INSIDE]","elk.portConstraints":"FIXED_SIDE"},"ports":[{"id":"p","width":6,"height":6,"layoutOptions":{"elk.port.side":"SOUTH"}}]},{"id":"b","width":30,"height":30}],"layoutOptions":{},"edges":[{"id":"1","sources":["p"],"targets":["b"],"labels":[{"id":"l","text":"x","width":24,"height":8}]},{"id":"2","sources":["b"],"targets":["b"],"labels":[{"id":"m","text":"y","width":12,"height":6}]},{"id":"3","sources":["a"],"targets":["a"]}]}"#)?)?
+    assert at(out, "width")? == 178.0
+    assert at(out, "height")? == 95.0
+    assert at(out, "children/0/labels/0/y")? == 5.0
+    assert at(out, "children/0/ports/0/x")? == 17.0
+    assert at(out, "children/0/ports/0/y")? == 30.0
+    assert at(out, "edges/0/labels/0/x")? == 92.0
+    assert at(out, "edges/0/labels/0/y")? == 71.0
+    assert at(out, "edges/1/labels/0/y")? == 35.0
+    assert at(out, "edges/1/sections/0/bendPoints/0/y")? == 43.0
+    assert at(out, "edges/2/sections/0/bendPoints/3/x")? == 12.0
 }

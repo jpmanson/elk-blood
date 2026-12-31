@@ -5,33 +5,84 @@ namespace elk.layered
 @derive(Copy, Eq, Hash, Show) pub struct NodeId { pub i: u64 }
 @derive(Copy, Eq, Hash, Show) pub struct PortId { pub i: u64 }
 @derive(Copy, Eq, Hash, Show) pub struct EdgeId { pub i: u64 }
+@derive(Copy, Eq, Hash, Show) pub struct LabelId { pub i: u64 }
 
-/// What a node stands for: a node of the input, or a bend of an edge that spans several layers.
-@derive(Copy, Eq) pub enum Kind { Normal, LongEdge }
+/// What a node stands for: a node of the input, a bend of an edge that spans several layers, the
+/// horizontal part of the edges at a northern or southern port, or the labels in the middle of an edge.
+@derive(Copy, Eq) pub enum Kind { Normal, LongEdge, Lateral, Label }
 
-/// How much freedom is left in arranging a node's ports.
-@derive(Copy, Eq) pub enum PortFreedom { Free, SideFixed, OrderFixed }
+/// Which part of its edge a label belongs to.
+@derive(Copy, Eq) pub enum LabelEnd { Center, Head, Tail }
+
+@derive(Copy, Eq) pub enum LabelSide { Above, Below, Inline }
+
+/// `PortConstraints`: how much freedom is left in arranging a node's ports.
+@derive(Copy, Eq) pub enum PortFreedom { Free, SideFixed, OrderFixed, RatioFixed, PositionFixed }
+
+pub fn PortFreedom.fixes_side(f: PortFreedom) -> bool { f != .Free }
+pub fn PortFreedom.fixes_order(f: PortFreedom) -> bool { f != .Free && f != .SideFixed }
 
 pub struct Node {
     pub kind: Kind
     pub origin: Option<elk.graph.NodeId>
     pub at: elk.graph.Point
     pub size: elk.graph.Point
+    /// How far ports and labels stick out of the node.
+    pub margin: elk.options.Spacing
+    pub labels: Vec<LabelId>
+    /// Where labels go that do not say so themselves.
+    pub label_placement: u64
+    pub minimum: elk.graph.Point
     /// Clockwise once sorted, so western ports are listed from bottom to top.
     pub ports: Vec<PortId>
     pub freedom: PortFreedom
     /// Index of the layer that holds the node.
     pub layer: u64
     pub priority: i64
+    /// `IN_LAYER_LAYOUT_UNIT`: the node whose northern and southern ports this node belongs to. Units
+    /// do not mix within a layer.
+    pub unit: Option<NodeId>
+    /// `IN_LAYER_SUCCESSOR_CONSTRAINTS`: nodes of the same layer that have to come further down.
+    pub before: Vec<NodeId>
+    /// `BARYCENTER_ASSOCIATES`: the dummy nodes of its northern and southern ports.
+    pub companions: Vec<NodeId>
+    /// How far right the node goes in its layer, from 0 to 1. If not set, that depends on its ports.
+    pub alignment: Option<f64>
+    /// `LONG_EDGE_SOURCE` and `LONG_EDGE_TARGET`: the ends of the edge that a dummy node is part of.
+    pub line_source: Option<PortId>
+    pub line_target: Option<PortId>
+    /// Whether that edge has a node for its labels, and whether this node comes before it.
+    pub line_has_labels: bool
+    pub before_label: bool
+    /// For a `Label` node, the edge whose labels it holds, and on which side of the edge they go.
+    pub carries: Option<EdgeId>
+    pub label_side: LabelSide
 }
 
-/// Ports have no size yet: each one is the point where a single edge meets its node.
 pub struct Port {
+    pub origin: Option<elk.graph.PortId>
     pub node: NodeId
+    pub labels: Vec<LabelId>
     pub at: elk.graph.Point
+    pub size: elk.graph.Point
     pub side: elk.options.PortSide
+    /// Where edges meet the port, relative to it.
+    pub anchor: elk.graph.Point
+    /// Whether the input chose the anchor. If not, it depends on the side.
+    pub anchor_given: bool
+    /// Distance from the node's border, if the port has to keep one.
+    pub offset: Option<f64>
+    /// Position along its side as a share of the side's length, for nodes with `RatioFixed`.
+    pub ratio: f64
+    pub index: Option<i64>
     pub incoming: Vec<EdgeId>
     pub outgoing: Vec<EdgeId>
+    /// `PORT_DUMMY`: the node that has the edges of this northern or southern port.
+    pub dummy: Option<NodeId>
+    /// The other direction: the northern or southern port whose edges this port of a dummy node has.
+    pub stands_for: Option<PortId>
+    /// Whether a self loop starts or ends here.
+    pub looped: bool
 }
 
 pub struct Edge {
@@ -44,13 +95,30 @@ pub struct Edge {
     pub priority_direction: i64
     pub priority_shortness: i64
     pub priority_straightness: i64
+    pub thickness: f64
+    pub labels: Vec<LabelId>
 }
 
-/// Every node, port and edge of one layout run.
+pub struct Label {
+    pub origin: Option<elk.graph.LabelId>
+    pub at: elk.graph.Point
+    pub size: elk.graph.Point
+    /// Where in or around its node the label goes.
+    pub placement: Option<u64>
+    /// For edge labels: the edge, the part of it, whether the label goes on top of the line, and the
+    /// strategy to choose its layer.
+    pub edge: Option<EdgeId>
+    pub end: LabelEnd
+    pub inline: bool
+    pub strategy: Option<u64>
+}
+
+/// Every node, port, edge and label of one layout run.
 pub struct Arena {
     pub nodes: Vec<Node>
     pub ports: Vec<Port>
     pub edges: Vec<Edge>
+    pub labels: Vec<Label>
 }
 
 /// A part of the arena that is laid out on its own.
@@ -67,17 +135,28 @@ pub fn Part.new(move nodes: Vec<NodeId>) -> Part {
     Part { nodes: move nodes, layers: [], layer_sizes: [], size: elk.graph.Point {}, offset: elk.graph.Point {} }
 }
 
-pub fn Arena.new() -> Arena { Arena { nodes: [], ports: [], edges: [] } }
+pub fn Arena.new() -> Arena { Arena { nodes: [], ports: [], edges: [], labels: [] } }
 
 pub fn Arena.add_node(mut a: Arena, kind: Kind, origin: Option<elk.graph.NodeId>, size: elk.graph.Point) -> NodeId {
     let node = NodeId { i: a.nodes.len() }
-    a.nodes.push(Node { kind, origin, at: elk.graph.Point {}, size, ports: [], freedom: .Free, layer: 0, priority: 0 })
+    a.nodes.push(Node { kind, origin, at: elk.graph.Point {}, size, margin: elk.options.Spacing {}, labels: [], label_placement: 0, minimum: elk.graph.Point {}, ports: [], freedom: .Free, layer: 0, priority: 0, unit: .None, before: [], companions: [], alignment: .None, line_source: .None, line_target: .None, line_has_labels: false, before_label: false, carries: .None, label_side: .Below })
     node
+}
+
+pub fn Arena.add_label(mut a: Arena, g: elk.graph.Graph, origin: elk.graph.LabelId) -> LabelId {
+    let label = LabelId { i: a.labels.len() }
+    let read = elk.core.label_box(g.labels[origin.i])
+    a.labels.push(Label { origin: .Some(origin), at: read.at, size: read.size, placement: read.placement, edge: .None, end: .Center, inline: false, strategy: .None })
+    label
 }
 
 pub fn Arena.add_port(mut a: Arena, node: NodeId, side: elk.options.PortSide) -> PortId {
     let port = PortId { i: a.ports.len() }
-    a.ports.push(Port { node, at: elk.graph.Point {}, side, incoming: [], outgoing: [] })
+    let dot = elk.graph.Point {}
+    a.ports.push(Port {
+        origin: .None, node, labels: [], at: dot, size: dot, side, anchor: dot, anchor_given: false, dummy: .None, stands_for: .None, looped: false
+        offset: .None, ratio: 0.0, index: .None, incoming: [], outgoing: []
+    })
     a.nodes[node.i].ports.push(port)
     port
 }
@@ -86,11 +165,25 @@ pub fn Arena.add_edge(mut a: Arena, origin: Option<elk.graph.EdgeId>, source: Po
     let edge = EdgeId { i: a.edges.len() }
     a.edges.push(Edge {
         origin, source, target, reversed: false, bends: [], junctions: [],
-        priority_direction: 0, priority_shortness: 0, priority_straightness: 0
+        priority_direction: 0, priority_shortness: 0, priority_straightness: 0, thickness: 1.0, labels: []
     })
     a.ports[source.i].outgoing.push(edge)
     a.ports[target.i].incoming.push(edge)
     edge
+}
+
+/// `LPort.setSide`: also moves the anchor to the middle of the side, unless the input chose it.
+pub fn Arena.set_side(mut a: Arena, port: PortId, side: elk.options.PortSide) {
+    a.ports[port.i].side = side
+    if a.ports[port.i].anchor_given { return }
+    let size = a.ports[port.i].size
+    match side {
+        .North => { a.ports[port.i].anchor = elk.graph.Point { x: size.x / 2.0, y: 0.0 } }
+        .East => { a.ports[port.i].anchor = elk.graph.Point { x: size.x, y: size.y / 2.0 } }
+        .South => { a.ports[port.i].anchor = elk.graph.Point { x: size.x / 2.0, y: size.y } }
+        .West => { a.ports[port.i].anchor = elk.graph.Point { x: 0.0, y: size.y / 2.0 } }
+        .Undefined => {}
+    }
 }
 
 priv fn detach(mut edges: Vec<EdgeId>, edge: EdgeId) {
@@ -105,6 +198,14 @@ pub fn Arena.set_target(mut a: Arena, edge: EdgeId, port: PortId) {
     a.ports[port.i].incoming.push(edge)
 }
 
+/// Moves the edge's tail to `port`, after the edges already there.
+pub fn Arena.set_source(mut a: Arena, edge: EdgeId, port: PortId) {
+    let old = a.edges[edge.i].source
+    detach(mut a.ports[old.i].outgoing, edge)
+    a.edges[edge.i].source = port
+    a.ports[port.i].outgoing.push(edge)
+}
+
 /// `LEdge.reverse`.
 pub fn Arena.reverse(mut a: Arena, edge: EdgeId) {
     let source = a.edges[edge.i].source
@@ -117,16 +218,25 @@ pub fn Arena.reverse(mut a: Arena, edge: EdgeId) {
     a.ports[source.i].incoming.push(edge)
     a.edges[edge.i].reversed = !a.edges[edge.i].reversed
     a.edges[edge.i].bends.reverse()
+    for label in a.edges[edge.i].labels {
+        a.labels[label.i].end = match a.labels[label.i].end { .Head => .Tail, .Tail => .Head, .Center => .Center }
+    }
 }
 
 pub fn Arena.source_node(a: Arena, edge: EdgeId) -> NodeId { a.ports[a.edges[edge.i].source.i].node }
 pub fn Arena.target_node(a: Arena, edge: EdgeId) -> NodeId { a.ports[a.edges[edge.i].target.i].node }
 
+/// Whether the edge connects two nodes of the same layer.
+pub fn Arena.is_in_layer(a: Arena, edge: EdgeId) -> bool {
+    a.nodes[a.source_node(edge).i].layer == a.nodes[a.target_node(edge).i].layer
+}
+
 /// Where edges meet the port, in the graph's coordinates.
 pub fn Arena.anchor(a: Arena, port: PortId) -> elk.graph.Point {
     let node = a.nodes[a.ports[port.i].node.i].at
     let at = a.ports[port.i].at
-    elk.graph.Point { x: node.x + at.x, y: node.y + at.y }
+    let anchor = a.ports[port.i].anchor
+    elk.graph.Point { x: node.x + at.x + anchor.x, y: node.y + at.y + anchor.y }
 }
 
 /// Incoming edges, port by port.
@@ -155,6 +265,19 @@ pub fn Arena.connected(a: Arena, node: NodeId) -> Vec<EdgeId> {
         for edge in a.ports[port.i].outgoing { all.push(edge) }
     }
     all
+}
+
+/// The port's incoming and then its outgoing edges.
+pub fn Arena.port_edges(a: Arena, port: PortId) -> Vec<EdgeId> {
+    let all = a.ports[port.i].incoming.clone()
+    for edge in a.ports[port.i].outgoing { all.push(edge) }
+    all
+}
+
+/// The port at the edge's other end.
+pub fn Arena.opposite_port(a: Arena, edge: EdgeId, port: PortId) -> PortId {
+    let source = a.edges[edge.i].source
+    if source == port { a.edges[edge.i].target } else { source }
 }
 
 /// The node at the edge's other end.

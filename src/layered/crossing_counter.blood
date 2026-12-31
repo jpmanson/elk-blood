@@ -1,0 +1,355 @@
+/// `AllCrossingsCounter`, `CrossingsCounter` and `HyperedgeCrossingsCounter`.
+namespace elk.layered
+
+/// A Fenwick tree that counts numbers below a limit.
+pub struct RankTree { priv sums: Vec<u64>, priv counts: Vec<u64>, priv size: u64 }
+
+pub fn RankTree.new(limit: u64) -> RankTree {
+    RankTree { sums: Vec.filled(limit + 1, 0u64), counts: Vec.filled(limit, 0u64), size: 0 }
+}
+
+priv fn lowest_bit(k: u64) -> u64 { k & (0 - k.to_i64()).to_u64() }
+
+pub fn RankTree.add(mut t: RankTree, value: u64) {
+    t.size += 1
+    if value >= t.counts.len() { return }
+    t.counts[value] += 1
+    let k = value + 1
+    while k < t.sums.len() {
+        t.sums[k] += 1
+        k += lowest_bit(k)
+    }
+}
+
+/// How many numbers are smaller than `value`.
+pub fn RankTree.below(t: RankTree, value: u64) -> u64 {
+    let total = 0u64
+    let k = std.num.min(value, t.counts.len())
+    while k > 0 {
+        total += t.sums[k]
+        k -= lowest_bit(k)
+    }
+    total
+}
+
+pub fn RankTree.remove_all(mut t: RankTree, value: u64) {
+    if value >= t.counts.len() { return }
+    let count = t.counts[value]
+    if count == 0 { return }
+    t.counts[value] = 0
+    t.size -= count
+    let k = value + 1
+    while k < t.sums.len() {
+        t.sums[k] -= count
+        k += lowest_bit(k)
+    }
+}
+
+pub struct CrossingCounter {
+    /// Where each port comes in the count under way. Ports that are not part of it keep their old
+    /// position, which ELK uses all the same.
+    priv position: Vec<u64>
+    /// For each layer, whether ports with several edges face the gap to its right.
+    priv shared: Vec<bool>
+    /// For each layer, whether it has dummy nodes for northern and southern ports.
+    priv lateral: Vec<bool>
+    /// Whether an old position was too large for a later count. Then elkjs calculates with `NaN`.
+    priv confused: bool
+}
+
+pub fn CrossingCounter.new(a: Arena, layers: Vec<Vec<NodeId>>) -> CrossingCounter {
+    let shared = Vec.filled(layers.len(), false)
+    let lateral = [layer.any({ n => a.nodes[n.i].kind == .Lateral }) for layer in layers]
+    for k in 0..layers.len() {
+        for node in layers[k] {
+            for port in a.nodes[node.i].ports {
+                if a.ports[port.i].incoming.len() + a.ports[port.i].outgoing.len() < 2 { continue }
+                match a.ports[port.i].side {
+                    .East => { shared[k] = true }
+                    .West => { if k > 0 { shared[k - 1] = true } }
+                    _ => {}
+                }
+            }
+        }
+    }
+    CrossingCounter { position: Vec.filled(a.ports.len(), 0u64), shared, lateral, confused: false }
+}
+
+/// Edge crossings in the whole graph, or nothing if the count failed. That can happen when a western
+/// port has an edge that leaves; such ports are only corrected in graphs that seem to need it.
+pub fn CrossingCounter.count(mut c: CrossingCounter, a: Arena, layers: Vec<Vec<NodeId>>) -> Option<u64> {
+    if layers.is_empty() { return .Some(0) }
+    c.confused = false
+    let total = c.count_beside(a, layers[0], .West) + c.count_beside(a, layers[layers.len() - 1], .East)
+    for k in 0..layers.len() {
+        if k + 1 < layers.len() {
+            if c.shared[k] {
+                total += c.count_bundled(a, layers[k], layers[k + 1])
+                total += c.count_beside(a, layers[k], .East) + c.count_beside(a, layers[k + 1], .West)
+            } else {
+                total += c.count_between(a, layers[k], layers[k + 1])
+            }
+        }
+        if c.lateral[k] { total += c.count_lateral(a, layers[k]) }
+    }
+    if c.confused { .None } else { .Some(total) }
+}
+
+/// `countCrossingsBetweenLayers`: takes the ports in a circle, down the left side and up the right one.
+pub fn CrossingCounter.count_between(mut c: CrossingCounter, a: Arena, left: Vec<NodeId>, right: Vec<NodeId>) -> u64 {
+    let ports: Vec<PortId> = []
+    for node in left { for port in a.ports_down(node, .East) { ports.push(port) } }
+    for back in 0..right.len() {
+        let near = a.ports_down(right[right.len() - 1 - back], .West)
+        for k in 0..near.len() { ports.push(near[near.len() - 1 - k]) }
+    }
+    for k in 0..ports.len() { c.position[ports[k].i] = k }
+    let tree = RankTree.new(ports.len())
+    let total = 0u64
+    for port in ports {
+        let here = c.position[port.i]
+        tree.remove_all(here)
+        let ends: Vec<u64> = []
+        for edge in a.port_edges(port) {
+            let end = c.position[a.opposite_port(edge, port).i]
+            if end <= here { continue }
+            if end > ports.len() { c.confused = true }
+            total += tree.below(end)
+            ends.push(end)
+        }
+        for end in ends { tree.add(end) }
+    }
+    total
+}
+
+/// `initPortPositionsForInLayerCrossings`.
+pub fn CrossingCounter.number_side(mut c: CrossingCounter, a: Arena, layer: Vec<NodeId>, side: elk.options.PortSide) -> Vec<PortId> {
+    let ports: Vec<PortId> = []
+    for node in layer {
+        for port in a.ports_down(node, side) {
+            c.position[port.i] = ports.len()
+            ports.push(port)
+        }
+    }
+    ports
+}
+
+/// `countInLayerCrossingsOnSide`: crossings of edges that stay in the layer, on one side of it.
+pub fn CrossingCounter.count_beside(mut c: CrossingCounter, a: Arena, layer: Vec<NodeId>, side: elk.options.PortSide) -> u64 {
+    let ports = c.number_side(a, layer, side)
+    c.count_in_layer(a, ports, ports.len())
+}
+
+/// `countInLayerCrossingsOnPorts`, for ports in the order of their positions, which are below `limit`.
+pub fn CrossingCounter.count_in_layer(mut c: CrossingCounter, a: Arena, ports: Vec<PortId>, limit: u64) -> u64 {
+    let tree = RankTree.new(limit)
+    let total = 0u64
+    for port in ports {
+        let here = c.position[port.i]
+        tree.remove_all(here)
+        let ends: Vec<u64> = []
+        let leaving = 0u64
+        for edge in a.port_edges(port) {
+            if !a.is_in_layer(edge) {
+                leaving += 1
+                continue
+            }
+            let end = c.position[a.opposite_port(edge, port).i]
+            if end <= here { continue }
+            if end > limit { c.confused = true }
+            total += tree.below(end)
+            ends.push(end)
+        }
+        total += tree.size * leaving
+        for end in ends { tree.add(end) }
+    }
+    total
+}
+
+/// `countNorthSouthPortCrossingsInLayer`: crossings between the lines that lead to northern and southern
+/// ports and those that pass through the layer.
+pub fn CrossingCounter.count_lateral(mut c: CrossingCounter, a: Arena, layer: Vec<NodeId>) -> u64 {
+    // Goes down the left side of each unit and up the right side.
+    let ports: Vec<PortId> = []
+    let waiting: Vec<PortId> = []
+    let last_unit: Option<NodeId> = .None
+    for node in layer {
+        let unit = a.nodes[node.i].unit
+        if unit.is_some() {
+            if last_unit.is_some() && unit != last_unit { empty_stack(mut waiting, mut ports) }
+            last_unit = unit
+        }
+        if a.nodes[node.i].kind == .Normal {
+            for port in a.nodes[node.i].ports {
+                if a.ports[port.i].side == .North && a.ports[port.i].dummy.is_some() { ports.push(port) }
+            }
+            empty_stack(mut waiting, mut ports)
+            for port in a.nodes[node.i].ports {
+                if a.ports[port.i].side == .South && a.ports[port.i].dummy.is_some() { ports.push(port) }
+            }
+        } else if a.nodes[node.i].kind != .Label {
+            for port in a.nodes[node.i].ports { if a.ports[port.i].side == .West { ports.push(port) } }
+            for port in a.nodes[node.i].ports { if a.ports[port.i].side == .East { waiting.push(port) } }
+        }
+    }
+    empty_stack(mut waiting, mut ports)
+    for k in 0..ports.len() { c.position[ports[k].i] = k }
+
+    let tree = RankTree.new(ports.len())
+    let total = 0u64
+    for port in ports {
+        let here = c.position[port.i]
+        tree.remove_all(here)
+        let node = a.ports[port.i].node
+        let targets: Vec<(PortId, u64)> = []
+        if a.nodes[node.i].kind == .Normal {
+            if a.ports[port.i].dummy is .Some(dummy) {
+                for other in a.nodes[dummy.i].ports { targets.push((other, degree(a, other))) }
+            }
+        } else if a.ports[port.i].stands_for is .Some(origin) {
+            targets.push((origin, degree(a, port)))
+        } else {
+            for other in a.nodes[node.i].ports {
+                if other == port { continue }
+                targets.push((other, degree(a, other)))
+                break
+            }
+        }
+        let ends: Vec<u64> = []
+        for (target, edges) in targets {
+            let end = c.position[target.i]
+            if end <= here { continue }
+            total += tree.below(end) * edges
+            ends.push(end)
+        }
+        for end in ends { tree.add(end) }
+    }
+    total
+}
+
+priv fn empty_stack(mut waiting: Vec<PortId>, mut ports: Vec<PortId>) {
+    for k in 0..waiting.len() { ports.push(waiting[waiting.len() - 1 - k]) }
+    waiting.clear()
+}
+
+priv fn degree(a: Arena, port: PortId) -> u64 { a.ports[port.i].incoming.len() + a.ports[port.i].outgoing.len() }
+
+/// Edges that are connected through ports, and the outermost ports they have on either side.
+priv struct Bundle {
+    priv ports: Vec<PortId>
+    priv first_left: u64
+    priv last_left: u64
+    priv first_right: u64
+    priv last_right: u64
+}
+
+/// `HyperedgeCrossingsCounter`: an estimate for edges that will share parts of their routes.
+pub fn CrossingCounter.count_bundled(mut c: CrossingCounter, a: Arena, left: Vec<NodeId>, right: Vec<NodeId>) -> u64 {
+    let lefts = 0u64
+    for node in left {
+        for port in a.nodes[node.i].ports {
+            if a.ports[port.i].outgoing.all({ e => a.is_in_layer(e) }) { continue }
+            c.position[port.i] = lefts
+            lefts += 1
+        }
+    }
+    let rights = 0u64
+    for node in right {
+        let ports = [p for p in a.nodes[node.i].ports if !a.ports[p.i].incoming.all({ e => a.is_in_layer(e) })]
+        let northern = [p for p in ports if a.ports[p.i].side == .North].len()
+        let north = rights
+        let other = rights + northern
+        for k in 0..ports.len() {
+            let port = ports[ports.len() - 1 - k]
+            if a.ports[port.i].side == .North {
+                c.position[port.i] = north
+                north += 1
+            } else {
+                c.position[port.i] = other
+                other += 1
+            }
+        }
+        rights += ports.len()
+    }
+
+    let bundles: Vec<Bundle> = []
+    let bundle_of: Map<PortId, u64> = Map.new()
+    for node in left {
+        for port in a.nodes[node.i].ports {
+            for edge in a.ports[port.i].outgoing {
+                if a.is_in_layer(edge) { continue }
+                let end = a.edges[edge.i].target
+                let from = bundle_of.lookup(port)
+                let to = bundle_of.lookup(end)
+                if from is .Some(kept) {
+                    if to is .Some(merged) {
+                        if kept == merged { continue }
+                        for moved in bundles[merged].ports.clone() {
+                            bundle_of.insert(moved, kept)
+                            bundles[kept].ports.push(moved)
+                        }
+                        bundles[merged].ports.clear()
+                    } else {
+                        bundle_of.insert(end, kept)
+                        bundles[kept].ports.push(end)
+                    }
+                } else if to is .Some(kept) {
+                    bundle_of.insert(port, kept)
+                    bundles[kept].ports.push(port)
+                } else {
+                    bundle_of.insert(port, bundles.len())
+                    bundle_of.insert(end, bundles.len())
+                    bundles.push(Bundle { ports: [port, end], first_left: lefts, last_left: 0, first_right: rights, last_right: 0 })
+                }
+            }
+        }
+    }
+    bundles = [b.clone() for b in bundles if !b.ports.is_empty()]
+    if bundles.is_empty() { return 0 }
+    let left_layer = a.nodes[left[0].i].layer
+    for k in 0..bundles.len() {
+        for port in bundles[k].ports.clone() {
+            let at = c.position[port.i]
+            if a.nodes[a.ports[port.i].node.i].layer == left_layer {
+                bundles[k].first_left = std.num.min(bundles[k].first_left, at)
+                bundles[k].last_left = std.num.max(bundles[k].last_left, at)
+            } else {
+                bundles[k].first_right = std.num.min(bundles[k].first_right, at)
+                bundles[k].last_right = std.num.max(bundles[k].last_right, at)
+            }
+        }
+    }
+    bundles.sort_by({ m, n => m.first_left.cmp(n.first_left).then(m.first_right.cmp(n.first_right)) })
+
+    // Crossings between the topmost edges of the bundles.
+    let tree = RankTree.new(rights + 1)
+    let total = 0u64
+    for k in 0..bundles.len() {
+        total += k - tree.below(bundles[k].first_right + 1)
+        tree.add(bundles[k].first_right)
+    }
+    // Crossings where bundles overlap on either side.
+    total + overlaps([(b.first_left, b.last_left) for b in bundles]) + overlaps([(b.first_right, b.last_right) for b in bundles])
+}
+
+/// For each range, how many others are open where it ends.
+priv fn overlaps(ranges: Vec<(u64, u64)>) -> u64 {
+    let corners: Vec<(u64, u64, u64, bool)> = []
+    for k in 0..ranges.len() {
+        let (first, last) = ranges[k]
+        corners.push((first, last, k, false))
+        corners.push((last, first, k, true))
+    }
+    corners.sort_by({ p, q => p.0.cmp(q.0).then(p.1.cmp(q.1)).then(p.2.cmp(q.2)).then(p.3.cmp(q.3)) })
+    let open = 0i64
+    let total = 0i64
+    for (_, _, _, closes) in corners {
+        if closes {
+            open -= 1
+            total += open
+        } else {
+            open += 1
+        }
+    }
+    total.to_u64()
+}

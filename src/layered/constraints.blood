@@ -1,0 +1,102 @@
+/// `ForsterConstraintResolver`: repairs the order of a layer after sorting, so that dummy nodes of
+/// northern and southern ports stay on their side of their node, and nodes stay out of each other's
+/// dummies.
+namespace elk.layered
+
+/// `ConstraintGroup`: nodes that have to stay together from now on. Refers to other groups by index.
+priv struct Group {
+    priv nodes: Vec<NodeId>
+    priv after: Vec<u64>
+    /// How many groups have to come before this one.
+    priv waits_for: u64
+}
+
+/// Reorders `layer`, which is sorted by `centers`. `units` has the members of each node's unit.
+priv fn resolve_constraints(a: Arena, mut layer: Vec<NodeId>, mut centers: Vec<f64>, units: Map<NodeId, Vec<NodeId>>) {
+    let groups = [Group { nodes: [n], after: [], waits_for: 0 } for n in layer]
+    let order = [k for k in 0..layer.len()]
+    let group_of: Map<NodeId, u64> = Map.new()
+    for k in 0..layer.len() { group_of.insert(layer[k], k) }
+    let previous: Vec<NodeId> = []
+    for k in 0..layer.len() {
+        for later in a.nodes[layer[k].i].before { constrain(mut groups, group_of, layer[k], later) }
+        if a.nodes[layer[k].i].kind != .Normal { continue }
+        let unit = units.lookup(layer[k]) ?? []
+        for upper in previous {
+            for lower in unit { constrain(mut groups, group_of, upper, lower) }
+        }
+        previous = move unit
+    }
+    while find_violation(groups, order, centers) is .Some(pair) {
+        merge_groups(mut groups, mut order, mut centers, pair.0, pair.1)
+    }
+    let sorted: Vec<NodeId> = []
+    for g in order { for node in groups[g].nodes { sorted.push(node) } }
+    layer = move sorted
+}
+
+priv fn constrain(mut groups: Vec<Group>, group_of: Map<NodeId, u64>, upper: NodeId, lower: NodeId) {
+    let .Some(from) = group_of.lookup(upper) else { return }
+    let .Some(to) = group_of.lookup(lower) else { return }
+    groups[from].after.push(to)
+    groups[to].waits_for += 1
+}
+
+/// The first two groups found in the wrong order.
+priv fn find_violation(groups: Vec<Group>, order: Vec<u64>, centers: Vec<f64>) -> Option<(u64, u64)> {
+    let place = Vec.filled(groups.len(), 0u64)
+    for k in 0..order.len() { place[order[k]] = k }
+    let earlier: Vec<Vec<u64>> = Vec.filled(groups.len(), [])
+    let active = [g for g in order if !groups[g].after.is_empty() && groups[g].waits_for == 0]
+    let next = 0u64
+    while next < active.len() {
+        let group = active[next]
+        next += 1
+        let here = centers[groups[group].nodes[0].i]
+        // The last one added comes first.
+        for k in 0..earlier[group].len() {
+            let other = earlier[group][earlier[group].len() - 1 - k]
+            let there = centers[groups[other].nodes[0].i]
+            if there > here || (there == here && place[other] > place[group]) { return .Some((other, group)) }
+        }
+        for later in groups[group].after {
+            earlier[later].push(group)
+            if groups[later].waits_for == earlier[later].len() { active.push(later) }
+        }
+    }
+    .None
+}
+
+/// `handleViolatedConstraint`: replaces the two groups by one, between their centers.
+priv fn merge_groups(mut groups: Vec<Group>, mut order: Vec<u64>, mut centers: Vec<f64>, first: u64, second: u64) {
+    let nodes = groups[first].nodes.clone()
+    for node in groups[second].nodes { nodes.push(node) }
+    let after = [g for g in groups[first].after if g != second]
+    for g in groups[second].after.clone() {
+        if g == first { continue }
+        if after.contains(g) { groups[g].waits_for -= 1 } else { after.push(g) }
+    }
+    let center = (centers[groups[first].nodes[0].i] + centers[groups[second].nodes[0].i]) / 2.0
+    for node in nodes { centers[node.i] = center }
+    let merged = groups.len()
+    let waits_for = 0u64
+    let rest: Vec<u64> = []
+    let placed = false
+    for g in order {
+        if g == first || g == second { continue }
+        if !placed && centers[groups[g].nodes[0].i] > center {
+            rest.push(merged)
+            placed = true
+        }
+        rest.push(g)
+        let count = groups[g].after.len()
+        groups[g].after.retain({ later => later != first && later != second })
+        if groups[g].after.len() < count {
+            groups[g].after.push(merged)
+            waits_for += 1
+        }
+    }
+    if !placed { rest.push(merged) }
+    groups.push(Group { nodes: move nodes, after: move after, waits_for })
+    order = move rest
+}

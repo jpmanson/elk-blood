@@ -9,12 +9,16 @@ priv fn measure_layers(a: Arena, mut part: Part) {
     part.layer_sizes = []
     for k in 0..part.layers.len() {
         let width = 0.0
-        for node in part.layers[k] { width = elk.util.java_max(width, a.nodes[node.i].size.x) }
+        for node in part.layers[k] {
+            let margin = a.nodes[node.i].margin
+            width = elk.util.java_max(width, a.nodes[node.i].size.x + margin.left + margin.right)
+        }
         let first = a.nodes[part.layers[k][0].i]
         let last = a.nodes[part.layers[k][part.layers[k].len() - 1].i]
-        let end = last.at.y + last.size.y
-        part.layer_sizes.push(elk.graph.Point { x: width, y: end - first.at.y })
-        top = elk.util.java_min(top, first.at.y)
+        let start = first.at.y - first.margin.top
+        let end = last.at.y + last.size.y + last.margin.bottom
+        part.layer_sizes.push(elk.graph.Point { x: width, y: end - start })
+        top = elk.util.java_min(top, start)
         bottom = elk.util.java_max(bottom, end)
     }
     part.size.y = bottom - top
@@ -23,6 +27,12 @@ priv fn measure_layers(a: Arena, mut part: Part) {
 
 /// `placeNodesHorizontally`: a node with more outgoing ports goes further right in its layer.
 priv fn place_layer(mut a: Arena, layer: Vec<NodeId>, width: f64, x: f64) {
+    let most_left = 0.0
+    let most_right = 0.0
+    for node in layer {
+        most_left = elk.util.java_max(most_left, a.nodes[node.i].margin.left)
+        most_right = elk.util.java_max(most_right, a.nodes[node.i].margin.right)
+    }
     for node in layer {
         let into = 0u64
         let out = 0u64
@@ -30,21 +40,40 @@ priv fn place_layer(mut a: Arena, layer: Vec<NodeId>, width: f64, x: f64) {
             if !a.ports[port.i].incoming.is_empty() { into += 1 }
             if !a.ports[port.i].outgoing.is_empty() { out += 1 }
         }
-        let ratio = if into + out == 0 { 0.5 } else { out.to_f64() / (into + out).to_f64() }
-        a.nodes[node.i].at.x = x + (width - a.nodes[node.i].size.x) * ratio
+        let ratio = a.nodes[node.i].alignment ?? if into + out == 0 { 0.5 } else { out.to_f64() / (into + out).to_f64() }
+        let size = a.nodes[node.i].size.x
+        let margin = a.nodes[node.i].margin
+        let at = (width - size) * ratio
+        if ratio > 0.5 {
+            at -= most_right * 2.0 * (ratio - 0.5)
+        } else if ratio < 0.5 {
+            at += most_left * 2.0 * (0.5 - ratio)
+        }
+        if at < margin.left { at = margin.left }
+        if at > width - margin.right - size { at = width - margin.right - size }
+        a.nodes[node.i].at.x = x + at
     }
 }
 
 priv fn route_edges(mut a: Arena, mut part: Part, settings: Settings, mut random: elk.util.Random) {
     let x = 0.0
-    let taken = Vec.filled(a.ports.len(), false)
+    // For each port, the last channel that has it in a segment.
+    let seen = Vec.filled(a.ports.len(), 0u64)
+    if !part.layers.is_empty() {
+        // Edges that leave the first layer to the left and come back.
+        let channel = Channel.new(settings.edge_edge_between, 1)
+        channel.collect(a, part.layers[0], .West, mut seen)
+        channel.arrange(mut random)
+        let slots = channel.bend_edges(mut a, x, settings.edge_edge_between)
+        if slots > 0 { x += (slots - 1).to_f64() * settings.edge_edge_between + settings.edge_node_between }
+    }
     for k in 0..part.layers.len() {
         place_layer(mut a, part.layers[k], part.layer_sizes[k].x, x)
         x += part.layer_sizes[k].x
         let is_last = k + 1 == part.layers.len()
-        let channel = Channel.new(settings.edge_edge_between)
-        channel.collect(a, part.layers[k], .East, mut taken)
-        if !is_last { channel.collect(a, part.layers[k + 1], .West, mut taken) }
+        let channel = Channel.new(settings.edge_edge_between, k + 2)
+        channel.collect(a, part.layers[k], .East, mut seen)
+        if !is_last { channel.collect(a, part.layers[k + 1], .West, mut seen) }
         channel.arrange(mut random)
         let slots = channel.bend_edges(mut a, x + settings.edge_node_between, settings.edge_edge_between)
         if slots > 0 {

@@ -1,10 +1,19 @@
-/// `LayeredLayoutProvider`: the Sugiyama method, for graphs without ports, labels or self loops.
+/// `LayeredLayoutProvider`: the Sugiyama method, for flat graphs.
 namespace elk.layered
 
 /// Lays out the node's direct children and the edges between them.
 pub fn layout(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Error } {
     let settings = read_settings(g.nodes[parent.i].props, g.nodes[parent.i].id)?
-    let a = import_graph(g, parent)?
+    let labels = elk.core.label_padding(elk.core.node_box(g, parent))?
+    settings.padding = elk.options.Spacing {
+        top: settings.padding.top + labels.top, right: settings.padding.right + labels.right
+        bottom: settings.padding.bottom + labels.bottom, left: settings.padding.left + labels.left
+    }
+    let imported = import_graph(g, parent, settings)?
+    let shared = imported.shared_ports
+    let inverts = shared || imported.fixed_ports
+    let lateral = imported.fixed_ports && imported.lateral_ports
+    let a = move imported.arena
     // Unlike ELK, a seed of 0 does not read the clock.
     let random = elk.util.Random.new(settings.seed)
     let everything = [NodeId { i } for i in 0..a.nodes.len()]
@@ -15,54 +24,83 @@ pub fn layout(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Erro
     for group in groups {
         if group.is_empty() { continue }
         let part = Part.new(group.clone())
-        layout_part(mut a, mut part, g, settings, greedy, mut random)
+        layout_part(mut a, mut part, g, settings, Steps { greedy, shared, inverts, lateral, centers: imported.center_labels, ends: imported.end_labels, loops: imported.self_loops }, mut random)?
         parts.push(move part)
     }
     // An unsplit graph keeps its offset until the export: adding it in one go with the padding rounds
     // differently than adding one after the other.
     let whole = if settings.separate || parts.is_empty() { combine(mut a, move parts, settings) } else { parts[0].clone() }
-    grow_to_minimum(mut whole, settings, elk.core.minimum_size(g.nodes[parent.i].props))
+    grow_to_minimum(mut whole, settings, least_graph_size(g, parent)?)
     export_graph(mut g, parent, a, whole, settings)
 }
 
-priv fn layout_part(mut a: Arena, mut part: Part, g: elk.graph.Graph, settings: Settings, greedy: bool, mut random: elk.util.Random) {
-    turn_sizes(mut a, part, settings.direction)
+/// `calculateMinimumGraphSize`: nested graphs have to be big enough for their own labels.
+priv fn least_graph_size(g: elk.graph.Graph, parent: elk.graph.NodeId) -> elk.graph.Point fails { elk.Error } {
+    let least = elk.core.minimum_size(g.nodes[parent.i].props)
+    let frame = elk.core.node_box(g, parent)
+    if g.nodes[parent.i].parent.is_none() || frame.constraints == 0 { return least }
+    let given = frame.minimum
+    let padded = frame.options & elk.options.SIZE_OPTION_DEFAULT_MINIMUM_SIZE != 0
+    elk.core.size_node(mut frame)?
+    least = elk.graph.Point { x: elk.util.java_max(frame.size.x, given.x), y: elk.util.java_max(frame.size.y, given.y) }
+    if padded && least.x <= 0.0 { least.x = 20.0 }
+    if padded && least.y <= 0.0 { least.y = 20.0 }
+    least
+}
+
+/// The steps that only some graphs need.
+@derive(Copy) priv struct Steps {
+    priv greedy: bool
+    /// Whether ports with several edges occur.
+    priv shared: bool
+    /// Whether edges may end on the wrong side of their node.
+    priv inverts: bool
+    /// Whether nodes have ports on the sides that edges do not run to.
+    priv lateral: bool
+    /// Whether edges have labels in the middle, or at their ends.
+    priv centers: bool
+    priv ends: bool
+    priv loops: bool
+}
+
+priv fn layout_part(mut a: Arena, mut part: Part, g: elk.graph.Graph, settings: Settings, steps: Steps, mut random: elk.util.Random) fails { elk.Error } {
+    turn_input(mut a, mut part, settings.direction)
+    reverse_feedback_nodes(mut a, part)
+    let loops: Vec<LoopNode> = []
+    if steps.loops { loops = hide_loops(mut a, part, g) }
     break_cycles(mut a, part, mut random)
+    if steps.centers { insert_label_nodes(mut a, mut part, settings) }
     assign_layers(mut a, mut part, settings.thoroughness)
-    split_long_edges(mut a, mut part, g)
+    split_long_edges(mut a, mut part)
     assign_port_sides(mut a, part)
+    if steps.inverts { wrap_inverted_ports(mut a, mut part) }
     sort_ports(mut a, part)
+    if steps.lateral { detach_lateral_ports(mut a, mut part) }
     minimize_crossings(mut a, mut part, mut random, settings.thoroughness)
-    if greedy { switch_greedily(mut a, mut part, mut random) }
-    place_ports(mut a, part, settings.port_port)
+    if steps.greedy { switch_greedily(mut a, mut part, mut random)? }
+    if steps.loops { restore_loop_ports(mut a, part, mut loops) }
+    size_nodes(mut a, part, g, settings.direction)?
+    measure_margins(mut a, part)
+    if steps.loops { route_loops(mut a, part, mut loops, settings, mut random) }
+    let end_labels: Vec<EndLabels> = []
+    if steps.ends { end_labels = reserve_end_labels(mut a, part, settings) }
+    if steps.centers {
+        choose_label_layers(mut a, mut part, settings)
+        choose_label_sides(mut a, part, settings)
+    }
+    if steps.shared { merge_dummies(mut a, mut part) }
     place_nodes(mut a, part, settings)
     measure_layers(a, mut part)
     route_edges(mut a, mut part, settings, mut random)
     join_long_edges(mut a, mut part)
+    if steps.loops { restore_loops(mut a, loops, settings) }
+    if steps.lateral { reattach_lateral_ports(mut a, mut part) }
+    if steps.centers { place_center_labels(mut a, mut part, settings) }
+    if steps.ends { sort_end_labels(a, part, mut end_labels) }
     restore_reversed_edges(mut a, part)
+    place_end_labels(mut a, end_labels, settings)
     for layer in part.layers {
         for node in layer { part.nodes.push(node) }
     }
     turn_layout(mut a, mut part, settings.direction)
-}
-
-/// `PortPlacementCalculator`: spreads the ports evenly along the node's eastern and western sides.
-priv fn place_ports(mut a: Arena, part: Part, spacing: f64) {
-    for layer in part.layers {
-        for node in layer {
-            if a.nodes[node.i].kind != .Normal { continue }
-            let size = a.nodes[node.i].size
-            for side in [elk.options.PortSide.East, elk.options.PortSide.West] {
-                let ports = a.ports_down(node, side)
-                let count = ports.len().to_f64()
-                // One port is simply centered.
-                let step = spacing + (size.y - spacing * (count + 1.0)) / (count + 1.0)
-                let y = if ports.len() == 1 { size.y / 2.0 } else { step }
-                for port in ports {
-                    a.ports[port.i].at = elk.graph.Point { x: if side == .East { size.x } else { 0.0 }, y }
-                    y += step
-                }
-            }
-        }
-    }
 }

@@ -1,0 +1,667 @@
+/// Self loops. They are hidden from all other steps, along with ports that nothing else is connected to. Once the
+/// nodes are in order, these ports get their places, and the loops are drawn around their nodes.
+namespace elk.layered
+
+/// Sides of a node are counted clockwise here.
+priv const NORTH: u64 = 0
+priv const EAST: u64 = 1
+priv const SOUTH: u64 = 2
+priv const WEST: u64 = 3
+priv const AROUND: [elk.options.PortSide; 4] = [.North, .East, .South, .West]
+
+/// `SelfLoopDistributionStrategy` and `SelfLoopOrderingStrategy`.
+priv const LOOPS_EQUALLY: u64 = 0
+priv const LOOPS_NORTH: u64 = 1
+priv const LOOPS_REVERSED: u64 = 1
+priv const LOOPS_SEQUENCED: u64 = 2
+
+priv struct LoopPort {
+    priv port: PortId
+    /// Whether the port has only self loops, and whether it is out of the node's list of ports.
+    priv only_loops: bool
+    priv hidden: bool
+    /// How many more loops end here than start here.
+    priv flow: i64
+    /// Index among the node's ports.
+    priv rank: u64
+}
+
+@derive(Copy, Eq) priv struct LoopEdge { priv edge: EdgeId, priv source: u64, priv target: u64 }
+
+@derive(Copy, Eq) priv enum LoopAlign { Center, Left, Right, Top }
+
+/// `SelfHyperLoop`: loops that share ports. Ports are indices into those of the `LoopNode`.
+priv struct Loop {
+    priv ports: Vec<u64>
+    priv edges: Vec<LoopEdge>
+    /// The loop runs clockwise around the node, from the first port to the last.
+    priv first: u64
+    priv last: u64
+    /// For each side, whether the loop runs along it, and how far from the node.
+    priv along: Vec<bool>
+    priv slots: Vec<u64>
+    priv labels: Vec<LabelId>
+    priv label_at: elk.graph.Point
+    priv label_size: elk.graph.Point
+    priv label_side: u64
+    priv label_align: LoopAlign
+}
+
+/// `SelfLoopHolder`.
+priv struct LoopNode {
+    priv node: NodeId
+    priv ports: Vec<LoopPort>
+    priv loops: Vec<Loop>
+    /// The node's freedom before its ports got their sides.
+    priv freedom: PortFreedom
+    priv distribution: u64
+    priv ordering: u64
+    priv slot_count: Vec<u64>
+}
+
+pub fn LoopNode.port_index(mut n: LoopNode, a: Arena, port: PortId) -> u64 {
+    if n.ports.find_index({ p => p.port == port }) is .Some(k) { return k }
+    let only_loops = a.port_edges(port).all({ e => a.source_node(e) == a.target_node(e) })
+    n.ports.push(LoopPort { port, only_loops, hidden: false, flow: 0, rank: 0 })
+    n.ports.len() - 1
+}
+
+pub fn LoopNode.side(n: LoopNode, a: Arena, port: u64) -> u64 {
+    std.num.max(side_rank(a.ports[n.ports[port].port.i].side), 1i64).to_u64() - 1
+}
+
+/// `SelfLoopPreProcessor`.
+priv fn hide_loops(mut a: Arena, part: Part, g: elk.graph.Graph) -> Vec<LoopNode> {
+    let all: Vec<LoopNode> = []
+    for node in part.nodes {
+        let edges = [e for e in a.outgoing(node) if a.target_node(e) == node]
+        if edges.is_empty() { continue }
+        let n = LoopNode {
+            node, ports: [], loops: [], freedom: a.nodes[node.i].freedom, distribution: LOOPS_NORTH, ordering: 0, slot_count: [0, 0, 0, 0]
+        }
+        if a.nodes[node.i].origin is .Some(origin) {
+            if g.nodes[origin.i].props.has(LOOP_DISTRIBUTION) { n.distribution = g.nodes[origin.i].props.ordinal(LOOP_DISTRIBUTION) }
+            n.ordering = g.nodes[origin.i].props.ordinal(LOOP_ORDER)
+        }
+        let ends: Vec<LoopEdge> = []
+        for edge in edges {
+            let source = n.port_index(a, a.edges[edge.i].source)
+            let target = n.port_index(a, a.edges[edge.i].target)
+            n.ports[source].flow = n.ports[source].flow - 1
+            n.ports[target].flow = n.ports[target].flow + 1
+            ends.push(LoopEdge { edge, source, target })
+        }
+        let seen = Vec.filled(n.ports.len(), false)
+        for port in 0..n.ports.len() { if !seen[port] { n.loops.push(join_loops(a, ends, port, mut seen)) } }
+        for edge in edges {
+            detach(mut a.ports[a.edges[edge.i].source.i].outgoing, edge)
+            detach(mut a.ports[a.edges[edge.i].target.i].incoming, edge)
+        }
+        for k in 0..n.ports.len() {
+            let port = n.ports[k].port
+            a.ports[port.i].looped = true
+            if !n.ports[k].only_loops || n.freedom.fixes_order() { continue }
+            n.ports[k].hidden = true
+            a.nodes[node.i].ports = [p for p in a.nodes[node.i].ports if p != port]
+        }
+        all.push(move n)
+    }
+    all
+}
+
+/// `initializeHyperLoop`: everything that is connected to a port through self loops.
+priv fn join_loops(a: Arena, edges: Vec<LoopEdge>, start: u64, mut seen: Vec<bool>) -> Loop {
+    let found = Loop {
+        ports: [], edges: [], first: start, last: start, along: [false, false, false, false], slots: [0, 0, 0, 0]
+        labels: [], label_at: elk.graph.Point {}, label_size: elk.graph.Point {}, label_side: NORTH, label_align: .Center
+    }
+    let waiting: Vec<u64> = [start]
+    let next = 0u64
+    while next < waiting.len() {
+        let port = waiting[next]
+        next += 1
+        seen[port] = true
+        for outward in [true, false] {
+            for e in edges {
+                if (if outward { e.source } else { e.target }) != port { continue }
+                if !found.edges.contains(e) {
+                    found.edges.push(e)
+                    for end in [e.source, e.target] { if !found.ports.contains(end) { found.ports.push(end) } }
+                    for label in a.edges[e.edge.i].labels { found.labels.push(label) }
+                }
+                let other = if outward { e.target } else { e.source }
+                if !seen[other] { waiting.push(other) }
+            }
+        }
+    }
+    found
+}
+
+/// The nodes with loops, in the order of the layers.
+priv fn in_layer_order(part: Part, nodes: Vec<LoopNode>) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for layer in part.layers {
+        for node in layer { if nodes.find_index({ n => n.node == node }) is .Some(k) { order.push(k) } }
+    }
+    order
+}
+
+/// `SelfLoopPortRestorer`: finds places for the hidden ports among the others.
+priv fn restore_loop_ports(mut a: Arena, part: Part, mut nodes: Vec<LoopNode>) {
+    for k in in_layer_order(part, nodes) {
+        if !nodes[k].ports.any({ p => p.hidden }) { continue }
+        if nodes[k].freedom == .Free { nodes[k].choose_sides(mut a) }
+        nodes[k].insert_ports(mut a)
+    }
+}
+
+/// `PortSideAssigner`.
+pub fn LoopNode.choose_sides(mut n: LoopNode, mut a: Arena) {
+    if n.distribution != LOOPS_EQUALLY {
+        let north = 0u64
+        let south = 0u64
+        for l in n.loops {
+            let ports = [n.ports[p].port for p in l.ports if n.ports[p].hidden]
+            let up = n.distribution == LOOPS_NORTH || north <= south
+            if up { north += ports.len() } else { south += ports.len() }
+            for port in ports { a.set_side(port, if up { .North } else { .South }) }
+        }
+        return
+    }
+    let targets = [(NORTH, NORTH), (SOUTH, SOUTH), (EAST, EAST), (WEST, WEST), (WEST, NORTH), (NORTH, EAST), (SOUTH, WEST), (EAST, SOUTH)]
+    let order = [k for k in 0..n.loops.len()]
+    order.sort_by({ i, j => n.loops[j].ports.len().cmp(n.loops[i].ports.len()) })
+    for k in 0..order.len() {
+        let (first, second) = targets[k % 8]
+        let ports = n.loops[order[k]].ports.clone()
+        if first != second {
+            // Only edges to other nodes count: the loops are hidden.
+            let flow = [a.ports[p.port.i].incoming.len().to_i64() - a.ports[p.port.i].outgoing.len().to_i64() for p in n.ports]
+            ports.sort_by({ p, q => flow[p].cmp(flow[q]) })
+        }
+        for i in 0..ports.len() {
+            if !n.ports[ports[i]].hidden { continue }
+            a.set_side(n.ports[ports[i]].port, AROUND[if i < ports.len() / 2 { first } else { second }])
+        }
+        n.loops[order[k]].ports = move ports
+    }
+}
+
+/// The sides with ports of the loop, clockwise. Two sides start with the one that comes first on the shorter way.
+pub fn LoopNode.sides(n: LoopNode, a: Arena, l: Loop) -> Vec<u64> {
+    let sides = [s for s in 0..4u64 if l.ports.any({ p => n.side(a, p) == s })]
+    if sides.len() == 2 && sides[0] == NORTH && sides[1] == WEST { return [WEST, NORTH] }
+    if sides.len() == 3 {
+        // Starts after the side that is missing.
+        let missing = 6 - sides[0] - sides[1] - sides[2]
+        return [(missing + 1) % 4, (missing + 2) % 4, (missing + 3) % 4]
+    }
+    sides
+}
+
+priv fn is_corner(sides: Vec<u64>) -> bool { sides.len() == 2 && (sides[0] + 1) % 4 == sides[1] }
+
+/// The hidden ports of each side: those to go before, between and after the others.
+priv struct PortAreas { priv start: Vec<Vec<PortId>>, priv middle: Vec<Vec<PortId>>, priv end: Vec<Vec<PortId>> }
+
+priv fn extend(mut area: Vec<PortId>, ports: Vec<PortId>, in_front: bool) {
+    let all: Vec<PortId> = []
+    if !in_front { for port in area { all.push(port) } }
+    for k in 0..ports.len() { all.push(ports[ports.len() - 1 - k]) }
+    if in_front { for port in area { all.push(port) } }
+    area = move all
+}
+
+pub fn LoopNode.hidden_on(n: LoopNode, a: Arena, l: Loop, side: u64) -> Vec<PortId> {
+    [n.ports[p].port for p in l.ports if n.ports[p].hidden && n.side(a, p) == side]
+}
+
+/// `PortRestorer`.
+pub fn LoopNode.insert_ports(mut n: LoopNode, mut a: Arena) {
+    let areas = PortAreas { start: [[], [], [], []], middle: [[], [], [], []], end: [[], [], [], []] }
+    let sides = [n.sides(a, l) for l in n.loops]
+    let single = [k for k in 0..n.loops.len() if sides[k].len() == 1]
+    if n.ordering == LOOPS_REVERSED { single.reverse() }
+    for k in single {
+        let ports = n.loops[k].ports.clone()
+        ports.sort_by({ p, q => n.ports[p].flow.cmp(n.ports[q].flow) })
+        let split = if n.ordering == LOOPS_SEQUENCED { 0 } else { split_by_flow([n.ports[p].flow for p in ports]) }
+        let before = [n.ports[ports[i]].port for i in 0..split if n.ports[ports[i]].hidden]
+        let after = [n.ports[ports[i]].port for i in split..ports.len() if n.ports[ports[i]].hidden]
+        extend(mut areas.middle[sides[k][0]], before, true)
+        extend(mut areas.middle[sides[k][0]], after, false)
+    }
+    for k in 0..n.loops.len() { if is_corner(sides[k]) { n.add_ends(a, mut areas, n.loops[k], sides[k]) } }
+    for k in 0..n.loops.len() {
+        if sides[k].len() != 3 { continue }
+        n.add_ends(a, mut areas, n.loops[k], [sides[k][0], sides[k][2]])
+        extend(mut areas.middle[sides[k][1]], n.hidden_on(a, n.loops[k], sides[k][1]), false)
+    }
+    for k in 0..n.loops.len() {
+        if sides[k].len() == 4 { for side in 0..4u64 { extend(mut areas.middle[side], n.hidden_on(a, n.loops[k], side), false) } }
+    }
+    for k in 0..n.loops.len() { if sides[k].len() == 2 && !is_corner(sides[k]) { n.add_ends(a, mut areas, n.loops[k], sides[k]) } }
+
+    let old = a.nodes[n.node.i].ports.clone()
+    let next = 0u64
+    let all: Vec<PortId> = []
+    for side in 0..4u64 {
+        for port in areas.start[side] { all.push(port) }
+        // Regular ports whose edges come from the start of the side go before the middle.
+        if side == EAST { for port in areas.middle[side] { all.push(port) } }
+        while next < old.len() && a.ports[old[next].i].side == AROUND[side] && (side == EAST || side == WEST || (if side == NORTH { goes_to(a, old[next], .West) } else { goes_to(a, old[next], .East) })) {
+            all.push(old[next])
+            next += 1
+        }
+        if side != EAST { for port in areas.middle[side] { all.push(port) } }
+        while next < old.len() && a.ports[old[next].i].side == AROUND[side] {
+            all.push(old[next])
+            next += 1
+        }
+        for port in areas.end[side] { all.push(port) }
+    }
+    a.nodes[n.node.i].ports = move all
+    for k in 0..n.ports.len() { n.ports[k].hidden = false }
+}
+
+/// Adds the loop's ports to the end of the first side, and to the start of the second.
+pub fn LoopNode.add_ends(n: LoopNode, a: Arena, mut areas: PortAreas, l: Loop, sides: Vec<u64>) {
+    extend(mut areas.end[sides[0]], n.hidden_on(a, l, sides[0]), true)
+    extend(mut areas.start[sides[1]], n.hidden_on(a, l, sides[1]), false)
+}
+
+/// Whether the dummy node of a northern or southern port has edges on this side.
+priv fn goes_to(a: Arena, port: PortId, side: elk.options.PortSide) -> bool {
+    let .Some(dummy) = a.ports[port.i].dummy else { return false }
+    a.nodes[dummy.i].ports.any({ p => a.ports[p.i].stands_for == .Some(port) && a.ports[p.i].side == side && degree(a, p) > 0 })
+}
+
+/// `computePortListSplitIndex`: where to split ports that are sorted by their flow.
+priv fn split_by_flow(flow: Vec<i64>) -> u64 {
+    for least in [1i64, 0] {
+        let k = flow.find_index({ f => f >= least }) ?? flow.len()
+        if k > 0 && k + 1 < flow.len() { return k }
+    }
+    flow.len() / 2
+}
+
+/// `SelfLoopRouter`.
+priv fn route_loops(mut a: Arena, part: Part, mut nodes: Vec<LoopNode>, settings: Settings, mut random: elk.util.Random) {
+    for k in in_layer_order(part, nodes) {
+        nodes[k].find_routes(a)
+        nodes[k].place_labels(mut a, settings)
+        nodes[k].assign_slots(a, mut random)
+        nodes[k].bend_loops(mut a, settings)
+    }
+}
+
+/// `RoutingDirector`: which way each loop runs around the node.
+pub fn LoopNode.find_routes(mut n: LoopNode, a: Arena) {
+    let all = a.nodes[n.node.i].ports.clone()
+    for k in 0..n.ports.len() { n.ports[k].rank = all.find_index({ p => p == n.ports[k].port }) ?? 0 }
+    let rank = [p.rank for p in n.ports]
+    // Loops had better not run past ports, least of all those with edges.
+    let penalties: Vec<i64> = []
+    let sum = 0i64
+    for port in all {
+        sum += if degree(a, port) == 0 { 1 } else { 3 }
+        penalties.push(sum)
+    }
+    for k in 0..n.loops.len() {
+        n.loops[k].ports.sort_by({ p, q => rank[p].cmp(rank[q]) })
+        let ports = n.loops[k].ports.clone()
+        let sides = n.sides(a, n.loops[k])
+        let (first, last) = if sides.len() == 4 {
+            // The widest gap between neighbouring ports stays open.
+            let left = ports[ports.len() - 1]
+            let right = ports[0]
+            let worst = gap_penalty(penalties, rank[left], rank[right])
+            for i in 1..ports.len() {
+                let penalty = gap_penalty(penalties, rank[ports[i - 1]], rank[ports[i]])
+                if penalty > worst {
+                    left = ports[i - 1]
+                    right = ports[i]
+                    worst = penalty
+                }
+            }
+            (right, left)
+        } else {
+            let ends = n.outer_ports(a, ports, sides[0], sides[sides.len() - 1])
+            if sides.len() == 2 && !is_corner(sides) {
+                let other = n.outer_ports(a, ports, sides[1], sides[0])
+                if gap_penalty(penalties, rank[ends.0], rank[ends.1]) > gap_penalty(penalties, rank[other.0], rank[other.1]) { ends = other }
+            }
+            ends
+        }
+        n.loops[k].first = first
+        n.loops[k].last = last
+        let side = n.side(a, first)
+        while side != n.side(a, last) {
+            n.loops[k].along[side] = true
+            side = (side + 1) % 4
+        }
+        n.loops[k].along[side] = true
+    }
+}
+
+/// The first of the sorted ports on one side, and the last one on the other.
+pub fn LoopNode.outer_ports(n: LoopNode, a: Arena, ports: Vec<u64>, from: u64, to: u64) -> (u64, u64) {
+    let starts = [p for p in ports if n.side(a, p) == from]
+    let ends = [p for p in ports if n.side(a, p) == to]
+    (starts[0], ends[ends.len() - 1])
+}
+
+/// `computeEdgePenalty`, for running clockwise from one port to the other.
+priv fn gap_penalty(penalties: Vec<i64>, from: u64, to: u64) -> i64 {
+    let before = if to == 0 { penalties.len() - 1 } else { to - 1 }
+    if from <= before { return penalties[before] - penalties[from] }
+    penalties[penalties.len() - 1] - penalties[from] + penalties[before]
+}
+
+pub fn LoopNode.anchor(n: LoopNode, a: Arena, port: u64) -> elk.graph.Point {
+    let p = a.ports[n.ports[port].port.i]
+    shifted(p.at, p.anchor)
+}
+
+/// `LabelPlacer`: on which side of the node labels go, and where along it.
+pub fn LoopNode.place_labels(mut n: LoopNode, mut a: Arena, settings: Settings) {
+    let deferred: Vec<Vec<u64>> = [[], [], [], []]
+    let guides: Vec<Option<u64>> = [.None for _ in n.loops]
+    for k in 0..n.loops.len() {
+        if n.loops[k].labels.is_empty() { continue }
+        n.loops[k].label_size = elk.core.stack_size(label_boxes(a, n.loops[k].labels), is_vertical(settings.direction), settings.label_label)
+        let sides = n.sides(a, n.loops[k])
+        let first = n.loops[k].first
+        let last = n.loops[k].last
+        let inline = n.loops[k].labels.any({ l => a.labels[l.i].inline })
+        let (side, align, guide) = n.choose_label_place(a, sides, first, last, inline)
+        if sides.len() == 1 && n.ordering == LOOPS_SEQUENCED && (side == NORTH || side == SOUTH) {
+            deferred[side].push(k)
+            continue
+        }
+        if sides.len() == 1 || sides.len() == 4 || is_corner(sides) {
+            for label in n.loops[k].labels { a.labels[label.i].inline = false }
+        }
+        n.loops[k].label_side = side
+        n.loops[k].label_align = align
+        guides[k] = guide
+    }
+    for side in [NORTH, SOUTH] {
+        // From left to right. The outer loops' labels get out of each other's way.
+        let loops = deferred[side].clone()
+        let rank = [n.ports[l.first].rank for l in n.loops]
+        loops.sort_by({ i, j => if side == NORTH { rank[i].cmp(rank[j]) } else { rank[j].cmp(rank[i]) } })
+        for i in 0..loops.len() {
+            let k = loops[i]
+            let mirrored = loops.len() - 1 - i
+            n.loops[k].label_side = side
+            if i == mirrored { continue }
+            n.loops[k].label_align = if i < mirrored { .Right } else { .Left }
+            guides[k] = .Some(if (i < mirrored) == (side == NORTH) { n.loops[k].last } else { n.loops[k].first })
+        }
+    }
+    for k in 0..n.loops.len() {
+        if n.loops[k].labels.is_empty() { continue }
+        let size = n.loops[k].label_size
+        let anchor = if guides[k] is .Some(guide) { n.anchor(a, guide) } else { elk.graph.Point {} }
+        match n.loops[k].label_align {
+            .Center => { n.loops[k].label_at.x = (a.nodes[n.node.i].size.x - size.x) / 2.0 }
+            .Left => { n.loops[k].label_at.x = anchor.x }
+            .Right => { n.loops[k].label_at.x = anchor.x - size.x }
+            .Top => { n.loops[k].label_at.y = anchor.y }
+        }
+    }
+}
+
+/// The side for a loop's labels, how to line them up, and the port to line them up with.
+pub fn LoopNode.choose_label_place(n: LoopNode, a: Arena, sides: Vec<u64>, first: u64, last: u64, inline: bool) -> (u64, LoopAlign, Option<u64>) {
+    let from = n.side(a, first)
+    let to = n.side(a, last)
+    if sides.len() == 1 {
+        if from == NORTH || from == SOUTH { return (from, .Center, .None) }
+        let upper = if a.ports[n.ports[last].port.i].at.y < a.ports[n.ports[first].port.i].at.y { last } else { first }
+        return (from, .Top, .Some(upper))
+    }
+    if is_corner(sides) {
+        if from == NORTH { return (NORTH, .Left, .Some(first)) }
+        if to == NORTH { return (NORTH, .Right, .Some(last)) }
+        if from == SOUTH { return (SOUTH, .Right, .Some(first)) }
+        return (SOUTH, .Left, .Some(last))
+    }
+    if sides.len() == 4 { return (if from == NORTH || to == NORTH { SOUTH } else { NORTH }, .Center, .None) }
+    // The side that the loop does not touch.
+    match (to + 1) % 4 {
+        NORTH => (SOUTH, .Center, .None)
+        SOUTH => (NORTH, .Center, .None)
+        WEST => if inline { (EAST, .Center, .None) } else { (NORTH, .Left, .Some(first)) }
+        _ => if inline { (WEST, .Center, .None) } else { (NORTH, .Right, .Some(last)) }
+    }
+}
+
+pub fn LoopNode.set_slot(mut n: LoopNode, l: u64, side: u64, slot: u64) {
+    n.loops[l].slots[side] = slot
+    n.slot_count[side] = std.num.max(n.slot_count[side], slot + 1)
+}
+
+/// `labelsOverlap`: only labels above or below the node can be in each other's way.
+pub fn LoopNode.labels_overlap(n: LoopNode, one: u64, other: u64) -> bool {
+    let l = n.loops[one].clone()
+    let m = n.loops[other].clone()
+    if one == other || l.labels.is_empty() || m.labels.is_empty() { return false }
+    if l.label_side != m.label_side || l.label_side == EAST || l.label_side == WEST { return false }
+    l.label_at.x <= m.label_at.x + m.label_size.x && l.label_at.x + l.label_size.x >= m.label_at.x
+}
+
+/// `RoutingSlotAssigner`: how far from the node each loop runs, so that loops cross as little as possible.
+pub fn LoopNode.assign_slots(mut n: LoopNode, a: Arena, mut random: elk.util.Random) {
+    let ports = a.nodes[n.node.i].ports.clone()
+    let count = n.loops.len()
+    let passes: Vec<Vec<bool>> = []
+    for l in n.loops {
+        let active = Vec.filled(ports.len(), false)
+        let at = n.ports[l.first].rank
+        let end = n.ports[l.last].rank
+        // ELK misses loops that run past all ports, unless they start at the first one.
+        if at != end + 1 {
+            active[at] = true
+            while at != end {
+                at = (at + 1) % ports.len()
+                active[at] = true
+            }
+        }
+        passes.push(move active)
+    }
+    // `Channel` orders the loops: those further away from the node come first.
+    let order = Channel.new(0.0, 0)
+    for _ in 0..count { let _ = order.add_segment([], Reach.of([], [])) }
+    for i in 0..count {
+        for j in i + 1..count {
+            let outside = [p for p in n.loops[i].ports if passes[j][n.ports[p].rank]].len().to_i64()
+            let inside = [p for p in n.loops[j].ports if passes[i][n.ports[p].rank]].len().to_i64()
+            if outside < inside {
+                order.depend(i, j, inside - outside, false)
+            } else if inside < outside {
+                order.depend(j, i, outside - inside, false)
+            } else if outside != 0 || n.labels_overlap(i, j) {
+                order.depend(i, j, 0, false)
+                order.depend(j, i, 0, false)
+            }
+        }
+    }
+    order.break_weak_cycles(mut random)
+    let slots = Vec.filled(count, 0u64)
+    let left = [s.leaving.len() for s in order.segments]
+    let waiting = [k for k in 0..count if left[k] == 0]
+    let next = 0u64
+    while next < waiting.len() {
+        let here = waiting[next]
+        next += 1
+        for dependency in order.segments[here].entering {
+            let further = order.dependencies[dependency].source
+            slots[further] = std.num.max(slots[further], slots[here] + 1)
+            left[further] = left[further] - 1
+            if left[further] == 0 { waiting.push(further) }
+        }
+    }
+    for k in 0..count { for side in 0..4u64 { if n.loops[k].along[side] { n.set_slot(k, side, slots[k]) } } }
+    for side in 0..4u64 { n.move_inwards(a, side, passes) }
+}
+
+/// `shiftTowardsNodeOnSide`: moves the loops on one side as close to the node as possible.
+pub fn LoopNode.move_inwards(mut n: LoopNode, a: Arena, side: u64, passes: Vec<Vec<bool>>) {
+    let loops = [k for k in 0..n.loops.len() if n.loops[k].along[side]]
+    let old = [l.slots[side] for l in n.loops]
+    loops.sort_by({ i, j => old[i].cmp(old[j]) })
+    let ports = a.nodes[n.node.i].ports.clone()
+    let here = [i for i in 0..ports.len() if a.ports[ports[i].i].side == AROUND[side]]
+    if here.is_empty() {
+        for i in 0..loops.len() { n.set_slot(loops[i], side, i) }
+        return
+    }
+    let free = Vec.filled(ports.len(), 0u64)
+    let done: Vec<u64> = []
+    for k in loops {
+        let slot = 0u64
+        for i in here[0]..here[here.len() - 1] + 1 { if passes[k][i] { slot = std.num.max(slot, free[i]) } }
+        let taken = [n.loops[other].slots[side] for other in done if n.labels_overlap(k, other)]
+        while taken.contains(slot) { slot += 1 }
+        n.set_slot(k, side, slot)
+        for i in here[0]..here[here.len() - 1] + 1 { if passes[k][i] { free[i] = slot + 1 } }
+        done.push(k)
+    }
+}
+
+/// A distance from the node along one side, as a vector.
+priv fn level(side: u64, distance: f64) -> elk.graph.Point {
+    if side == NORTH || side == SOUTH { elk.graph.Point { x: 0.0, y: distance } } else { elk.graph.Point { x: distance, y: 0.0 } }
+}
+
+/// `OrthogonalSelfLoopRouter`.
+pub fn LoopNode.bend_loops(mut n: LoopNode, mut a: Arena, settings: Settings) {
+    let size = a.nodes[n.node.i].size
+    let margin = a.nodes[n.node.i].margin
+    let levels: Vec<Vec<f64>> = []
+    for side in 0..4u64 {
+        let heights = Vec.filled(n.slot_count[side], 0.0f64)
+        if side == NORTH || side == SOUTH {
+            for l in n.loops {
+                if !l.labels.is_empty() && l.label_side == side { heights[l.slots[side]] = elk.util.java_max(heights[l.slots[side]], l.label_size.y) }
+            }
+        }
+        let at = match side {
+            NORTH => -margin.top - settings.node_loop
+            EAST => size.x + margin.right + settings.node_loop
+            SOUTH => size.y + margin.bottom + settings.node_loop
+            _ => -margin.left - settings.node_loop
+        }
+        for k in 0..heights.len() {
+            let height = heights[k]
+            if height > 0.0 { height += settings.edge_label }
+            heights[k] = at
+            at += (if side == NORTH || side == WEST { -1.0 } else { 1.0 }) * (height + settings.edge_edge)
+        }
+        levels.push(move heights)
+    }
+    let grown = margin
+    for k in 0..n.loops.len() {
+        let l = n.loops[k].clone()
+        for e in l.edges {
+            let bends = n.bend_edge(a, l, e, levels)
+            for bend in bends { stretch(mut grown, size, bend) }
+            a.edges[e.edge.i].bends = move bends
+        }
+        if l.labels.is_empty() { continue }
+        let at = levels[l.label_side][l.slots[l.label_side]]
+        let gap = if l.labels.any({ m => a.labels[m.i].inline }) { 0.0 } else { settings.edge_label }
+        match l.label_side {
+            NORTH => { l.label_at.y = at - (gap + l.label_size.y) }
+            SOUTH => { l.label_at.y = at + gap }
+            WEST => { l.label_at.x = at - (gap + l.label_size.x) }
+            _ => { l.label_at.x = at + gap }
+        }
+        stretch(mut grown, size, l.label_at)
+        stretch(mut grown, size, shifted(l.label_at, l.label_size))
+        n.loops[k].label_at = l.label_at
+    }
+    a.nodes[n.node.i].margin = grown
+}
+
+priv fn stretch(mut margin: elk.options.Spacing, size: elk.graph.Point, to: elk.graph.Point) {
+    margin.left = elk.util.java_max(margin.left, -to.x)
+    margin.right = elk.util.java_max(margin.right, to.x - size.x)
+    margin.top = elk.util.java_max(margin.top, -to.y)
+    margin.bottom = elk.util.java_max(margin.bottom, to.y - size.y)
+}
+
+/// `computeOrthogonalBendPoints`.
+pub fn LoopNode.bend_edge(n: LoopNode, a: Arena, l: Loop, e: LoopEdge, levels: Vec<Vec<f64>>) -> Vec<elk.graph.Point> {
+    let side = n.side(a, e.source)
+    let to = n.side(a, e.target)
+    let clockwise = (side + 1) % 4 == to || ((side + 2) % 4 == to && l.along[(side + 1) % 4])
+    // ELK makes room for labels on top of the line, though only at the corners.
+    let inline = a.edges[e.edge.i].labels.any({ m => a.labels[m.i].inline })
+    let bends: Vec<elk.graph.Point> = [n.over_port(a, l, e.source, levels)]
+    while side != to {
+        let next = if clockwise { (side + 1) % 4 } else { (side + 3) % 4 }
+        let here = level(side, levels[side][l.slots[side]])
+        let there = level(next, levels[next][l.slots[next]])
+        if inline && side == l.label_side {
+            here = shifted(here, half_label(l))
+        } else if inline && next == l.label_side {
+            there = shifted(there, half_label(l))
+        }
+        bends.push(shifted(here, there))
+        side = next
+    }
+    bends.push(n.over_port(a, l, e.target, levels))
+    bends
+}
+
+priv fn half_label(l: Loop) -> elk.graph.Point {
+    match l.label_side {
+        NORTH => level(NORTH, -(l.label_size.y / 2.0))
+        SOUTH => level(SOUTH, l.label_size.y / 2.0)
+        WEST => level(WEST, -(l.label_size.x / 2.0))
+        _ => level(EAST, l.label_size.x / 2.0)
+    }
+}
+
+/// Where the edge turns after it has left the port.
+pub fn LoopNode.over_port(n: LoopNode, a: Arena, l: Loop, port: u64, levels: Vec<Vec<f64>>) -> elk.graph.Point {
+    let side = n.side(a, port)
+    let anchor = n.anchor(a, port)
+    let at = levels[side][l.slots[side]]
+    if side == NORTH || side == SOUTH { elk.graph.Point { x: anchor.x, y: at } } else { elk.graph.Point { x: at, y: anchor.y } }
+}
+
+/// `SelfLoopPostProcessor`: gives the loops back to their ports.
+priv fn restore_loops(mut a: Arena, nodes: Vec<LoopNode>, settings: Settings) {
+    for n in nodes {
+        let origin = a.nodes[n.node.i].at
+        for l in n.loops {
+            for e in l.edges {
+                a.ports[a.edges[e.edge.i].source.i].outgoing.push(e.edge)
+                a.ports[a.edges[e.edge.i].target.i].incoming.push(e.edge)
+                a.edges[e.edge.i].bends = [shifted(b, origin) for b in a.edges[e.edge.i].bends]
+            }
+            let at = l.label_at
+            for label in l.labels {
+                let size = a.labels[label.i].size
+                let place = at
+                if is_vertical(settings.direction) {
+                    if l.label_side == NORTH { place.y = at.y + l.label_size.y - size.y }
+                    at.x += size.x + settings.label_label
+                } else {
+                    if l.label_align == .Left || l.label_side == EAST {
+                    } else if l.label_align == .Right || l.label_side == WEST {
+                        place.x = at.x + l.label_size.x - size.x
+                    } else {
+                        place.x = at.x + (l.label_size.x - size.x) / 2.0
+                    }
+                    at.y += size.y + settings.label_label
+                }
+                a.labels[label.i].at = shifted(place, origin)
+            }
+        }
+    }
+}

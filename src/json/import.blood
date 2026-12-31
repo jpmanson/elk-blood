@@ -141,6 +141,7 @@ priv fn read_labels(mut s: Import, json: std.json.Value, owner: elk.graph.LabelO
             let label = s.graph.add_label(owner)
             read_options(mut s.registry, mut s.graph.labels[label.i].props, item)
             s.graph.labels[label.i].rect = read_rect(item)
+            if item.get_view("text") is .Some(text) { s.graph.labels[label.i].text = scalar_text(text) ?? "" }
         }
     }
 }

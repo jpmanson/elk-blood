@@ -3,8 +3,8 @@ namespace elk.util
 // Expected values come from the algorithm in the java.util.Random specification (seed 42).
 test "Random matches java.util.Random" {
     let r = Random.new(42)
-    assert r.next_int() == -1170105035
-    assert r.next_int() == 234785527
+    assert r.next(32) == -1170105035
+    assert r.next(32) == 234785527
     let below = Random.new(42)
     assert below.next_int_below(10) == 0
     let d = Random.new(42)

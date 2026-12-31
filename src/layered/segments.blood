@@ -59,6 +59,8 @@ pub struct Segment {
 
 /// All segments between two layers.
 pub struct Channel {
+    /// Distinguishes this channel's marks on ports from those of the others.
+    priv number: u64
     priv segments: Vec<Segment>
     priv dependencies: Vec<Dependency>
     /// Two edges closer than this look like one, or are merely hard to tell apart.
@@ -66,8 +68,8 @@ pub struct Channel {
     priv distance: f64
 }
 
-pub fn Channel.new(spacing: f64) -> Channel {
-    Channel { segments: [], dependencies: [], critical_distance: 0.0, distance: 0.5 * spacing }
+pub fn Channel.new(spacing: f64, number: u64) -> Channel {
+    Channel { number, segments: [], dependencies: [], critical_distance: 0.0, distance: 0.5 * spacing }
 }
 
 pub fn Channel.add_segment(mut c: Channel, move ports: Vec<PortId>, move reach: Reach) -> u64 {
@@ -87,21 +89,21 @@ priv fn insert_sorted(mut list: Vec<f64>, value: f64) {
 priv fn port_height(a: Arena, port: PortId) -> f64 { a.anchor(port).y }
 
 /// `createHyperEdgeSegments`: one segment for each group of ports that edges connect.
-pub fn Channel.collect(mut c: Channel, a: Arena, nodes: Vec<NodeId>, side: elk.options.PortSide, mut taken: Vec<bool>) {
+pub fn Channel.collect(mut c: Channel, a: Arena, nodes: Vec<NodeId>, side: elk.options.PortSide, mut seen: Vec<u64>) {
     for node in nodes {
         for port in a.nodes[node.i].ports {
-            if a.ports[port.i].side != side || a.ports[port.i].outgoing.is_empty() || taken[port.i] { continue }
+            if a.ports[port.i].side != side || a.ports[port.i].outgoing.is_empty() || seen[port.i] == c.number { continue }
             let ports: Vec<PortId> = []
             let incoming: Vec<f64> = []
             let outgoing: Vec<f64> = []
-            gather_ports(a, port, mut taken, mut ports, mut incoming, mut outgoing)
+            c.gather_ports(a, port, mut seen, mut ports, mut incoming, mut outgoing)
             let _ = c.add_segment(move ports, Reach.of(move incoming, move outgoing))
         }
     }
 }
 
-priv fn gather_ports(a: Arena, port: PortId, mut taken: Vec<bool>, mut ports: Vec<PortId>, mut incoming: Vec<f64>, mut outgoing: Vec<f64>) {
-    taken[port.i] = true
+pub fn Channel.gather_ports(c: Channel, a: Arena, port: PortId, mut seen: Vec<u64>, mut ports: Vec<PortId>, mut incoming: Vec<f64>, mut outgoing: Vec<f64>) {
+    seen[port.i] = c.number
     ports.push(port)
     if a.ports[port.i].side == .East {
         insert_sorted(mut incoming, port_height(a, port))
@@ -110,11 +112,11 @@ priv fn gather_ports(a: Arena, port: PortId, mut taken: Vec<bool>, mut ports: Ve
     }
     for edge in a.ports[port.i].incoming {
         let other = a.edges[edge.i].source
-        if !taken[other.i] { gather_ports(a, other, mut taken, mut ports, mut incoming, mut outgoing) }
+        if seen[other.i] != c.number { c.gather_ports(a, other, mut seen, mut ports, mut incoming, mut outgoing) }
     }
     for edge in a.ports[port.i].outgoing {
         let other = a.edges[edge.i].target
-        if !taken[other.i] { gather_ports(a, other, mut taken, mut ports, mut incoming, mut outgoing) }
+        if seen[other.i] != c.number { c.gather_ports(a, other, mut seen, mut ports, mut incoming, mut outgoing) }
     }
 }
 
@@ -145,12 +147,17 @@ pub fn Channel.arrange(mut c: Channel, mut random: elk.util.Random) {
         let cycles = c.find_cycles(true, mut random)
         c.split_segments(cycles)
     }
+    c.break_weak_cycles(mut random)
+    c.assign_slots()
+}
+
+/// `breakNonCriticalCycles`: turns dependencies around, or drops them if they have no weight.
+pub fn Channel.break_weak_cycles(mut c: Channel, mut random: elk.util.Random) {
     for dependency in c.find_cycles(false, mut random) {
         let old = c.dependencies[dependency]
         c.disconnect(dependency)
         if old.weight != 0 { c.connect(dependency, old.target, old.source) }
     }
-    c.assign_slots()
 }
 
 pub fn Channel.connect(mut c: Channel, dependency: u64, source: u64, target: u64) {

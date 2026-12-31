@@ -46,6 +46,7 @@ pub struct Port {
 
 pub struct Label {
     pub owner: LabelOwner
+    pub text: str
     pub rect: Rect
     pub props: elk.options.Props
 }
@@ -114,7 +115,7 @@ pub fn Graph.add_port(mut g: Graph, id: str, parent: NodeId) -> PortId {
 
 pub fn Graph.add_label(mut g: Graph, owner: LabelOwner) -> LabelId {
     let label = LabelId { i: g.labels.len() }
-    g.labels.push(Label { owner, rect: Rect {}, props: elk.options.Props.new() })
+    g.labels.push(Label { owner, text: "", rect: Rect {}, props: elk.options.Props.new() })
     match owner {
         .Node(id) => g.nodes[id.i].labels.push(label)
         .Port(id) => g.ports[id.i].labels.push(label)

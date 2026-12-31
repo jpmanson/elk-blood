@@ -33,6 +33,9 @@ priv fn enum_names(id: str) -> Option<Vec<str>> {
         "org.eclipse.elk.port.side" => .Some("UNDEFINED NORTH EAST SOUTH WEST".split(" "))
         "org.eclipse.elk.portConstraints" =>
             .Some("UNDEFINED FREE FIXED_SIDE FIXED_ORDER FIXED_RATIO FIXED_POS".split(" "))
+        "org.eclipse.elk.portAlignment.default" | "org.eclipse.elk.portAlignment.north"
+            | "org.eclipse.elk.portAlignment.south" | "org.eclipse.elk.portAlignment.west"
+            | "org.eclipse.elk.portAlignment.east" => .Some("DISTRIBUTED JUSTIFIED BEGIN CENTER END".split(" "))
         "org.eclipse.elk.direction" => .Some("UNDEFINED RIGHT LEFT DOWN UP".split(" "))
         "org.eclipse.elk.edgeRouting" => .Some("UNDEFINED POLYLINE ORTHOGONAL SPLINES".split(" "))
         "org.eclipse.elk.layered.crossingMinimization.greedySwitch.type" =>
@@ -42,6 +45,16 @@ priv fn enum_names(id: str) -> Option<Vec<str>> {
         "org.eclipse.elk.nodeSize.constraints" =>
             .Some("PORTS PORT_LABELS NODE_LABELS MINIMUM_SIZE".split(" "))
         "org.eclipse.elk.nodeSize.options" => .Some("DEFAULT_MINIMUM_SIZE MINIMUM_SIZE_ACCOUNTS_FOR_PADDING COMPUTE_PADDING OUTSIDE_NODE_LABELS_OVERHANG PORTS_OVERHANG UNIFORM_PORT_SPACING SPACE_EFFICIENT_PORT_LABELS FORCE_TABULAR_NODE_LABELS ASYMMETRICAL".split(" "))
+        "org.eclipse.elk.nodeLabels.placement" =>
+            .Some("H_LEFT H_CENTER H_RIGHT V_TOP V_CENTER V_BOTTOM INSIDE OUTSIDE H_PRIORITY".split(" "))
+        "org.eclipse.elk.edgeLabels.placement" => .Some("CENTER HEAD TAIL".split(" "))
+        "org.eclipse.elk.layered.edgeRouting.selfLoopDistribution" => .Some("EQUALLY NORTH NORTH_SOUTH".split(" "))
+        "org.eclipse.elk.layered.edgeRouting.selfLoopOrdering" => .Some("STACKED REVERSE_STACKED SEQUENCED".split(" "))
+        "org.eclipse.elk.layered.edgeLabels.sideSelection" =>
+            .Some("ALWAYS_UP ALWAYS_DOWN DIRECTION_UP DIRECTION_DOWN SMART_UP SMART_DOWN".split(" "))
+        "org.eclipse.elk.layered.edgeLabels.centerLabelPlacementStrategy" =>
+            .Some("MEDIAN_LAYER TAIL_LAYER HEAD_LAYER SPACE_EFFICIENT_LAYER WIDEST_LAYER CENTER_LAYER".split(" "))
+        "org.eclipse.elk.portLabels.placement" => .Some("OUTSIDE INSIDE NEXT_TO_PORT_IF_POSSIBLE ALWAYS_SAME_SIDE ALWAYS_OTHER_SAME_SIDE SPACE_EFFICIENT".split(" "))
         _ => .None
     }
 }
@@ -166,7 +179,7 @@ priv fn parse_value(kind: str, id: str, text: str) -> Option<Value> {
             .Some(Value.EnumSet(bits))
         }
         _ => match id {
-            "org.eclipse.elk.position" | "org.eclipse.elk.nodeSize.minimum" => {
+            "org.eclipse.elk.position" | "org.eclipse.elk.nodeSize.minimum" | "org.eclipse.elk.port.anchor" => {
                 let .Some(p) = parse_vector(text) else { return .None }
                 .Some(Value.Vector(p))
             }
@@ -174,7 +187,7 @@ priv fn parse_value(kind: str, id: str, text: str) -> Option<Value> {
                 let .Some(c) = parse_chain(text) else { return .None }
                 .Some(Value.Chain(move c))
             }
-            "org.eclipse.elk.padding" => {
+            "org.eclipse.elk.padding" | "org.eclipse.elk.nodeLabels.padding" => {
                 let .Some(s) = parse_spacing(text) else { return .None }
                 .Some(Value.Spacing(s))
             }

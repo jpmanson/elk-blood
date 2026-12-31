@@ -13,9 +13,19 @@ priv const GREEDY_SWITCH_THRESHOLD: str = "org.eclipse.elk.layered.crossingMinim
 priv const EDGE_THICKNESS: str = "org.eclipse.elk.edge.thickness"
 priv const SPACING_EDGE_NODE: str = "org.eclipse.elk.spacing.edgeNode"
 priv const SPACING_EDGE_EDGE: str = "org.eclipse.elk.spacing.edgeEdge"
-priv const SPACING_PORT_PORT: str = "org.eclipse.elk.spacing.portPort"
+priv const SPACING_EDGE_LABEL: str = "org.eclipse.elk.spacing.edgeLabel"
+priv const SPACING_NODE_LOOP: str = "org.eclipse.elk.spacing.nodeSelfLoop"
+priv const LOOP_DISTRIBUTION: str = "org.eclipse.elk.layered.edgeRouting.selfLoopDistribution"
+priv const LOOP_ORDER: str = "org.eclipse.elk.layered.edgeRouting.selfLoopOrdering"
+priv const EDGE_LABEL_END: str = "org.eclipse.elk.edgeLabels.placement"
+priv const EDGE_LABEL_INLINE: str = "org.eclipse.elk.edgeLabels.inline"
+priv const EDGE_LABEL_SIDES: str = "org.eclipse.elk.layered.edgeLabels.sideSelection"
+priv const EDGE_LABEL_LAYERS: str = "org.eclipse.elk.layered.edgeLabels.centerLabelPlacementStrategy"
 priv const SPACING_COMPONENTS: str = "org.eclipse.elk.spacing.componentComponent"
 priv const SEPARATE_COMPONENTS: str = "org.eclipse.elk.separateConnectedComponents"
+priv const PORT_ANCHOR: str = "org.eclipse.elk.port.anchor"
+priv const PORT_INDEX: str = "org.eclipse.elk.port.index"
+priv const PORT_OFFSET: str = "org.eclipse.elk.port.borderOffset"
 priv const PRIORITY: str = "org.eclipse.elk.priority"
 
 /// Java's `1.6f`, widened to double.
@@ -34,7 +44,6 @@ org.eclipse.elk.insideSelfLoops.activate false
 org.eclipse.elk.interactive false
 org.eclipse.elk.interactiveLayout false
 org.eclipse.elk.partitioning.activate false
-org.eclipse.elk.portAlignment.default DISTRIBUTED
 org.eclipse.elk.spacing.individual -
 org.eclipse.elk.spacing.portsSurrounding -
 org.eclipse.elk.layered.allowNonFlowPortsToSwitchSides false
@@ -74,11 +83,14 @@ org.eclipse.elk.layered.priority.shortness
 org.eclipse.elk.layered.priority.straightness
 org.eclipse.elk.layered.crossingMinimization.greedySwitch.type
 org.eclipse.elk.layered.crossingMinimization.greedySwitch.activationThreshold
+org.eclipse.elk.layered.edgeLabels.sideSelection
+org.eclipse.elk.layered.edgeRouting.selfLoopDistribution
+org.eclipse.elk.layered.edgeRouting.selfLoopOrdering
+org.eclipse.elk.layered.edgeLabels.centerLabelPlacementStrategy
 """
 
 priv const GREEDY_SWITCH_ONE_SIDED: u64 = 0
 priv const GREEDY_SWITCH_OFF: u64 = 2
-priv const SIZE_OPTION_PORTS_OVERHANG: u64 = 16
 
 /// What `check_options` allows, parsed once per layout.
 pub struct Allowed { priv neutral: Vec<Vec<str>>, priv handled: Vec<str> }
@@ -101,7 +113,7 @@ priv fn check_options(allowed: Allowed, props: elk.options.Props, owner: str) fa
             }
         }
         if neutral || allowed.handled.contains(id) { continue }
-        if listed || id.starts_with("org.eclipse.elk.layered.") || id.starts_with("org.eclipse.elk.portAlignment.") {
+        if listed || id.starts_with("org.eclipse.elk.layered.") {
             fail elk.Error.Unsupported("Option '$id' is not ported yet for this value (on '$owner').")
         }
     }
@@ -116,8 +128,14 @@ pub struct Settings {
     priv node_node_between: f64
     priv edge_node_between: f64
     priv edge_edge_between: f64
-    priv port_port: f64
     priv components: f64
+    priv edge_label: f64
+    priv label_label: f64
+    priv node_loop: f64
+    priv label_node: f64
+    /// How to choose between the sides of an edge for its labels, and between the layers it crosses.
+    priv label_sides: u64
+    priv label_layers: u64
     priv aspect: f64
     priv thoroughness: i64
     priv seed: i64
@@ -154,8 +172,13 @@ priv fn read_settings(props: elk.options.Props, owner: str) -> Settings fails { 
         node_node_between: props.double(NODE_NODE_BETWEEN, 20.0)
         edge_node_between: props.double(EDGE_NODE_BETWEEN, 10.0)
         edge_edge_between: props.double(EDGE_EDGE_BETWEEN, 10.0)
-        port_port: props.double(SPACING_PORT_PORT, 10.0)
         components: props.double(SPACING_COMPONENTS, 20.0)
+        edge_label: props.double(SPACING_EDGE_LABEL, 2.0)
+        label_label: props.double(elk.options.SPACING_LABEL_LABEL, 0.0)
+        node_loop: props.double(SPACING_NODE_LOOP, 10.0)
+        label_node: props.double(elk.options.SPACING_LABEL_NODE, 5.0)
+        label_sides: if props.has(EDGE_LABEL_SIDES) { props.ordinal(EDGE_LABEL_SIDES) } else { SMART_DOWN }
+        label_layers: props.ordinal(EDGE_LABEL_LAYERS)
         thoroughness: props.int(THOROUGHNESS, 7)
         seed: props.int(elk.options.RANDOM_SEED, 1)
         separate: !props.has(SEPARATE_COMPONENTS) || props.flag(SEPARATE_COMPONENTS)
@@ -165,7 +188,11 @@ priv fn read_settings(props: elk.options.Props, owner: str) -> Settings fails { 
 
 /// `Spacings.getVerticalSpacing`: the gap to keep between two neighbours in a layer.
 pub fn Settings.gap(s: Settings, a: Node, b: Node) -> f64 {
-    if a.kind == .Normal && b.kind == .Normal { return s.node_node }
-    if a.kind == .LongEdge && b.kind == .LongEdge { return s.edge_edge }
-    s.edge_node
+    match (a.kind, b.kind) {
+        (.Normal | .Label, .Normal) | (.Normal, .Label) => s.node_node
+        (.Lateral, .Label) | (.Label, .Lateral) => s.label_node
+        (.Label, .Label) => s.edge_edge
+        (.Normal | .Label, _) | (_, .Normal | .Label) => s.edge_node
+        _ => s.edge_edge
+    }
 }

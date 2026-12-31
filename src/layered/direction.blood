@@ -1,15 +1,9 @@
 /// `GraphTransformer`: maps layouts that do not run left to right onto one that does, and back.
-/// Before layout only node sizes matter, so the first step just swaps them for vertical layouts.
 namespace elk.layered
 
 priv fn is_vertical(direction: elk.options.Direction) -> bool { direction == .Down || direction == .Up }
 
 priv fn swapped(p: elk.graph.Point) -> elk.graph.Point { elk.graph.Point { x: p.y, y: p.x } }
-
-priv fn turn_sizes(mut a: Arena, part: Part, direction: elk.options.Direction) {
-    if !is_vertical(direction) { return }
-    for node in part.nodes { a.nodes[node.i].size = swapped(a.nodes[node.i].size) }
-}
 
 /// Applies `change` to every point of the part: `extent` is the size of the box placed at it.
 priv fn transform(mut a: Arena, part: Part, change: |elk.graph.Point, elk.graph.Point| -> elk.graph.Point) {
@@ -23,19 +17,88 @@ priv fn transform(mut a: Arena, part: Part, change: |elk.graph.Point, elk.graph.
             for k in 0..a.edges[edge.i].junctions.len() {
                 a.edges[edge.i].junctions[k] = change(a.edges[edge.i].junctions[k], dot)
             }
+            for label in a.edges[edge.i].labels { a.labels[label.i].at = change(a.labels[label.i].at, a.labels[label.i].size) }
+        }
+    }
+}
+
+/// Changes the places of labels, given their size and that of the node or port they belong to.
+priv fn transform_labels(mut a: Arena, part: Part, change: |mut Label, elk.graph.Point|, turn: |u64| -> u64) {
+    for node in part.nodes {
+        a.nodes[node.i].label_placement = turn(a.nodes[node.i].label_placement)
+        for label in a.nodes[node.i].labels.clone() {
+            change(mut a.labels[label.i], a.nodes[node.i].size)
+            if a.labels[label.i].placement is .Some(placement) { a.labels[label.i].placement = .Some(turn(placement)) }
+        }
+        for port in a.nodes[node.i].ports.clone() {
+            for label in a.ports[port.i].labels.clone() { change(mut a.labels[label.i], a.ports[port.i].size) }
+        }
+    }
+}
+
+/// Swaps two alternatives of a label placement. ELK moves only one of them if both are there.
+priv fn exchanged(placement: u64, one: u64, other: u64) -> u64 {
+    if placement & one != 0 { return (placement ^ one) | other }
+    if placement & other != 0 { (placement ^ other) | one } else { placement }
+}
+
+/// `transposeNodeLabelPlacement`.
+priv fn transposed(placement: u64) -> u64 {
+    if placement == 0 { return 0 }
+    let turned = if placement & elk.core.LABEL_INSIDE != 0 { elk.core.LABEL_INSIDE } else { elk.core.LABEL_OUTSIDE }
+    if placement & elk.core.H_PRIORITY == 0 { turned = turned | elk.core.H_PRIORITY }
+    for (from, to) in [(0u64, 3u64), (3, 0)] {
+        for k in 0..3u64 {
+            if placement & (1u64 << (from + k)) != 0 {
+                turned = turned | (1u64 << (to + k))
+                break
+            }
+        }
+    }
+    turned
+}
+
+/// The padding as `turn_input` would leave it.
+priv fn turned_padding(p: elk.options.Spacing, direction: elk.options.Direction) -> elk.options.Spacing {
+    match direction {
+        .Left => elk.options.Spacing { top: p.top, right: p.left, bottom: p.bottom, left: p.right }
+        .Down => elk.options.Spacing { top: p.left, right: p.bottom, bottom: p.right, left: p.top }
+        .Up => elk.options.Spacing { top: p.left, right: p.top, bottom: p.right, left: p.bottom }
+        _ => p
+    }
+}
+
+/// Changes every port of the part, and turns its place in the order around.
+priv fn transform_ports(mut a: Arena, part: Part, change: |mut Port, elk.graph.Point|, turn: |elk.options.PortSide| -> elk.options.PortSide) {
+    for node in part.nodes {
+        let size = a.nodes[node.i].size
+        for k in 0..a.nodes[node.i].ports.len() {
+            let port = a.nodes[node.i].ports[k]
+            change(mut a.ports[port.i], size)
+            a.set_side(port, turn(a.ports[port.i].side))
+            if a.ports[port.i].index is .Some(index) { a.ports[port.i].index = .Some(-index) }
         }
     }
 }
 
 priv fn transpose(mut a: Arena, mut part: Part) {
     transform(mut a, part, { p, _ => swapped(p) })
+    transform_labels(mut a, part, { mut label, _ =>
+        label.at = swapped(label.at)
+        label.size = swapped(label.size)
+    }, { placement => transposed(placement) })
     for node in part.nodes {
         a.nodes[node.i].size = swapped(a.nodes[node.i].size)
-        for k in 0..a.nodes[node.i].ports.len() {
-            let port = a.nodes[node.i].ports[k]
-            a.ports[port.i].at = swapped(a.ports[port.i].at)
+        a.nodes[node.i].minimum = swapped(a.nodes[node.i].minimum)
+        for edge in a.outgoing(node) {
+            for label in a.edges[edge.i].labels { a.labels[label.i].size = swapped(a.labels[label.i].size) }
         }
     }
+    transform_ports(mut a, part, { mut port, _ =>
+        port.at = swapped(port.at)
+        port.anchor = swapped(port.anchor)
+        port.size = swapped(port.size)
+    }, { side => match side { .North => .West, .West => .North, .South => .East, .East => .South, .Undefined => .Undefined } })
     part.size = swapped(part.size)
     part.offset = swapped(part.offset)
 }
@@ -47,39 +110,44 @@ priv fn mirror_axis(size: f64, offset: f64, nodes_end: f64) -> f64 {
 
 priv fn mirror_x(mut a: Arena, part: Part) {
     let end = 0.0
-    for node in part.nodes { end = elk.util.java_max(end, a.nodes[node.i].at.x + a.nodes[node.i].size.x) }
+    for node in part.nodes {
+        end = elk.util.java_max(end, a.nodes[node.i].at.x + a.nodes[node.i].size.x + a.nodes[node.i].margin.right)
+    }
     let axis = mirror_axis(part.size.x, part.offset.x, end)
     transform(mut a, part, { p, size => elk.graph.Point { x: axis - size.x - p.x, y: p.y } })
-    for node in part.nodes {
-        for k in 0..a.nodes[node.i].ports.len() {
-            let port = a.nodes[node.i].ports[k]
-            a.ports[port.i].at.x = a.nodes[node.i].size.x - a.ports[port.i].at.x
-        }
-    }
+    transform_labels(mut a, part, { mut label, size => label.at.x = size.x - label.size.x - label.at.x },
+        { placement => exchanged(placement, elk.core.H_LEFT, elk.core.H_RIGHT) })
+    transform_ports(mut a, part, { mut port, size =>
+        port.at.x = size.x - port.size.x - port.at.x
+        port.anchor.x = port.size.x - port.anchor.x
+    }, { side => match side { .East => .West, .West => .East, _ => side } })
 }
 
 priv fn mirror_y(mut a: Arena, part: Part) {
     let end = 0.0
-    for node in part.nodes { end = elk.util.java_max(end, a.nodes[node.i].at.y + a.nodes[node.i].size.y) }
+    for node in part.nodes {
+        end = elk.util.java_max(end, a.nodes[node.i].at.y + a.nodes[node.i].size.y + a.nodes[node.i].margin.bottom)
+    }
     let axis = mirror_axis(part.size.y, part.offset.y, end)
     transform(mut a, part, { p, size => elk.graph.Point { x: p.x, y: axis - size.y - p.y } })
-    for node in part.nodes {
-        for k in 0..a.nodes[node.i].ports.len() {
-            let port = a.nodes[node.i].ports[k]
-            a.ports[port.i].at.y = a.nodes[node.i].size.y - a.ports[port.i].at.y
-        }
-    }
+    transform_labels(mut a, part, { mut label, size => label.at.y = size.y - label.size.y - label.at.y },
+        { placement => exchanged(placement, elk.core.V_TOP, elk.core.V_BOTTOM) })
+    transform_ports(mut a, part, { mut port, size =>
+        port.at.y = size.y - port.size.y - port.at.y
+        port.anchor.y = port.size.y - port.anchor.y
+    }, { side => match side { .North => .South, .South => .North, _ => side } })
+}
+
+/// Turns the input so that its layout can run from left to right.
+priv fn turn_input(mut a: Arena, mut part: Part, direction: elk.options.Direction) {
+    if direction == .Left { mirror_x(mut a, part) }
+    if direction == .Up { mirror_y(mut a, part) }
+    if is_vertical(direction) { transpose(mut a, mut part) }
 }
 
 /// Turns a finished left-to-right layout into the requested direction.
 priv fn turn_layout(mut a: Arena, mut part: Part, direction: elk.options.Direction) {
-    match direction {
-        .Left => mirror_x(mut a, part)
-        .Down => transpose(mut a, mut part)
-        .Up => {
-            transpose(mut a, mut part)
-            mirror_y(mut a, part)
-        }
-        .Right | .Undefined => {}
-    }
+    if direction == .Left { mirror_x(mut a, part) }
+    if is_vertical(direction) { transpose(mut a, mut part) }
+    if direction == .Up { mirror_y(mut a, part) }
 }

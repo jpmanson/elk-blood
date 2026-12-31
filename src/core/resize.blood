@@ -16,7 +16,7 @@ pub fn minimum_size(props: elk.options.Props) -> elk.graph.Point {
 }
 
 /// `calcPortSide`: the side a port without one sits on, judged by its position.
-priv fn port_side(node: elk.graph.Rect, port: elk.graph.Rect, direction: elk.options.Direction) -> elk.options.PortSide {
+pub fn port_side(node: elk.graph.Rect, port: elk.graph.Rect, direction: elk.options.Direction) -> elk.options.PortSide {
     if node.width <= 0.0 && node.height <= 0.0 { return .Undefined }
     match direction {
         .Left | .Right => {

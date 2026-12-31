@@ -11,14 +11,11 @@ pub fn Random.new(seed: i64) -> Random {
     Random { seed: (seed.to_u64() ^ MULTIPLIER) & MASK }
 }
 
-/// The next `bits` (1 to 32) bits, as Java's signed `int`.
+/// The next `bits` (1 to 32) bits, as Java's signed `int`. All 32 are `nextInt()`.
 pub fn Random.next(mut r: Random, bits: u64) -> i32 {
     r.seed = r.seed.wrapping_mul(MULTIPLIER).wrapping_add(0xb) & MASK
     (r.seed >> (48 - bits)).to_i32()
 }
-
-/// `nextInt()`.
-pub fn Random.next_int(mut r: Random) -> i32 { r.next(32) }
 
 /// `nextInt(bound)`: uniform in `0..bound`.
 pub fn Random.next_int_below(mut r: Random, bound: i32) -> i32 requires bound > 0 {

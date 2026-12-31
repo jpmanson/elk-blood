@@ -1,0 +1,471 @@
+/// Edge labels. Those in the middle of an edge get a dummy node of their own, which takes part in the layout like any
+/// other node. Those at the ends of edges are placed next to the ports, and count as part of the node's margin.
+namespace elk.layered
+
+priv const SMART_DOWN: u64 = 5
+
+/// `CenterEdgeLabelPlacementStrategy`.
+priv const MEDIAN_LAYER: u64 = 0
+priv const TAIL_LAYER: u64 = 1
+priv const HEAD_LAYER: u64 = 2
+priv const SPACE_EFFICIENT_LAYER: u64 = 3
+priv const WIDEST_LAYER: u64 = 4
+priv const CENTER_LAYER: u64 = 5
+
+/// `LabelDummyInserter`.
+priv fn insert_label_nodes(mut a: Arena, mut part: Part, settings: Settings) {
+    let added: Vec<NodeId> = []
+    for node in part.nodes {
+        for edge in a.outgoing(node) {
+            if a.target_node(edge) == node { continue }
+            let labels = [l for l in a.edges[edge.i].labels if a.labels[l.i].end == .Center]
+            if labels.is_empty() { continue }
+            let dummy = split_edge(mut a, edge)
+            let thickness = a.edges[edge.i].thickness
+            let size = a.nodes[dummy.i].size
+            for label in labels {
+                let extent = a.labels[label.i].size
+                if is_vertical(settings.direction) {
+                    size.x += extent.x + settings.label_label
+                    size.y = elk.util.java_max(size.y, extent.y)
+                } else {
+                    size.x = elk.util.java_max(size.x, extent.x)
+                    size.y += extent.y + settings.label_label
+                }
+            }
+            if is_vertical(settings.direction) {
+                size.x -= settings.label_label
+                size.y += settings.edge_label + thickness
+            } else {
+                size.y += settings.edge_label - settings.label_label + thickness
+            }
+            a.nodes[dummy.i].kind = .Label
+            a.nodes[dummy.i].size = size
+            a.nodes[dummy.i].carries = .Some(edge)
+            a.nodes[dummy.i].labels = move labels
+            a.edges[edge.i].labels = [l for l in a.edges[edge.i].labels if a.labels[l.i].end != .Center]
+            added.push(dummy)
+        }
+    }
+    for dummy in added { part.nodes.push(dummy) }
+}
+
+/// The dummy nodes of a labelled edge, from left to right.
+priv struct Line {
+    priv nodes: Vec<NodeId>
+    /// Where the node with the labels was at first.
+    priv label: u64
+    priv first_layer: u64
+    priv strategy: u64
+}
+
+priv fn Line.last_layer(l: Line) -> u64 { l.first_layer + l.nodes.len() - 1 }
+
+priv fn read_line(a: Arena, label: NodeId, strategy: u64) -> Line {
+    let nodes: Vec<NodeId> = []
+    let node = a.source_node(a.incoming(label)[0])
+    while a.nodes[node.i].kind == .LongEdge {
+        nodes.push(node)
+        node = a.source_node(a.incoming(node)[0])
+    }
+    nodes.reverse()
+    let at = nodes.len()
+    nodes.push(label)
+    node = a.target_node(a.outgoing(label)[0])
+    while a.nodes[node.i].kind == .LongEdge {
+        nodes.push(node)
+        node = a.target_node(a.outgoing(node)[0])
+    }
+    let chosen = strategy
+    for l in a.nodes[label.i].labels {
+        if a.labels[l.i].strategy is .Some(own) {
+            chosen = own
+            break
+        }
+    }
+    Line { first_layer: a.nodes[nodes[0].i].layer, nodes: move nodes, label: at, strategy: chosen }
+}
+
+/// `LabelDummySwitcher`: moves each label node to one of the layers that its edge crosses.
+priv fn choose_label_layers(mut a: Arena, mut part: Part, settings: Settings) {
+    let groups: Vec<Vec<Line>> = [[] for _ in 0..6]
+    for layer in part.layers {
+        for node in layer {
+            if a.nodes[node.i].kind != .Label { continue }
+            let line = read_line(a, node, settings.label_layers)
+            groups[line.strategy].push(move line)
+        }
+    }
+    let widths = Vec.filled(part.layers.len(), 0.0f64)
+    let by_width = !groups[SPACE_EFFICIENT_LAYER].is_empty() || !groups[WIDEST_LAYER].is_empty() || !groups[CENTER_LAYER].is_empty()
+    if by_width && !is_vertical(settings.direction) {
+        for k in 0..part.layers.len() {
+            for node in part.layers[k] {
+                if a.nodes[node.i].kind == .Normal { widths[k] = elk.util.java_max(widths[k], a.nodes[node.i].size.x) }
+            }
+        }
+    }
+    for strategy in 0..6u64 {
+        if strategy == SPACE_EFFICIENT_LAYER {
+            save_space(mut a, mut part, groups[strategy], mut widths)
+            continue
+        }
+        for line in groups[strategy] {
+            let reversed = a.edges[a.incoming(line.nodes[line.label])[0].i].reversed || a.edges[a.outgoing(line.nodes[line.label])[0].i].reversed
+            let at_end = (strategy == HEAD_LAYER) != reversed
+            let to = match strategy {
+                MEDIAN_LAYER => line.first_layer + (line.nodes.len() - 1) / 2
+                WIDEST_LAYER => widest_layer(line, widths)
+                CENTER_LAYER => center_layer(line, widths, settings)
+                _ => if at_end { line.last_layer() } else { line.first_layer }
+            }
+            let label = line.nodes[line.label]
+            if strategy == HEAD_LAYER || strategy == TAIL_LAYER { a.nodes[label.i].alignment = .Some(if at_end { 1.0 } else { 0.0 }) }
+            move_label(mut a, mut part, line, to, mut widths)
+            let before = a.source_node(a.incoming(label)[0])
+            while a.nodes[before.i].kind == .LongEdge {
+                a.nodes[before.i].before_label = true
+                before = a.source_node(a.incoming(before)[0])
+            }
+        }
+    }
+}
+
+priv fn widest_layer(line: Line, widths: Vec<f64>) -> u64 {
+    let widest = line.first_layer
+    for k in line.first_layer..line.last_layer() + 1 { if widths[k] > widths[widest] { widest = k } }
+    widest
+}
+
+/// The first layer that reaches the middle of the edge.
+priv fn center_layer(line: Line, widths: Vec<f64>, settings: Settings) -> u64 {
+    let gap = elk.util.java_max(settings.edge_node_between * 2.0, settings.node_node_between)
+    let sum = -gap
+    let sums: Vec<f64> = []
+    for k in line.first_layer..line.last_layer() + 1 {
+        sum += widths[k] + gap
+        sums.push(sum)
+    }
+    for k in 0..sums.len() { if sums[k] >= sum / 2.0 { return line.first_layer + k } }
+    line.first_layer + line.label
+}
+
+/// `computeSpaceEfficientAssignment`.
+priv fn save_space(mut a: Arena, mut part: Part, lines: Vec<Line>, mut widths: Vec<f64>) {
+    let hard: Vec<u64> = []
+    let sizes = [a.nodes[line.nodes[line.label].i].size.x for line in lines]
+    for k in 0..lines.len() {
+        // ELK looks for a layer that is wide enough before it has measured the layers, so they all have a width of 0.
+        if lines[k].nodes.len() == 1 || sizes[k] <= 0.0 {
+            move_label(mut a, mut part, lines[k], lines[k].first_layer, mut widths)
+        } else {
+            hard.push(k)
+        }
+    }
+    hard.sort_by({ i, j => elk.util.order(sizes[j], sizes[i]) })
+    for i in 0..hard.len() {
+        let line = lines[hard[i]].clone()
+        let best = line.first_layer
+        let best_width = 0.0
+        for layer in line.first_layer..line.last_layer() + 1 {
+            if sizes[hard[i]] <= widths[layer] {
+                best = layer
+                break
+            }
+            let width = widths[layer]
+            let other: Option<u64> = .None
+            for j in i + 1..hard.len() {
+                if lines[hard[j]].first_layer <= layer && lines[hard[j]].last_layer() >= layer { other = .Some(hard[j]) }
+            }
+            if other is .Some(o) { width = elk.util.java_max(width, sizes[o]) }
+            if width > best_width {
+                best = layer
+                best_width = width
+            }
+        }
+        move_label(mut a, mut part, line, best, mut widths)
+    }
+}
+
+/// Swaps the label node with the edge's dummy node in the layer `to`.
+priv fn move_label(mut a: Arena, mut part: Part, line: Line, to: u64, mut widths: Vec<f64>) {
+    let label = line.nodes[line.label]
+    let from = line.first_layer + line.label
+    if to != from {
+        let other = line.nodes[to - line.first_layer]
+        for k in 0..part.layers[from].len() { if part.layers[from][k] == label { part.layers[from][k] = other } }
+        for k in 0..part.layers[to].len() { if part.layers[to][k] == other { part.layers[to][k] = label } }
+        a.nodes[label.i].layer = to
+        a.nodes[other.i].layer = from
+        let label_in = a.incoming(label)
+        let label_out = a.outgoing(label)
+        let other_in = a.incoming(other)
+        let other_out = a.outgoing(other)
+        for (node, incoming, outgoing) in [(label, other_in, other_out), (other, label_in, label_out)] {
+            let into = a.ports_down(node, .West)[0]
+            let out = a.ports_down(node, .East)[0]
+            for edge in incoming { a.set_target(edge, into) }
+            for edge in outgoing { a.set_source(edge, out) }
+        }
+    }
+    widths[to] = elk.util.java_max(widths[to], a.nodes[label.i].size.x)
+}
+
+/// `LabelSideSelector`. Labels at the ends of edges are placed before that, so their sides make no difference.
+priv fn choose_label_sides(mut a: Arena, part: Part, settings: Settings) {
+    // The options come in pairs, whose sides trade places when the layout is transposed.
+    let mode = if is_vertical(settings.direction) { settings.label_sides ^ 1 } else { settings.label_sides }
+    let usual: LabelSide = if mode % 2 == 0 { .Above } else { .Below }
+    for layer in part.layers {
+        if mode < 4 {
+            for node in layer {
+                if a.nodes[node.i].kind != .Label { continue }
+                let leftward = a.edges[a.incoming(node)[0].i].reversed && a.edges[a.outgoing(node)[0].i].reversed
+                let side: LabelSide = if mode >= 2 && leftward { if usual == .Above { .Below } else { .Above } } else { usual }
+                set_label_side(mut a, node, side, settings)
+            }
+            continue
+        }
+        let run: Vec<NodeId> = []
+        let top = true
+        for node in layer {
+            if a.nodes[node.i].kind == .Label || a.nodes[node.i].kind == .LongEdge {
+                run.push(node)
+                continue
+            }
+            choose_sides_in_run(mut a, run, top, false, usual, settings)
+            run.clear()
+            top = false
+        }
+        choose_sides_in_run(mut a, run, top, true, usual, settings)
+    }
+}
+
+/// `smartForConsecutiveDummyNodeRun`, for dummy nodes with no other nodes between them.
+priv fn choose_sides_in_run(mut a: Arena, run: Vec<NodeId>, top: bool, bottom: bool, usual: LabelSide, settings: Settings) {
+    if run.is_empty() { return }
+    let labels = [n for n in run if a.nodes[n.i].kind == .Label].len()
+    let last = run[run.len() - 1]
+    if top && (!bottom || run.len() > 1) && labels == 1 && a.nodes[run[0].i].kind == .Label {
+        set_label_side(mut a, run[0], .Above, settings)
+    } else if bottom && (!top || run.len() > 1) && labels == 1 && a.nodes[last.i].kind == .Label {
+        set_label_side(mut a, last, .Below, settings)
+    } else if run.len() == 2 {
+        set_label_side(mut a, run[0], .Above, settings)
+        set_label_side(mut a, run[1], .Below, settings)
+    } else {
+        // Two edges between the same nodes have their labels on opposite sides.
+        let start = 0u64
+        while start < run.len() {
+            let end = start + 1
+            while end < run.len() && line_ends(a, run[end]) == line_ends(a, run[start]) { end += 1 }
+            for k in start..end {
+                let side: LabelSide = if end - start != 2 { usual } else if k == start { .Above } else { .Below }
+                set_label_side(mut a, run[k], side, settings)
+            }
+            start = end
+        }
+    }
+}
+
+priv fn line_ends(a: Arena, node: NodeId) -> (Option<NodeId>, Option<NodeId>) {
+    let source: Option<NodeId> = .None
+    let target: Option<NodeId> = .None
+    if a.nodes[node.i].line_source is .Some(port) { source = .Some(a.ports[port.i].node) }
+    if a.nodes[node.i].line_target is .Some(port) { target = .Some(a.ports[port.i].node) }
+    (source, target)
+}
+
+priv fn is_inline(a: Arena, node: NodeId) -> bool { a.nodes[node.i].labels.all({ l => a.labels[l.i].inline }) }
+
+/// `applyLabelSide`: the edge runs along the top of the label node, unless its ports move here.
+priv fn set_label_side(mut a: Arena, node: NodeId, side: LabelSide, settings: Settings) {
+    if a.nodes[node.i].kind != .Label { return }
+    let effective: LabelSide = if is_inline(a, node) { .Inline } else { side }
+    a.nodes[node.i].label_side = effective
+    if effective == .Below { return }
+    let thickness = if a.nodes[node.i].carries is .Some(edge) { a.edges[edge.i].thickness } else { 0.0 }
+    let height = a.nodes[node.i].size.y
+    let y = height - (thickness / 2.0).ceil()
+    if effective == .Inline {
+        y = (height - settings.edge_label - thickness).ceil() / 2.0
+        height -= settings.edge_label
+        height -= thickness
+        a.nodes[node.i].size.y = height
+    }
+    for port in a.nodes[node.i].ports.clone() { a.ports[port.i].at.y = y }
+}
+
+/// `LabelDummyRemover`: puts the labels where their node was, and gives them back to the edge.
+priv fn place_center_labels(mut a: Arena, mut part: Part, settings: Settings) {
+    for layer in 0..part.layers.len() {
+        for node in part.layers[layer].clone() {
+            if a.nodes[node.i].kind != .Label { continue }
+            let .Some(edge) = a.nodes[node.i].carries else { continue }
+            let thickness = a.edges[edge.i].thickness
+            let inline = is_inline(a, node)
+            let below = a.nodes[node.i].label_side == .Below
+            let at = a.nodes[node.i].at
+            if below { at.y += thickness + settings.edge_label }
+            let space = a.nodes[node.i].size
+            space.y += if inline { 0.0 } else { -thickness - settings.edge_label }
+            let labels = a.nodes[node.i].labels.clone()
+            let ordered = labels.clone()
+            if settings.direction == .Up { ordered.reverse() }
+            for label in ordered {
+                let size = a.labels[label.i].size
+                if is_vertical(settings.direction) {
+                    let y = if inline { at.y + (space.y - size.y) / 2.0 } else if below { at.y } else { at.y + space.y - size.y }
+                    a.labels[label.i].at = elk.graph.Point { x: at.x, y }
+                    at.x += size.x + settings.label_label
+                } else {
+                    a.labels[label.i].at = elk.graph.Point { x: at.x + (space.x - size.x) / 2.0, y: at.y }
+                    at.y += size.y + settings.label_label
+                }
+            }
+            for label in labels { a.edges[edge.i].labels.push(label) }
+            let into = a.incoming(node)
+            let out = a.outgoing(node)
+            for k in 0..std.num.min(into.len(), out.len()) { join_edges(mut a, into[k], out[k]) }
+        }
+        part.layers[layer] = [n for n in part.layers[layer] if a.nodes[n.i].kind != .Label]
+    }
+}
+
+/// The labels at the ends of a port's edges. `rect` is relative to the node.
+priv struct EndLabels {
+    priv node: NodeId
+    priv port: PortId
+    priv labels: Vec<LabelId>
+    priv thickness: f64
+    priv rect: elk.graph.Rect
+    priv across: u64
+    priv down: u64
+}
+
+/// `EndLabelPreprocessor`: finds space for the labels at the ends of edges, and makes it part of the margins.
+priv fn reserve_end_labels(mut a: Arena, part: Part, settings: Settings) -> Vec<EndLabels> {
+    let all: Vec<EndLabels> = []
+    let sideways = is_vertical(settings.direction)
+    for layer in part.layers {
+        for node in layer {
+            let groups: Vec<EndLabels> = []
+            for port in a.nodes[node.i].ports {
+                if gather_end_labels(a, node, port) is .Some(group) {
+                    let size = elk.core.stack_size(label_boxes(a, group.labels), sideways, settings.label_label)
+                    group.rect.width = size.x
+                    group.rect.height = size.y
+                    place_at_port(a, mut group, settings.edge_label)
+                    groups.push(group)
+                }
+            }
+            if groups.is_empty() { continue }
+            let size = a.nodes[node.i].size
+            let margin = a.nodes[node.i].margin
+            let sides: [elk.options.PortSide; 2] = if sideways { [.East, .West] } else { [.North, .South] }
+            for side in sides {
+                let start = match side {
+                    .North => -margin.top - settings.edge_label
+                    .South => size.y + margin.bottom + settings.edge_label
+                    .East => size.x + margin.right + settings.edge_label
+                    _ => -margin.left - settings.edge_label
+                }
+                let members = [k for k in 0..groups.len() if a.ports[groups[k].port.i].side == side]
+                let rects = [groups[k].rect for k in members]
+                elk.core.keep_apart(mut rects, side, start, 2.0 * settings.label_label)
+                for k in 0..members.len() { groups[members[k]].rect = rects[k] }
+            }
+            let bounds = elk.graph.Rect {
+                x: -margin.left, y: -margin.top, width: margin.left + size.x + margin.right, height: margin.top + size.y + margin.bottom
+            }
+            for group in groups { bounds = elk.core.united(bounds, group.rect) }
+            margin.left = -bounds.x
+            margin.top = -bounds.y
+            margin.right = bounds.width - margin.left - size.x
+            margin.bottom = bounds.height - margin.top - size.y
+            a.nodes[node.i].margin = margin
+            // A northern or southern port shares its labels with its dummy node, which only needs the space.
+            if a.nodes[node.i].kind == .Normal { for group in groups { all.push(group.clone()) } }
+        }
+    }
+    all
+}
+
+priv fn gather_end_labels(a: Arena, node: NodeId, port: PortId) -> Option<EndLabels> {
+    let ports: Vec<PortId> = [port]
+    if a.ports[port.i].dummy is .Some(dummy) {
+        for other in a.nodes[dummy.i].ports { if a.ports[other.i].stands_for == .Some(port) { ports.push(other) } }
+    }
+    let labels: Vec<LabelId> = []
+    let thickness = -1.0
+    for p in ports {
+        for edge in a.port_edges(p) {
+            thickness = elk.util.java_max(thickness, a.edges[edge.i].thickness)
+            let end: LabelEnd = if a.edges[edge.i].source == p { .Tail } else { .Head }
+            for label in a.edges[edge.i].labels { if a.labels[label.i].end == end { labels.push(label) } }
+        }
+    }
+    if labels.is_empty() || thickness == -1.0 { return .None }
+    .Some(EndLabels { node, port, labels: move labels, thickness, rect: elk.graph.Rect {}, across: 0, down: 0 })
+}
+
+/// ELK always sees labels as lying below or to the right of the edge here: it chooses sides later.
+priv fn place_at_port(a: Arena, mut group: EndLabels, gap: f64) {
+    let port = a.ports[group.port.i]
+    let size = a.nodes[group.node.i].size
+    let margin = a.nodes[group.node.i].margin
+    let anchor = shifted(port.at, port.anchor)
+    match port.side {
+        .North | .South => {
+            group.rect.x = anchor.x + group.thickness + gap
+            group.rect.y = if port.side == .North { -margin.top - gap - group.rect.height } else { size.y + margin.bottom + gap }
+            group.down = if port.side == .North { 2 } else { 0 }
+        }
+        _ => {
+            group.rect.y = anchor.y + group.thickness + gap
+            group.rect.x = if port.side == .West { -margin.left - gap - group.rect.width } else { size.x + margin.right + gap }
+            group.across = if port.side == .West { 2 } else { 0 }
+        }
+    }
+}
+
+/// `EndLabelSorter`: where several edges of a port have labels, orders the labels like the edges.
+priv fn sort_end_labels(a: Arena, part: Part, mut groups: Vec<EndLabels>) {
+    let rank_of_node = Vec.filled(a.nodes.len(), 0u64)
+    let rank_of_port = Vec.filled(a.ports.len(), 0u64)
+    let next = 0u64
+    for layer in part.layers {
+        for node in layer {
+            rank_of_node[node.i] = next
+            for port in a.nodes[node.i].ports {
+                rank_of_port[port.i] = next
+                next += 1
+            }
+            next += 1
+        }
+    }
+    for k in 0..groups.len() {
+        // Stable, so the labels of each edge keep their order.
+        groups[k].labels.sort_by({ l, m =>
+            let .Some(e) = a.labels[l.i].edge else { return .Equal }
+            let .Some(f) = a.labels[m.i].edge else { return .Equal }
+            let sources = rank_of_port[a.edges[e.i].source.i].cmp(rank_of_port[a.edges[f.i].source.i])
+            if sources != .Equal { return sources }
+            let targets = rank_of_node[a.target_node(e).i].cmp(rank_of_node[a.target_node(f).i])
+            if targets != .Equal { return targets }
+            rank_of_port[a.edges[f.i].target.i].cmp(rank_of_port[a.edges[e.i].target.i])
+        })
+    }
+}
+
+/// `EndLabelPostprocessor`.
+priv fn place_end_labels(mut a: Arena, groups: Vec<EndLabels>, settings: Settings) {
+    for group in groups {
+        let rect = group.rect
+        rect.x += a.nodes[group.node.i].at.x
+        rect.y += a.nodes[group.node.i].at.y
+        let boxes = label_boxes(a, group.labels)
+        elk.core.place_stack(mut boxes, rect, group.across, group.down, is_vertical(settings.direction), settings.label_label)
+        for k in 0..boxes.len() { a.labels[group.labels[k].i].at = boxes[k].at }
+    }
+}

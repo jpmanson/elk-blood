@@ -1,6 +1,27 @@
 /// Phase 2 and the steps around it: assigns layers, and splits edges that span more than two.
 namespace elk.layered
 
+/// `EdgeAndLayerConstraintEdgeReverser`: a node whose edges all enter from the right and leave to the
+/// left was drawn for the opposite direction. Its edges are turned around.
+priv fn reverse_feedback_nodes(mut a: Arena, part: Part) {
+    for node in part.nodes {
+        if !a.nodes[node.i].freedom.fixes_side() || a.nodes[node.i].ports.is_empty() { continue }
+        let backwards = true
+        for port in a.nodes[node.i].ports {
+            let into = a.ports[port.i].incoming.len()
+            let out = a.ports[port.i].outgoing.len()
+            let side = a.ports[port.i].side
+            if !((side == .East && into > out) || (side == .West && into < out)) { backwards = false }
+        }
+        if !backwards { continue }
+        for k in 0..a.nodes[node.i].ports.len() {
+            let port = a.nodes[node.i].ports[k]
+            for edge in a.ports[port.i].outgoing.clone() { if !a.edges[edge.i].reversed { a.reverse(edge) } }
+            for edge in a.ports[port.i].incoming.clone() { if !a.edges[edge.i].reversed { a.reverse(edge) } }
+        }
+    }
+}
+
 /// `NetworkSimplexLayerer`.
 priv fn assign_layers(mut a: Arena, mut part: Part, thoroughness: i64) {
     // The largest component goes first; the others fill the gaps it leaves.
@@ -37,7 +58,7 @@ priv fn assign_layers(mut a: Arena, mut part: Part, thoroughness: i64) {
 }
 
 /// `LongEdgeSplitter`: puts a dummy node in every layer an edge crosses.
-priv fn split_long_edges(mut a: Arena, mut part: Part, g: elk.graph.Graph) {
+priv fn split_long_edges(mut a: Arena, mut part: Part) {
     if part.layers.len() <= 2 { return }
     for layer in 0..part.layers.len() - 1 {
         // The loop leaves out the dummies it adds, which belong to the next layer.
@@ -45,11 +66,7 @@ priv fn split_long_edges(mut a: Arena, mut part: Part, g: elk.graph.Graph) {
             for edge in a.outgoing(node) {
                 let target = a.target_node(edge)
                 if a.nodes[target.i].layer <= layer + 1 { continue }
-                let thickness = 1.0
-                if a.edges[edge.i].origin is .Some(origin) {
-                    thickness = elk.util.java_max(0.0, g.edges[origin.i].props.double(EDGE_THICKNESS, 1.0))
-                }
-                let dummy = split_edge(mut a, edge, thickness)
+                let dummy = split_edge(mut a, edge)
                 a.nodes[dummy.i].layer = layer + 1
                 part.layers[layer + 1].push(dummy)
             }
@@ -57,10 +74,31 @@ priv fn split_long_edges(mut a: Arena, mut part: Part, g: elk.graph.Graph) {
     }
 }
 
-priv fn split_edge(mut a: Arena, edge: EdgeId, thickness: f64) -> NodeId {
+priv fn split_edge(mut a: Arena, edge: EdgeId) -> NodeId {
+    if a.edges[edge.i].thickness < 0.0 { a.edges[edge.i].thickness = 0.0 }
+    let thickness = a.edges[edge.i].thickness
+    let dummy = cut_edge(mut a, edge, thickness)
+    let before = a.source_node(edge)
+    let after = a.target_node(a.outgoing(dummy)[0])
+    let known: Option<NodeId> = if a.nodes[before.i].kind == .LongEdge || a.nodes[before.i].kind == .Label { .Some(before)
+    } else if a.nodes[after.i].kind == .Label { .Some(after)
+    } else { .None }
+    if known is .Some(node) {
+        a.nodes[dummy.i].line_source = a.nodes[node.i].line_source
+        a.nodes[dummy.i].line_target = a.nodes[node.i].line_target
+        a.nodes[dummy.i].line_has_labels = a.nodes[node.i].line_has_labels || a.nodes[node.i].kind == .Label
+    } else {
+        a.nodes[dummy.i].line_source = .Some(a.edges[edge.i].source)
+        a.nodes[dummy.i].line_target = .Some(a.edges[a.outgoing(dummy)[0].i].target)
+    }
+    dummy
+}
+
+/// Puts a dummy node in the middle of the edge. The second half gets the labels at the edge's head.
+priv fn cut_edge(mut a: Arena, edge: EdgeId, thickness: f64) -> NodeId {
     let old_target = a.edges[edge.i].target
     let dummy = a.add_node(.LongEdge, .None, elk.graph.Point { x: 0.0, y: thickness })
-    a.nodes[dummy.i].freedom = .OrderFixed
+    a.nodes[dummy.i].freedom = .PositionFixed
     let into = a.add_port(dummy, .West)
     let out = a.add_port(dummy, .East)
     a.ports[into.i].at.y = (thickness / 2.0).floor()
@@ -71,6 +109,9 @@ priv fn split_edge(mut a: Arena, edge: EdgeId, thickness: f64) -> NodeId {
     a.edges[rest.i].priority_direction = a.edges[edge.i].priority_direction
     a.edges[rest.i].priority_shortness = a.edges[edge.i].priority_shortness
     a.edges[rest.i].priority_straightness = a.edges[edge.i].priority_straightness
+    a.edges[rest.i].thickness = a.edges[edge.i].thickness
+    a.edges[rest.i].labels = [l for l in a.edges[edge.i].labels if a.labels[l.i].end == .Head]
+    a.edges[edge.i].labels = [l for l in a.edges[edge.i].labels if a.labels[l.i].end != .Head]
     dummy
 }
 
@@ -79,19 +120,25 @@ priv fn join_long_edges(mut a: Arena, mut part: Part) {
     for layer in 0..part.layers.len() {
         for node in part.layers[layer].clone() {
             if a.nodes[node.i].kind != .LongEdge { continue }
-            let incoming = a.incoming(node)[0]
-            let outgoing = a.outgoing(node)[0]
-            let target = a.edges[outgoing.i].target
-            // The joined edge takes the place of the one it absorbs.
-            for k in 0..a.ports[target.i].incoming.len() {
-                if a.ports[target.i].incoming[k] == outgoing { a.ports[target.i].incoming[k] = incoming }
-            }
-            a.edges[incoming.i].target = target
-            for bend in a.edges[outgoing.i].bends.clone() { a.edges[incoming.i].bends.push(bend) }
-            for point in a.edges[outgoing.i].junctions.clone() { a.edges[incoming.i].junctions.push(point) }
+            let into = a.incoming(node)
+            let out = a.outgoing(node)
+            // Edges at the same place in both lists belong together.
+            for k in 0..std.num.min(into.len(), out.len()) { join_edges(mut a, into[k], out[k]) }
         }
-        part.layers[layer] = [n for n in part.layers[layer] if a.nodes[n.i].kind == .Normal]
+        part.layers[layer] = [n for n in part.layers[layer] if a.nodes[n.i].kind != .LongEdge]
     }
+}
+
+/// Appends the second edge to the first, which takes its place at the target.
+priv fn join_edges(mut a: Arena, first: EdgeId, second: EdgeId) {
+    let target = a.edges[second.i].target
+    for k in 0..a.ports[target.i].incoming.len() {
+        if a.ports[target.i].incoming[k] == second { a.ports[target.i].incoming[k] = first }
+    }
+    a.edges[first.i].target = target
+    for bend in a.edges[second.i].bends.clone() { a.edges[first.i].bends.push(bend) }
+    for point in a.edges[second.i].junctions.clone() { a.edges[first.i].junctions.push(point) }
+    for label in a.edges[second.i].labels.clone() { a.edges[first.i].labels.push(label) }
 }
 
 /// `ReversedEdgeRestorer`.
@@ -112,30 +159,127 @@ priv fn restore_reversed_edges(mut a: Arena, part: Part) {
 priv fn assign_port_sides(mut a: Arena, part: Part) {
     for layer in part.layers {
         for node in layer {
-            if a.nodes[node.i].freedom != .Free { continue }
+            let fixed = a.nodes[node.i].freedom.fixes_side()
             for k in 0..a.nodes[node.i].ports.len() {
                 let port = a.nodes[node.i].ports[k]
+                if fixed && a.ports[port.i].side != .Undefined { continue }
                 let leaves = a.ports[port.i].outgoing.len() > a.ports[port.i].incoming.len()
-                a.ports[port.i].side = if leaves { .East } else { .West }
+                a.set_side(port, if leaves { .East } else { .West })
             }
-            a.nodes[node.i].freedom = .SideFixed
+            if !fixed { a.nodes[node.i].freedom = .SideFixed }
         }
     }
 }
 
-/// `PortListSorter`: eastern ports, then western ports from bottom to top, as far as ELK gets with
-/// that: its search for the end of a side stops one port early, and it skips ranges of up to two.
+/// `InvertedPortProcessor`: leads edges that enter from the right or leave to the left around their
+/// node, by way of a dummy node in the same layer.
+priv fn wrap_inverted_ports(mut a: Arena, mut part: Part) {
+    for layer in 0..part.layers.len() {
+        let dummies: Vec<NodeId> = []
+        for node in part.layers[layer] {
+            if a.nodes[node.i].kind != .Normal { continue }
+            let ports = a.nodes[node.i].ports.clone()
+            for port in ports {
+                if a.ports[port.i].side != .East { continue }
+                for edge in a.ports[port.i].incoming.clone() { dummies.push(wrap_edge(mut a, edge, layer)) }
+            }
+            for port in ports {
+                if a.ports[port.i].side != .West { continue }
+                for edge in a.ports[port.i].outgoing.clone() { dummies.push(wrap_edge(mut a, edge, layer)) }
+            }
+        }
+        for dummy in dummies { part.layers[layer].push(dummy) }
+    }
+}
+
+priv fn wrap_edge(mut a: Arena, edge: EdgeId, layer: u64) -> NodeId {
+    let dummy = cut_edge(mut a, edge, 0.0)
+    let source = a.edges[edge.i].source
+    let target = a.edges[a.outgoing(dummy)[0].i].target
+    let before = a.ports[source.i].node
+    let after = a.ports[target.i].node
+    a.nodes[dummy.i].line_source = if a.nodes[before.i].kind == .LongEdge { a.nodes[before.i].line_source } else { .Some(source) }
+    a.nodes[dummy.i].line_target = if a.nodes[after.i].kind == .LongEdge { a.nodes[after.i].line_target } else { .Some(target) }
+    a.nodes[dummy.i].layer = layer
+    dummy
+}
+
+/// The order of sides around a node, clockwise.
+priv fn side_rank(side: elk.options.PortSide) -> i64 {
+    match side { .Undefined => 0, .North => 1, .East => 2, .South => 3, .West => 4 }
+}
+
+/// `PortListSorter`: puts each node's ports in clockwise order, as far as their order is known.
 priv fn sort_ports(mut a: Arena, part: Part) {
     for layer in part.layers {
         for node in layer {
-            let east = [p for p in a.nodes[node.i].ports if a.ports[p.i].side == .East]
-            let west = [p for p in a.nodes[node.i].ports if a.ports[p.i].side == .West]
-            let reach = if west.is_empty() { 0 } else { west.len() - 1 }
-            let turned = a.nodes[node.i].freedom == .SideFixed && reach > 2
-            for k in 0..west.len() {
-                east.push(if turned && k < reach { west[reach - 1 - k] } else { west[k] })
+            let ports = a.nodes[node.i].ports.clone()
+            let freedom = a.nodes[node.i].freedom
+            if freedom.fixes_order() {
+                sort_fixed_ports(a, mut ports, freedom)
+            } else {
+                ports.sort_by({ p, q => side_rank(a.ports[p.i].side).cmp(side_rank(a.ports[q.i].side)) })
+                turn_side_around(a, mut ports, .South)
+                turn_side_around(a, mut ports, .West)
             }
-            a.nodes[node.i].ports = move east
+            a.nodes[node.i].ports = move ports
         }
     }
+}
+
+/// Some ports can be ordered by index and others only by position, which can contradict each other. Then
+/// the result depends on the sorting algorithm, so this is the one elkjs uses.
+priv fn sort_fixed_ports(a: Arena, mut ports: Vec<PortId>, freedom: PortFreedom) {
+    if ports.len() < 7 {
+        for i in 1..ports.len() {
+            let j = i
+            while j > 0 && order_fixed_ports(a.ports[ports[j - 1].i], a.ports[ports[j].i], freedom) == .Greater {
+                ports.swap(j - 1, j)
+                j -= 1
+            }
+        }
+        return
+    }
+    let middle = ports.len() / 2
+    let low = [ports[k] for k in 0..middle]
+    let high = [ports[k] for k in middle..ports.len()]
+    sort_fixed_ports(a, mut low, freedom)
+    sort_fixed_ports(a, mut high, freedom)
+    let sorted = order_fixed_ports(a.ports[low[middle - 1].i], a.ports[high[0].i], freedom) != .Greater
+    let i = 0u64
+    let j = 0u64
+    for k in 0..ports.len() {
+        if j >= high.len() || (i < low.len() && (sorted || order_fixed_ports(a.ports[low[i].i], a.ports[high[j].i], freedom) != .Greater)) {
+            ports[k] = low[i]
+            i += 1
+        } else {
+            ports[k] = high[j]
+            j += 1
+        }
+    }
+}
+
+priv fn order_fixed_ports(p: Port, q: Port, freedom: PortFreedom) -> std.Ordering {
+    if p.side != q.side { return side_rank(p.side).cmp(side_rank(q.side)) }
+    if freedom == .OrderFixed {
+        if p.index is .Some(m) { if q.index is .Some(n) { if m != n { return m.cmp(n) } } }
+    }
+    match p.side {
+        .North => elk.util.order(p.at.x, q.at.x)
+        .East => elk.util.order(p.at.y, q.at.y)
+        .South => elk.util.order(q.at.x, p.at.x)
+        .West => elk.util.order(q.at.y, p.at.y)
+        .Undefined => .Equal
+    }
+}
+
+/// `reverseWestAndSouthSide`, with what ELK gets wrong: the range it finds for a side reaches to the
+/// last port in the list but one, and it leaves ranges of up to two ports alone.
+priv fn turn_side_around(a: Arena, mut ports: Vec<PortId>, side: elk.options.PortSide) {
+    if ports.len() <= 1 { return }
+    let end = ports.len() - 1
+    let low = 0u64
+    while low < end && side_rank(a.ports[ports[low].i].side) < side_rank(side) { low += 1 }
+    if side_rank(a.ports[ports[low].i].side) > side_rank(side) || end <= low + 2 { return }
+    for k in 0..(end - low) / 2 { ports.swap(low + k, end - 1 - k) }
 }
