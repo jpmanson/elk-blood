@@ -59,6 +59,20 @@ priv const PROMOTION_LIMIT: str = "org.eclipse.elk.layered.layering.nodePromotio
 priv const HIGH_DEGREE: str = "org.eclipse.elk.layered.highDegreeNodes.treatment"
 priv const HIGH_DEGREE_LIMIT: str = "org.eclipse.elk.layered.highDegreeNodes.threshold"
 priv const HIGH_DEGREE_TREES: str = "org.eclipse.elk.layered.highDegreeNodes.treeHeight"
+priv const CROSSING: str = "org.eclipse.elk.layered.crossingMinimization.strategy"
+priv const SEMI_INTERACTIVE: str = "org.eclipse.elk.layered.crossingMinimization.semiInteractive"
+priv const FORCE_ORDER: str = "org.eclipse.elk.layered.crossingMinimization.forceNodeModelOrder"
+priv const GREEDY_SWITCH_NESTED: str = "org.eclipse.elk.layered.crossingMinimization.greedySwitchHierarchical.type"
+priv const ORDERING: str = "org.eclipse.elk.layered.considerModelOrder.strategy"
+priv const COMPONENT_ORDER: str = "org.eclipse.elk.layered.considerModelOrder.components"
+priv const LONG_EDGE_ORDER: str = "org.eclipse.elk.layered.considerModelOrder.longEdgeStrategy"
+priv const PORT_ORDER: str = "org.eclipse.elk.layered.considerModelOrder.portModelOrder"
+priv const NODE_INFLUENCE: str = "org.eclipse.elk.layered.considerModelOrder.crossingCounterNodeInfluence"
+priv const PORT_INFLUENCE: str = "org.eclipse.elk.layered.considerModelOrder.crossingCounterPortInfluence"
+priv const SWEEP_GROUP_ORDER: str = "org.eclipse.elk.layered.considerModelOrder.groupModelOrder.cmGroupOrderStrategy"
+priv const SWEEP_ENFORCED: str = "org.eclipse.elk.layered.considerModelOrder.groupModelOrder.cmEnforcedGroupOrders"
+priv const SWEEP_GROUP: str = "org.eclipse.elk.layered.considerModelOrder.groupModelOrder.crossingMinimizationId"
+priv const POSITION: str = "org.eclipse.elk.position"
 priv const PRIORITY: str = "org.eclipse.elk.priority"
 
 /// Java's `1.6f`, widened to double.
@@ -79,12 +93,6 @@ org.eclipse.elk.spacing.portsSurrounding -
 org.eclipse.elk.layered.allowNonFlowPortsToSwitchSides false
 org.eclipse.elk.layered.compaction.connectedComponents false
 org.eclipse.elk.layered.compaction.postCompaction.strategy NONE
-org.eclipse.elk.layered.considerModelOrder.strategy NONE
-org.eclipse.elk.layered.considerModelOrder.components NONE
-org.eclipse.elk.layered.crossingMinimization.forceNodeModelOrder false
-org.eclipse.elk.layered.crossingMinimization.greedySwitchHierarchical.type OFF
-org.eclipse.elk.layered.crossingMinimization.semiInteractive false
-org.eclipse.elk.layered.crossingMinimization.strategy LAYER_SWEEP
 org.eclipse.elk.layered.directionCongruency READING_DIRECTION
 org.eclipse.elk.layered.generatePositionAndLayerIds false
 org.eclipse.elk.layered.layerUnzipping.strategy NONE
@@ -92,6 +100,20 @@ org.eclipse.elk.layered.wrapping.strategy OFF
 """
 
 priv const HANDLED: str = """
+org.eclipse.elk.layered.crossingMinimization.strategy
+org.eclipse.elk.layered.crossingMinimization.semiInteractive
+org.eclipse.elk.layered.crossingMinimization.forceNodeModelOrder
+org.eclipse.elk.layered.crossingMinimization.greedySwitchHierarchical.type
+org.eclipse.elk.layered.considerModelOrder.strategy
+org.eclipse.elk.layered.considerModelOrder.components
+org.eclipse.elk.layered.considerModelOrder.longEdgeStrategy
+org.eclipse.elk.layered.considerModelOrder.portModelOrder
+org.eclipse.elk.layered.considerModelOrder.crossingCounterNodeInfluence
+org.eclipse.elk.layered.considerModelOrder.crossingCounterPortInfluence
+org.eclipse.elk.layered.considerModelOrder.groupModelOrder.cmGroupOrderStrategy
+org.eclipse.elk.layered.considerModelOrder.groupModelOrder.cmEnforcedGroupOrders
+org.eclipse.elk.layered.considerModelOrder.groupModelOrder.crossingMinimizationId
+org.eclipse.elk.layered.considerModelOrder.groupModelOrder.componentGroupId
 org.eclipse.elk.layered.mergeEdges
 org.eclipse.elk.layered.feedbackEdges
 org.eclipse.elk.layered.layering.nodePromotion.strategy
@@ -157,6 +179,21 @@ priv const CYCLES_BREADTH_FIRST_BY_ORDER: u64 = 8
 
 priv const GREEDY_SWITCH_ONE_SIDED: u64 = 0
 priv const GREEDY_SWITCH_OFF: u64 = 2
+
+priv const CROSSINGS_BY_SWEEPS: u64 = 0
+priv const CROSSINGS_BY_MEDIANS: u64 = 1
+priv const CROSSINGS_INTERACTIVE: u64 = 2
+priv const CROSSINGS_LEFT_ALONE: u64 = 3
+
+/// `OrderingStrategy`: whether nodes and edges start in the order of the input, and which of them decide.
+priv const ORDER_IGNORED: u64 = 0
+priv const ORDER_BY_EDGES: u64 = 2
+priv const ORDER_BY_NODES: u64 = 3
+
+/// `ComponentOrderingStrategy`.
+priv const COMPONENTS_BY_SIZE: u64 = 0
+priv const COMPONENTS_IN_GROUPS: u64 = 2
+priv const COMPONENTS_IN_ORDER: u64 = 3
 
 /// What `check_options` allows, parsed once per layout.
 pub struct Allowed { priv neutral: Vec<Vec<str>>, priv handled: Vec<str> }
@@ -235,6 +272,28 @@ pub struct Settings {
     priv sweepiness: f64
     /// Whether greedy switching follows crossing minimization, for a graph of up to this many nodes.
     priv greedy_switch_limit: u64
+    /// Whether it only looks at the layer before each one, and its type for nested graphs that are laid out together.
+    priv one_sided: bool
+    priv greedy_nested: u64
+    /// Whether graphs inside are laid out along with this one.
+    priv hierarchy: bool
+    /// The strategy for the third phase, and whether nodes with a position keep their order.
+    priv crossings: u64
+    priv semi_interactive: bool
+    /// Whether nodes stay in the order of the input, whatever crosses then.
+    priv force_order: bool
+    /// Whether the third phase starts from the order of the input, and where edges go that pass a layer. And whether
+    /// that includes ports.
+    priv ordering: u64
+    priv long_edge_order: i64
+    priv port_order: bool
+    /// How much a pair of nodes or ports out of order counts, compared to a crossing.
+    priv node_influence: f64
+    priv port_influence: f64
+    /// How groups of nodes count for that, and the groups that keep their order if it is enforced.
+    priv sweep_group_order: u64
+    priv enforced_groups: Vec<i64>
+    priv component_order: u64
     /// The strategy for placing nodes within their layers, and one that then does so again.
     priv placement: u64
     priv placement_again: Option<u64>
@@ -276,13 +335,10 @@ priv fn read_settings(props: elk.options.Props, owner: str) -> Settings fails { 
     let threshold = props.int(GREEDY_SWITCH_THRESHOLD, 40)
     if threshold > 0 { limit = threshold.to_u64() - 1 }
     if props.has(GREEDY_SWITCH) {
-        match props.ordinal(GREEDY_SWITCH) {
-            GREEDY_SWITCH_ONE_SIDED => fail elk.Error.Unsupported("One-sided greedy switching is not ported yet (on '$owner').")
-            GREEDY_SWITCH_OFF => { limit = 0 }
-            _ => {}
-        }
+        if props.ordinal(GREEDY_SWITCH) == GREEDY_SWITCH_OFF { limit = 0 }
     }
-    if threshold < 0 { limit = 0 }
+    let crossings = props.ordinal(CROSSING)
+    if threshold < 0 || crossings == CROSSINGS_INTERACTIVE || props.flag(SEMI_INTERACTIVE) { limit = 0 }
     Settings {
         direction, aspect
         padding: props.spacing(elk.options.PADDING, elk.options.Spacing { top: 12.0, right: 12.0, bottom: 12.0, left: 12.0 })
@@ -313,6 +369,14 @@ priv fn read_settings(props: elk.options.Props, owner: str) -> Settings fails { 
         seed: props.int(elk.options.RANDOM_SEED, 1)
         separate: !props.has(SEPARATE_COMPONENTS) || props.flag(SEPARATE_COMPONENTS)
         greedy_switch_limit: limit
+        one_sided: props.has(GREEDY_SWITCH) && props.ordinal(GREEDY_SWITCH) == GREEDY_SWITCH_ONE_SIDED
+        hierarchy: false, greedy_nested: if props.has(GREEDY_SWITCH_NESTED) { props.ordinal(GREEDY_SWITCH_NESTED) } else { GREEDY_SWITCH_OFF }
+        crossings, semi_interactive: props.flag(SEMI_INTERACTIVE), force_order: props.flag(FORCE_ORDER)
+        ordering: props.ordinal(ORDERING), port_order: props.flag(PORT_ORDER)
+        long_edge_order: match props.ordinal(LONG_EDGE_ORDER) { 0 => std.i32.MAX.to_i64(), 1 => std.i32.MIN.to_i64(), _ => 0 }
+        node_influence: props.double(NODE_INFLUENCE, 0.0), port_influence: props.double(PORT_INFLUENCE, 0.0)
+        sweep_group_order: props.ordinal(SWEEP_GROUP_ORDER), enforced_groups: enforced_groups(props)?
+        component_order: props.ordinal(COMPONENT_ORDER)
         placement: if props.has(NODE_PLACEMENT) { props.ordinal(NODE_PLACEMENT) } else { PLACE_BRANDES_KOEPF }
         placement_again: if props.has(PLACEMENT_AGAIN) { .Some(props.ordinal(PLACEMENT_AGAIN)) } else { .None }
         favor_straight: if props.has(FAVOR_STRAIGHT) { props.flag(FAVOR_STRAIGHT) } else { routing == elk.options.EDGE_ROUTING_ORTHOGONAL }
@@ -354,4 +418,21 @@ pub fn Settings.kind_gap(s: Settings, a: Kind, b: Kind) -> f64 {
 /// `needsModelOrderBasedOnParent`: whether the places of the node's children in the input matter.
 priv fn follows_order(props: elk.options.Props) -> bool {
     props.ordinal(CYCLE_BREAKING) >= CYCLES_MODEL_ORDER || props.ordinal(PROMOTION) >= PROMOTE_LEFT_TO_RIGHT || props.ordinal(LAYERING) >= LAYERS_BREADTH_FIRST
+        || props.ordinal(ORDERING) != ORDER_IGNORED || props.flag(FORCE_ORDER) || props.ordinal(COMPONENT_ORDER) != COMPONENTS_BY_SIZE
+        || props.double(NODE_INFLUENCE, 0.0) != 0.0 || props.double(PORT_INFLUENCE, 0.0) != 0.0
 }
+
+/// ELK documents this option, but cannot read any value for it.
+priv fn enforced_groups(props: elk.options.Props) -> Vec<i64> fails { elk.Error } {
+    if !props.has(SWEEP_ENFORCED) { return [1, 2, 6, 7, 10, 11] }
+    let groups: Vec<i64> = []
+    for part in props.text(SWEEP_ENFORCED).split(",") {
+        let digits = part.replace("[", "").replace("]", "").trim()
+        let group = std.num.parse_i64(digits) catch { _ => fail elk.Error.InvalidGraph("`cmEnforcedGroupOrders` needs numbers, not `${digits}`.") }
+        groups.push(group)
+    }
+    groups
+}
+
+/// Whether nodes or ports that are out of order count along with crossings.
+pub fn Settings.has_influence(s: Settings) -> bool { s.node_influence != 0.0 || s.port_influence != 0.0 }

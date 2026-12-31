@@ -19,7 +19,7 @@ pub struct Level {
     priv external: bool
     /// `HYPEREDGES`: a port with several edges in, or several out.
     priv shared_ports: bool
-    /// `NON_FREE_PORTS`: a node with port constraints. Set as well if ports get their sides early.
+    /// `NON_FREE_PORTS`: a node with port constraints.
     priv fixed_ports: bool
     /// `NORTH_SOUTH_PORTS`: a port on a side that edges do not run to.
     priv lateral_ports: bool
@@ -34,6 +34,10 @@ pub struct Level {
     priv loops: Vec<LoopNode>
     priv ends: Vec<EndLabels>
     priv replaced: Vec<NodeId>
+    /// `IN_LAYER_SUCCESSOR_CONSTRAINTS_BETWEEN_NON_DUMMIES`: whether nodes have to keep the order of their positions.
+    priv chained: bool
+    /// `FIRST_TRY_WITH_INITIAL_ORDER`.
+    priv first_try: bool
 }
 
 /// `createLGraph`. The graphs inside another run in the same direction.
@@ -45,7 +49,6 @@ priv fn open_level(g: elk.graph.Graph, origin: elk.graph.NodeId, direction: Opti
     settings.port_label_group = box.group
     settings.size_for_port_labels = box.constraints & elk.options.SIZE_CONSTRAINT_PORT_LABELS != 0
     let labels = elk.core.label_padding(box)?
-    let feedback = settings.feedback
     settings.padding = elk.options.Spacing {
         top: settings.padding.top + labels.top, right: settings.padding.right + labels.right
         bottom: settings.padding.bottom + labels.bottom, left: settings.padding.left + labels.left
@@ -55,8 +58,9 @@ priv fn open_level(g: elk.graph.Graph, origin: elk.graph.NodeId, direction: Opti
         freedom: port_freedom(g.nodes[origin.i].props), minimum: elk.graph.Point {}
         // Unlike ELK, a seed of 0 does not read the clock.
         random: elk.util.Random.new(settings.seed), settings: move settings, part: Part.new([])
-        external: false, shared_ports: false, fixed_ports: feedback, lateral_ports: false, center_labels: false, end_labels: false
+        external: false, shared_ports: false, fixed_ports: false, lateral_ports: false, center_labels: false, end_labels: false
         self_loops: false, greedy: false, split: false, loops: [], ends: [], replaced: []
+        chained: false, first_try: false
     }
 }
 
@@ -74,13 +78,14 @@ pub fn layout(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Erro
     levels[0].split = split
     let groups: Vec<Vec<NodeId>> = [everything.clone()]
     if split { groups = connected_components(a, everything) }
+    if settings.component_order != COMPONENTS_BY_SIZE { groups.sort_by({ m, n => first_place(a, m).cmp(first_place(a, n)) }) }
     let parts: Vec<Part> = []
     for group in groups {
         if group.is_empty() { continue }
         levels[0].part = Part.new(group.clone())
         levels[0].part.sides = sides_of(a, levels[0].part)
         prepare(mut a, mut levels[0], g)?
-        minimize_crossings(mut a, mut levels, false)?
+        order_nodes(mut a, mut levels, false)?
         finish(mut a, mut levels[0], g)?
         // Each component has options of its own, which may have changed.
         if split { levels[0].settings.flexibility = settings.flexibility }
@@ -89,8 +94,8 @@ pub fn layout(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Erro
     }
     // An unsplit graph keeps its offset until the export: adding it in one go with the padding rounds
     // differently than adding one after the other.
-    levels[0].part = if parts.is_empty() || (split && !levels[0].external) {
-        combine(mut a, move parts, settings)
+    levels[0].part = if parts.is_empty() || (split && (!levels[0].external || settings.component_order == COMPONENTS_IN_ORDER)) {
+        combine(mut a, move parts, settings, levels[0].external)
     } else if split {
         combine_by_side(mut a, move parts, settings)
     } else {
@@ -100,6 +105,13 @@ pub fn layout(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Erro
         grow_to_minimum(mut a, mut levels[0].part, settings.padding, levels[0].minimum)
     }
     export_graph(mut g, mut a, levels, Links.new())
+}
+
+/// `getMinimalModelOrder`.
+priv fn first_place(a: Arena, nodes: Vec<NodeId>) -> i64 {
+    let first = std.i32.MAX.to_i64()
+    for node in nodes { if a.nodes[node.i].order is .Some(place) { first = std.num.min(first, place) } }
+    first
 }
 
 /// `calculateMinimumGraphSize`: nested graphs have to be big enough for their own labels.
@@ -140,8 +152,17 @@ priv fn prepare(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.
     if settings.partitioned { added = connect_partitions(mut a, level.part)? }
     choose_layers(mut a, mut level.part, settings, move marks)?
     if settings.high_degree { layer_trees(mut a, mut level.part, settings) }
-    if settings.promotion != PROMOTE_NONE { promote_nodes(mut a, mut level.part, settings)? }
+    // `Layer.id` as ELK has it before nodes are sorted: only some strategies number the layers, and later ones count as 0.
+    let numbered = settings.layering == LAYERS_INTERACTIVE || settings.layering >= LAYERS_BREADTH_FIRST
+    let numbers: Vec<i64> = [if numbered { k.to_i64() } else { 0 } for k in 0..level.part.layers.len()]
+    if settings.promotion != PROMOTE_NONE { numbers = promote_nodes(mut a, mut level.part, settings)? }
     restore_outermost(mut a, mut level.part, hidden)?
+    if hidden.any({ n => a.nodes[n.i].placed() == .Before }) {
+        numbers.reverse()
+        numbers.push(0)
+        numbers.reverse()
+    }
+    while numbers.len() < level.part.layers.len() { numbers.push(0) }
     disconnect_partitions(mut a, added)
     if level.part.layers.is_empty() && level.external {
         fail elk.Error.InvalidGraph("This layering strategy finds no layer for northern or southern ports without edges.")
@@ -149,17 +170,32 @@ priv fn prepare(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.
     level.replaced = []
     // Only orthogonal routing leads edges to outer ports above and below the graph.
     if level.external && settings.is_orthogonal() { level.replaced = replace_upright_externals(mut a, mut level.part, level.freedom) }
+    level.first_try = false
+    level.chained = settings.semi_interactive && chain_by_position(mut a, level.part)
     split_long_edges(mut a, mut level.part)
     if !settings.feedback { for layer in level.part.layers { assign_port_sides(mut a, layer) } }
-    if level.shared_ports || level.fixed_ports || !settings.is_orthogonal() { wrap_inverted_ports(mut a, mut level.part) }
-    sort_ports(mut a, level.part)
-    if level.lateral_ports && (level.fixed_ports || !settings.is_orthogonal()) { detach_lateral_ports(mut a, mut level.part) }
+    if level.shared_ports || level.fixed_ports || settings.feedback || !settings.is_orthogonal() { wrap_inverted_ports(mut a, mut level.part) }
+    if settings.crossings != CROSSINGS_INTERACTIVE || level.fixed_ports { sort_ports(mut a, level.part) }
+    let ordered = settings.ordering != ORDER_IGNORED
+    if ordered {
+        sort_by_input(mut a, mut level.part, settings, move numbers)?
+    }
+    if level.lateral_ports && (level.fixed_ports || settings.feedback || !settings.is_orthogonal()) { detach_lateral_ports(mut a, mut level.part, ordered) }
 }
 
 /// The steps from there to the finished layout, which is still turned.
 priv fn finish(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.Error } {
     let settings = level.settings.clone()
-    if level.greedy { switch_greedily(mut a, mut level.part, mut level.random)? }
+    if level.greedy {
+        let nested = settings.hierarchy
+        if settings.one_sided {
+            let only: Vec<Level> = [level.clone()]
+            minimize_crossings(mut a, mut only, nested, .Swaps)?
+            level = only[0].clone()
+        } else {
+            switch_greedily(mut a, mut level.part, mut level.random, nested)?
+        }
+    }
     if level.self_loops { restore_loop_ports(mut a, level.part, mut level.loops)? }
     if level.external { sort_to_layer_ends(a, mut level.part) }
     size_nodes(mut a, level.part, g, settings.direction, false)?
@@ -190,7 +226,7 @@ priv fn finish(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.E
     if level.external && settings.is_orthogonal() { route_outer_edges(mut a, mut level.part, settings, level.pad, level.freedom, level.replaced, mut level.random) }
     join_long_edges(mut a, mut level.part, settings.extra_bends)
     if level.self_loops { restore_loops(mut a, level.loops, settings) }
-    if !curved && level.lateral_ports && (level.fixed_ports || !settings.is_orthogonal()) { reattach_lateral_ports(mut a, mut level.part, false) }
+    if !curved && level.lateral_ports && (level.fixed_ports || settings.feedback || !settings.is_orthogonal()) { reattach_lateral_ports(mut a, mut level.part, false) }
     if level.center_labels { place_center_labels(mut a, mut level.part, settings) }
     if curved { draw_curves(mut a, level.part, settings, move curves) }
     if level.end_labels { sort_end_labels(a, level.part, mut level.ends) }

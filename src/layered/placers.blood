@@ -116,8 +116,12 @@ priv fn place_by_position(mut a: Arena, part: Part, settings: Settings) {
             let node = layer[k]
             let gap = settings.kind_gap(a.nodes[node.i].kind, if k > 0 { a.nodes[layer[k - 1].i].kind } else { .Normal })
             if a.nodes[node.i].kind != .Normal {
-                end = elk.util.java_max(end, 0.0)
-                a.nodes[node.i].at.y = end + gap
+                if a.nodes[node.i].old_height is .Some(y) {
+                    a.nodes[node.i].at.y = y
+                } else {
+                    end = elk.util.java_max(end, 0.0)
+                    a.nodes[node.i].at.y = end + gap
+                }
             }
             let least = end + gap + a.nodes[node.i].margin.top
             if a.nodes[node.i].at.y < least { a.nodes[node.i].at.y = least }

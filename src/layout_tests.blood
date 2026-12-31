@@ -703,3 +703,177 @@ test "layered refuses what node promotion and partitions could never finish" {
     assert failure(r#"{"id":"r","layoutOptions":{"elk.layered.layering.nodePromotion.strategy":"MODEL_ORDER_LEFT_TO_RIGHT"},"children":[{"id":"a"},{"id":"b"},{"id":"c"}],"edges":[{"id":"1","sources":["c"],"targets":["a"]},{"id":"2","sources":["a"],"targets":["b"]}]}"#).contains("contradict the order")
     assert failure(r#"{"id":"r","layoutOptions":{"elk.partitioning.activate":true,"elk.layered.cycleBreaking.strategy":"INTERACTIVE"},"children":[{"id":"a","x":0,"layoutOptions":{"elk.partitioning.partition":1}},{"id":"b","x":90,"layoutOptions":{"elk.partitioning.partition":0}}],"edges":[{"id":"1","sources":["a"],"targets":["b"]}]}"#).contains("partitions contradict")
 }
+
+test "layered orders nodes by medians with MEDIAN_LAYER_SWEEP" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.crossingMinimization.strategy":"MEDIAN_LAYER_SWEEP"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40},{"id":"g","width":30,"height":20}],"edges":[{"id":"ag","sources":["a"],"targets":["g"]},{"id":"bf","sources":["b"],"targets":["f"]},{"id":"ce","sources":["c"],"targets":["e"]},{"id":"bg","sources":["b"],"targets":["g"]},{"id":"ad","sources":["a"],"targets":["d"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"cf","sources":["c"],"targets":["f"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"ac","sources":["a"],"targets":["c"]}]}"#)?)?
+    assert at(out, "width")? == 234.0
+    assert at(out, "height")? == 145.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 27.0
+    assert at(out, "children/1/x")? == 12.0
+    assert at(out, "children/1/y")? == 92.0
+    assert at(out, "children/2/x")? == 82.0
+    assert at(out, "children/2/y")? == 12.0
+    assert at(out, "children/3/x")? == 82.0
+    assert at(out, "children/3/y")? == 72.0
+    assert at(out, "children/4/x")? == 142.0
+    assert at(out, "children/4/y")? == 15.333333333333334
+    assert at(out, "children/5/x")? == 192.0
+    assert at(out, "children/5/y")? == 35.333333333333336
+    assert at(out, "children/6/x")? == 82.0
+    assert at(out, "children/6/y")? == 113.0
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 42.0
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 119.66666666666667
+    assert at(out, "edges/8/sections/0/startPoint/y")? == 32.0
+    assert at(out, "edges/8/sections/0/endPoint/y")? == 32.0
+}
+
+test "layered keeps the order of positions with INTERACTIVE crossing minimization" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.crossingMinimization.strategy":"INTERACTIVE"},"children":[{"id":"a","width":30,"height":20,"y":200},{"id":"b","width":30,"height":30,"y":100},{"id":"c","width":30,"height":40,"y":0},{"id":"d","width":30,"height":20,"y":90},{"id":"e","width":30,"height":30,"y":150},{"id":"f","width":30,"height":40,"y":20},{"id":"g","width":30,"height":20,"y":10}],"edges":[{"id":"ag","sources":["a"],"targets":["g"]},{"id":"bf","sources":["b"],"targets":["f"]},{"id":"ce","sources":["c"],"targets":["e"]},{"id":"bg","sources":["b"],"targets":["g"]},{"id":"ad","sources":["a"],"targets":["d"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"cf","sources":["c"],"targets":["f"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"ac","sources":["a"],"targets":["c"]}]}"#)?)?
+    assert at(out, "width")? == 234.0
+    assert at(out, "height")? == 198.33333333333331
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 65.33333333333333
+    assert at(out, "children/1/x")? == 12.0
+    assert at(out, "children/1/y")? == 15.333333333333332
+    assert at(out, "children/2/x")? == 72.0
+    assert at(out, "children/2/y")? == 55.33333333333333
+    assert at(out, "children/3/x")? == 72.0
+    assert at(out, "children/3/y")? == 115.33333333333333
+    assert at(out, "children/4/x")? == 132.0
+    assert at(out, "children/4/y")? == 156.33333333333331
+    assert at(out, "children/5/x")? == 192.0
+    assert at(out, "children/5/y")? == 115.33333333333331
+    assert at(out, "children/6/x")? == 72.0
+    assert at(out, "children/6/y")? == 12.0
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 70.33333333333333
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 18.666666666666664
+    assert at(out, "edges/8/sections/0/startPoint/y")? == 75.33333333333333
+    assert at(out, "edges/8/sections/0/endPoint/y")? == 75.33333333333333
+}
+
+test "layered leaves the order of nodes alone without crossing minimization" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.crossingMinimization.strategy":"NONE"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40},{"id":"g","width":30,"height":20}],"edges":[{"id":"ag","sources":["a"],"targets":["g"]},{"id":"bf","sources":["b"],"targets":["f"]},{"id":"ce","sources":["c"],"targets":["e"]},{"id":"bg","sources":["b"],"targets":["g"]},{"id":"ad","sources":["a"],"targets":["d"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"cf","sources":["c"],"targets":["f"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"ac","sources":["a"],"targets":["c"]}]}"#)?)?
+    assert at(out, "width")? == 224.0
+    assert at(out, "height")? == 164.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 13.666666666666666
+    assert at(out, "children/1/x")? == 12.0
+    assert at(out, "children/1/y")? == 122.0
+    assert at(out, "children/2/x")? == 82.0
+    assert at(out, "children/2/y")? == 92.0
+    assert at(out, "children/3/x")? == 82.0
+    assert at(out, "children/3/y")? == 52.0
+    assert at(out, "children/4/x")? == 132.0
+    assert at(out, "children/4/y")? == 52.0
+    assert at(out, "children/5/x")? == 182.0
+    assert at(out, "children/5/y")? == 98.66666666666667
+    assert at(out, "children/6/x")? == 82.0
+    assert at(out, "children/6/y")? == 12.0
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 18.666666666666664
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 18.666666666666664
+    assert at(out, "edges/8/sections/0/startPoint/y")? == 28.666666666666664
+    assert at(out, "edges/8/sections/0/endPoint/y")? == 112.0
+}
+
+test "layered forces nodes into the order of the input" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.crossingMinimization.forceNodeModelOrder":true},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40},{"id":"g","width":30,"height":20}],"edges":[{"id":"ag","sources":["a"],"targets":["g"]},{"id":"bf","sources":["b"],"targets":["f"]},{"id":"ce","sources":["c"],"targets":["e"]},{"id":"bg","sources":["b"],"targets":["g"]},{"id":"ad","sources":["a"],"targets":["d"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"cf","sources":["c"],"targets":["f"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"ac","sources":["a"],"targets":["c"]}]}"#)?)?
+    assert at(out, "width")? == 214.0
+    assert at(out, "height")? == 157.33333333333331
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 27.0
+    assert at(out, "children/1/x")? == 12.0
+    assert at(out, "children/1/y")? == 115.33333333333333
+    assert at(out, "children/2/x")? == 72.0
+    assert at(out, "children/2/y")? == 12.0
+    assert at(out, "children/3/x")? == 72.0
+    assert at(out, "children/3/y")? == 72.0
+    assert at(out, "children/4/x")? == 122.0
+    assert at(out, "children/4/y")? == 62.0
+    assert at(out, "children/5/x")? == 172.0
+    assert at(out, "children/5/y")? == 57.0
+    assert at(out, "children/6/x")? == 72.0
+    assert at(out, "children/6/y")? == 112.0
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 42.0
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 118.66666666666667
+    assert at(out, "edges/8/sections/0/startPoint/y")? == 32.0
+    assert at(out, "edges/8/sections/0/endPoint/y")? == 32.0
+}
+
+test "layered starts from the order of the input with considerModelOrder" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.considerModelOrder.strategy":"NODES_AND_EDGES"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40},{"id":"g","width":30,"height":20}],"edges":[{"id":"ad","sources":["a"],"targets":["d"]},{"id":"ac","sources":["a"],"targets":["c"]},{"id":"ab","sources":["a"],"targets":["b"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"bf","sources":["b"],"targets":["f"]},{"id":"bg","sources":["b"],"targets":["g"]},{"id":"ce","sources":["c"],"targets":["e"]}]}"#)?)?
+    assert at(out, "width")? == 164.0
+    assert at(out, "height")? == 194.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 17.0
+    assert at(out, "children/1/x")? == 72.0
+    assert at(out, "children/1/y")? == 112.0
+    assert at(out, "children/2/x")? == 72.0
+    assert at(out, "children/2/y")? == 52.0
+    assert at(out, "children/3/x")? == 72.0
+    assert at(out, "children/3/y")? == 12.0
+    assert at(out, "children/4/x")? == 122.0
+    assert at(out, "children/4/y")? == 12.0
+    assert at(out, "children/5/x")? == 122.0
+    assert at(out, "children/5/y")? == 102.0
+    assert at(out, "children/6/x")? == 122.0
+    assert at(out, "children/6/y")? == 162.0
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 22.0
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 22.0
+    assert at(out, "edges/6/sections/0/startPoint/y")? == 72.0
+    assert at(out, "edges/6/sections/0/endPoint/y")? == 32.0
+}
+
+test "layered weighs the order of the input against crossings" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.considerModelOrder.strategy":"PREFER_NODES","elk.layered.considerModelOrder.crossingCounterNodeInfluence":2,"elk.layered.considerModelOrder.crossingCounterPortInfluence":1},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40},{"id":"g","width":30,"height":20}],"edges":[{"id":"ag","sources":["a"],"targets":["g"]},{"id":"bf","sources":["b"],"targets":["f"]},{"id":"ce","sources":["c"],"targets":["e"]},{"id":"bg","sources":["b"],"targets":["g"]},{"id":"ad","sources":["a"],"targets":["d"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"cf","sources":["c"],"targets":["f"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"ac","sources":["a"],"targets":["c"]}]}"#)?)?
+    assert at(out, "width")? == 214.0
+    assert at(out, "height")? == 157.33333333333331
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 27.0
+    assert at(out, "children/1/x")? == 12.0
+    assert at(out, "children/1/y")? == 115.33333333333333
+    assert at(out, "children/2/x")? == 72.0
+    assert at(out, "children/2/y")? == 12.0
+    assert at(out, "children/3/x")? == 72.0
+    assert at(out, "children/3/y")? == 72.0
+    assert at(out, "children/4/x")? == 122.0
+    assert at(out, "children/4/y")? == 62.0
+    assert at(out, "children/5/x")? == 172.0
+    assert at(out, "children/5/y")? == 57.0
+    assert at(out, "children/6/x")? == 72.0
+    assert at(out, "children/6/y")? == 112.0
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 42.0
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 118.66666666666667
+    assert at(out, "edges/8/sections/0/startPoint/y")? == 32.0
+    assert at(out, "edges/8/sections/0/endPoint/y")? == 32.0
+}
+
+test "layered orders components as in the input" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.considerModelOrder.components":"MODEL_ORDER"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40},{"id":"g","width":30,"height":20}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"bc","sources":["b"],"targets":["c"]},{"id":"bd","sources":["b"],"targets":["d"]},{"id":"bf","sources":["b"],"targets":["f"]},{"id":"bg","sources":["b"],"targets":["g"]}]}"#)?)?
+    assert at(out, "width")? == 224.0
+    assert at(out, "height")? == 204.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 31.0
+    assert at(out, "children/1/x")? == 62.0
+    assert at(out, "children/1/y")? == 26.0
+    assert at(out, "children/2/x")? == 132.0
+    assert at(out, "children/2/y")? == 112.0
+    assert at(out, "children/3/x")? == 132.0
+    assert at(out, "children/3/y")? == 172.0
+    assert at(out, "children/4/x")? == 182.0
+    assert at(out, "children/4/y")? == 12.0
+    assert at(out, "children/5/x")? == 132.0
+    assert at(out, "children/5/y")? == 12.0
+    assert at(out, "children/6/x")? == 132.0
+    assert at(out, "children/6/y")? == 72.0
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 41.0
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 41.0
+    assert at(out, "edges/4/sections/0/startPoint/y")? == 38.0
+    assert at(out, "edges/4/sections/0/endPoint/y")? == 82.0
+}
+
+test "layered refuses crossing minimization that does not suit nested graphs" {
+    assert failure(r#"{"id":"r","layoutOptions":{"elk.hierarchyHandling":"INCLUDE_CHILDREN","elk.layered.crossingMinimization.strategy":"MEDIAN_LAYER_SWEEP"},"children":[{"id":"a"},{"id":"b","children":[{"id":"c"},{"id":"d"}],"ports":[{"id":"p"},{"id":"q"}]}],"edges":[{"id":"1","sources":["a"],"targets":["p"]},{"id":"2","sources":["a"],"targets":["q"]},{"id":"3","sources":["p"],"targets":["c"]},{"id":"4","sources":["q"],"targets":["d"]}]}"#).contains("need the same strategy")
+    assert failure(r#"{"id":"r","layoutOptions":{"elk.layered.crossingMinimization.greedySwitchHierarchical.type":"TWO_SIDED","elk.layered.considerModelOrder.strategy":"NODES_AND_EDGES","elk.hierarchyHandling":"INCLUDE_CHILDREN"},"children":[{"id":"a"},{"id":"b","children":[{"id":"c"}],"ports":[{"id":"p"}]}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]}]}"#).contains("Greedy switching does not work")
+    assert failure(r#"{"id":"r","layoutOptions":{"elk.layered.crossingMinimization.strategy":"MEDIAN_LAYER_SWEEP","elk.hierarchyHandling":"INCLUDE_CHILDREN"},"children":[{"id":"a"},{"id":"b","layoutOptions":{"elk.layered.crossingMinimization.strategy":"MEDIAN_LAYER_SWEEP"},"children":[{"id":"c","layoutOptions":{"elk.layered.crossingMinimization.strategy":"MEDIAN_LAYER_SWEEP"},"children":[{"id":"d"}],"ports":[{"id":"p"}]}]}],"edges":[{"id":"da","sources":["d"],"targets":["a"]}]}"#).contains("Medians do not work")
+}

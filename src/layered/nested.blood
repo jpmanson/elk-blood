@@ -77,9 +77,24 @@ priv fn layout_nested(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { 
         }
     }
     order.reverse()
-    for k in order { prepare(mut a, mut levels[k], g)? }
-    minimize_crossings(mut a, mut levels, true)?
+    // Without sweeps, there is nothing that the graphs would have to do together.
+    let together = levels[0].settings.crossings == CROSSINGS_BY_SWEEPS || levels[0].settings.crossings == CROSSINGS_BY_MEDIANS
+    if together { for k in order { prepare(mut a, mut levels[k], g)? } }
+    for level in levels {
+        if level.settings.crossings != levels[0].settings.crossings {
+            fail elk.Error.InvalidGraph("Graphs that are laid out together need the same strategy for crossing minimization.")
+        }
+    }
+    if together { order_nodes(mut a, mut levels, true)? }
+    // Only the outermost graph has its nodes swapped.
+    levels[0].greedy = levels[0].settings.greedy_nested != GREEDY_SWITCH_OFF
+    levels[0].settings.one_sided = levels[0].settings.greedy_nested == GREEDY_SWITCH_ONE_SIDED
+    levels[0].settings.hierarchy = true
     for k in order {
+        if !together {
+            prepare(mut a, mut levels[k], g)?
+            if levels[k].settings.crossings == CROSSINGS_INTERACTIVE { order_by_position(mut a, mut levels[k]) }
+        }
         finish(mut a, mut levels[k], g)?
         fit_around(mut a, mut levels[k])
         turn_layout(mut a, mut levels[k].part, levels[k].settings.direction)
@@ -221,6 +236,7 @@ pub fn Links.add(mut l: Links, edge: EdgeId, segment: EdgeId, level: u64, leaves
 /// `createDummyEdge`.
 priv fn add_segment(mut a: Arena, edge: EdgeId, source: PortId, target: PortId) -> EdgeId {
     let part = a.add_edge(a.edges[edge.i].origin, source, target)
+    a.copy_order(edge, part)
     a.edges[part.i].priority_direction = a.edges[edge.i].priority_direction
     a.edges[part.i].priority_shortness = a.edges[edge.i].priority_shortness
     a.edges[part.i].priority_straightness = a.edges[edge.i].priority_straightness

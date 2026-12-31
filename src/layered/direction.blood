@@ -10,6 +10,7 @@ priv fn transform(mut a: Arena, part: Part, change: |elk.graph.Point, elk.graph.
     let dot = elk.graph.Point {}
     for node in part.nodes {
         a.nodes[node.i].at = change(a.nodes[node.i].at, a.nodes[node.i].size)
+        if a.nodes[node.i].wanted is .Some(at) { a.nodes[node.i].wanted = .Some(change(at, a.nodes[node.i].size)) }
         for edge in a.outgoing(node) {
             for k in 0..a.edges[edge.i].bends.len() {
                 a.edges[edge.i].bends[k] = change(a.edges[edge.i].bends[k], dot)

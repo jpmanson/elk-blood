@@ -4,7 +4,8 @@
 namespace elk.layered
 
 /// Moves the edges of northern and southern ports to dummy nodes.
-priv fn detach_lateral_ports(mut a: Arena, mut part: Part) {
+/// `ordered` tells that the ports follow the order of the input already.
+priv fn detach_lateral_ports(mut a: Arena, mut part: Part, ordered: bool) {
     for layer in 0..part.layers.len() {
         let all: Vec<NodeId> = []
         for node in part.layers[layer] {
@@ -12,9 +13,9 @@ priv fn detach_lateral_ports(mut a: Arena, mut part: Part) {
                 all.push(node)
                 continue
             }
-            if !a.nodes[node.i].freedom.fixes_order() { sort_lateral_ports(mut a, node) }
+            if !ordered && !a.nodes[node.i].freedom.fixes_order() { sort_lateral_ports(mut a, node) }
             a.nodes[node.i].unit = .Some(node)
-            let above = detach_side(mut a, node, .North, layer)
+            let above = detach_side(mut a, node, .North, layer, ordered)
             // The first dummy ends up next to the node.
             for k in 0..above.len() {
                 let dummy = above[above.len() - 1 - k]
@@ -22,7 +23,7 @@ priv fn detach_lateral_ports(mut a: Arena, mut part: Part) {
                 all.push(dummy)
             }
             all.push(node)
-            for dummy in detach_side(mut a, node, .South, layer) {
+            for dummy in detach_side(mut a, node, .South, layer, ordered) {
                 a.nodes[node.i].before.push(dummy)
                 all.push(dummy)
             }
@@ -63,8 +64,18 @@ priv fn flow_rank(port: Port) -> i64 {
 }
 
 /// `createDummyNodes`: one dummy for each connected port on the side.
-priv fn detach_side(mut a: Arena, node: NodeId, side: elk.options.PortSide, layer: u64) -> Vec<NodeId> {
+priv fn detach_side(mut a: Arena, node: NodeId, side: elk.options.PortSide, layer: u64, ordered: bool) -> Vec<NodeId> {
     let ports = a.ports_along(node, side)
+    if ordered {
+        // `modelOrderNorthSouthInputReversing`: turns the ports around that edges only leave.
+        let given = ports.clone()
+        ports = []
+        for k in 0..given.len() {
+            let port = given[given.len() - 1 - k]
+            if a.ports[port.i].incoming.is_empty() { ports.push(port) }
+        }
+        for port in given { if !a.ports[port.i].incoming.is_empty() { ports.push(port) } }
+    }
     let dummies: Vec<NodeId> = []
     for (enters, leaves) in [(true, false), (false, true), (true, true)] {
         for port in ports {

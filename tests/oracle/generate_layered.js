@@ -11,6 +11,7 @@
 // STRATEGIES=place adds those that place nodes within their layers instead.
 // ROUTING=polyline or splines draws most edges that way. It goes along with all of the above.
 // EXTRAS=1 adds options that merge edges, keep feedback edges on their side, group nodes or change layers afterwards.
+// ORDERING=1 adds options for the order of nodes and ports within layers, many of which follow the order of the input.
 // DENSE=1 prints equally sized, densely connected rows of nodes instead. Their edges often need split segments.
 const count = +(process.argv[2] ?? 1000);
 let state = +(process.argv[3] ?? 1);
@@ -41,6 +42,7 @@ const byPlace = process.env.STRATEGIES === 'place';
 const byOrder = process.env.STRATEGIES === 'order';
 const routing = process.env.ROUTING;
 const withExtras = !!process.env.EXTRAS;
+const withOrdering = !!process.env.ORDERING;
 const withLoops = !!process.env.LOOPS;
 const withEdgeLabels = !!process.env.EDGE_LABELS;
 const strategies = ['MEDIAN_LAYER', 'TAIL_LAYER', 'HEAD_LAYER', 'SPACE_EFFICIENT_LAYER', 'WIDEST_LAYER', 'CENTER_LAYER'];
@@ -176,6 +178,24 @@ function extraOptions(o) {
     if (chance(0.5)) o['elk.layered.highDegreeNodes.treeHeight'] = int(0, 4);
   }
 }
+/** Options for the order within layers. Graphs that are laid out together need the same `strategy`. */
+function orderingOptions(o, strategy, depth) {
+  const minimize = 'elk.layered.crossingMinimization.', consider = 'elk.layered.considerModelOrder.';
+  if (strategy) o[minimize + 'strategy'] = strategy;
+  if (chance(0.3)) o[minimize + 'greedySwitch.type'] = pick(['ONE_SIDED', 'ONE_SIDED', 'TWO_SIDED', 'OFF']);
+  if (chance(0.5)) o[minimize + 'greedySwitchHierarchical.type'] = pick(['ONE_SIDED', 'TWO_SIDED', 'TWO_SIDED', 'OFF']);
+  if (chance(0.2)) o[minimize + 'semiInteractive'] = chance(0.9);
+  // Only the outermost graph can follow the order of the input.
+  if (nested && depth && !chance(0.02)) return;
+  if (chance(0.25)) o[minimize + 'forceNodeModelOrder'] = chance(0.9);
+  if (chance(0.5)) o[consider + 'strategy'] = pick(['NONE', 'NODES_AND_EDGES', 'NODES_AND_EDGES', 'PREFER_EDGES', 'PREFER_NODES']);
+  if (chance(0.3)) o[consider + 'longEdgeStrategy'] = pick(['DUMMY_NODE_OVER', 'DUMMY_NODE_UNDER', 'EQUAL']);
+  if (chance(0.3)) o[consider + 'portModelOrder'] = chance(0.9);
+  if (chance(0.25)) o[consider + 'crossingCounterNodeInfluence'] = pick([0, 0.001, 0.5, 1, next()]);
+  if (chance(0.25)) o[consider + 'crossingCounterPortInfluence'] = pick([0, 0.001, 0.5, 1, next()]);
+  if (chance(0.4)) o[consider + 'components'] = pick(['NONE', 'INSIDE_PORT_SIDE_GROUPS', 'GROUP_MODEL_ORDER', 'MODEL_ORDER']);
+  if (chance(0.3)) o[consider + 'groupModelOrder.cmGroupOrderStrategy'] = pick(['ONLY_WITHIN_GROUP', 'MODEL_ORDER', 'ENFORCED']);
+}
 /** Strategies that follow the order of the nodes, or start from their positions. */
 function orderOptions(o) {
   const cycles = pick(['INTERACTIVE', 'MODEL_ORDER', 'MODEL_ORDER', 'GREEDY_MODEL_ORDER', 'SCC_CONNECTIVITY', 'SCC_NODE_TYPE', 'DFS_NODE_ORDER', 'BFS_NODE_ORDER', 'GREEDY', 'DEPTH_FIRST']);
@@ -211,8 +231,11 @@ function graph(n) {
   // elkjs does not finish with STRETCH_WIDTH if nodes have no size.
   const size = () => withStrategies ? Math.max(1, extent()) : extent();
   const ruled = withStrategies && chance(0.3);
+  const ordering = withOrdering && pick([null, null, 'LAYER_SWEEP', 'MEDIAN_LAYER_SWEEP', 'INTERACTIVE', 'NONE']);
+  const grouped = withOrdering && chance(0.3);
   function level(id, depth) {
     const own = options();
+    if (withOrdering) orderingOptions(own, ordering, depth);
     const direction = own['elk.direction'] ?? ((own['elk.aspectRatio'] ?? 1.6) >= 1 ? 'RIGHT' : 'DOWN');
     const portShare = withPorts ? pick([0.2, 0.6, 1]) : 0, sharing = pick([0, 0.3, 0.7]);
     const amount = depth ? int(1, 5) : int(1, largest);
@@ -232,6 +255,12 @@ function graph(n) {
         if (chance(0.3)) o['elk.layered.considerModelOrder.groupModelOrder.cycleBreakingId'] = int(0, 3);
         if (chance(0.03)) o['elk.layered.considerModelOrder.noModelOrder'] = true;
         child.x = int(0, 60) * 10; child.y = int(0, 300);
+      }
+      if (withOrdering) {
+        if (chance(0.4)) o['elk.position'] = `(${int(0, 300)}, ${int(0, 300)})`;
+        if (grouped) o['elk.layered.considerModelOrder.groupModelOrder.crossingMinimizationId'] = int(0, 3);
+        if (chance(0.03)) o['elk.layered.considerModelOrder.noModelOrder'] = true;
+        if (ordering === 'INTERACTIVE') { child.x = int(0, 60) * 10; child.y = int(0, 300); }
       }
       if (Object.keys(o).length) child.layoutOptions = o;
       if (withPorts && chance(0.2)) { child.x = int(-50, 200); child.y = next() * 200; }
@@ -267,6 +296,13 @@ function graph(n) {
       const o = {};
       if (priorities && chance(0.3)) o[`elk.layered.priority.${pick(['direction', 'shortness', 'straightness'])}`] = int(0, 5);
       if (chance(0.02)) o['elk.edge.thickness'] = int(0, 9);
+      if (withOrdering) {
+        if (grouped && chance(0.5)) o['elk.layered.considerModelOrder.groupModelOrder.crossingMinimizationId'] = int(0, 3);
+        if (ordering === 'INTERACTIVE' && chance(0.6)) {
+          const point = () => ({ x: int(0, 700), y: int(0, 300) });
+          edge.sections = [{ id: `s${n}_${ids++}`, startPoint: point(), endPoint: point(), bendPoints: Array.from({ length: int(0, 4) }, point) }];
+        }
+      }
       if (Object.keys(o).length) edge.layoutOptions = o;
       if (withEdgeLabels && chance(0.6)) addEdgeLabels(edge, p => `${p}${n}_${ids++}`);
       if (withEdgeLabels && chance(0.1)) edge.layoutOptions = { ...edge.layoutOptions, 'elk.edge.thickness': pick([-1, 0, 3, next() * 5]) };

@@ -172,17 +172,18 @@ priv fn is_inner(a: Arena, node: NodeId) -> bool {
 priv fn mark_conflicts(a: Arena, part: Part, mut around: Surroundings) {
     for i in 2..part.layers.len() {
         let layer = part.layers[i]
-        let from = 0u64
+        let from = 0i64
         let next = 0u64
         for k in 0..layer.len() {
             let inner = is_inner(a, layer[k])
             if !inner && k + 1 != layer.len() { continue }
-            let to = part.layers[i - 1].len() - 1
-            if inner { to = around.position[around.left[layer[k].i][0].node.i] }
+            // Without crossing minimization, a layer can be empty.
+            let to = part.layers[i - 1].len().to_i64() - 1
+            if inner { to = around.position[around.left[layer[k].i][0].node.i].to_i64() }
             while next <= k {
                 if !is_inner(a, layer[next]) {
                     for m in 0..around.left[layer[next].i].len() {
-                        let at = around.position[around.left[layer[next].i][m].node.i]
+                        let at = around.position[around.left[layer[next].i][m].node.i].to_i64()
                         if at < from || at > to {
                             let _ = around.marked.insert(around.left[layer[next].i][m].edge)
                         }

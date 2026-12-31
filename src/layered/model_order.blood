@@ -1,6 +1,7 @@
 /// Strategies for the first two phases that follow the order of the nodes in the input.
 namespace elk.layered
 
+priv const GROUPS_APART: u64 = 0
 priv const GROUPS_ENFORCED: u64 = 2
 
 /// `GroupModelOrderCalculator`: ranks nodes by where they are in the input, and before that by the layer they have to

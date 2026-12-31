@@ -34,7 +34,8 @@ priv struct Promotion {
     priv dummy_size: f64
 }
 
-priv fn promote_nodes(mut a: Arena, mut part: Part, settings: Settings) fails { elk.Error } {
+/// Changes the layers by the strategy chosen, and returns the numbers that ELK leaves them with.
+priv fn promote_nodes(mut a: Arena, mut part: Part, settings: Settings) -> Vec<i64> fails { elk.Error } {
     let layered = Vec.filled(a.nodes.len(), false)
     for layer in part.layers { for node in layer { layered[node.i] = true } }
     for layer in part.layers {
@@ -69,6 +70,7 @@ priv fn promote_nodes(mut a: Arena, mut part: Part, settings: Settings) fails { 
     for k in 0..p.nodes.len() { layers[p.now.height - p.now.layers[k]].push(p.nodes[k]) }
     part.layers = [layer.clone() for layer in layers if !layer.is_empty()]
     renumber_layers(mut a, part)
+    [p.now.height.to_i64() - k.to_i64() for k in 0..layers.len() if !layers[k].is_empty()]
 }
 
 /// `precalculateAndSetInformation`.
@@ -207,7 +209,7 @@ pub fn OrderedLayers.put(mut o: OrderedLayers, node: NodeId, layer: i64) {
 }
 
 /// `modelOrderNodePromotion`: moves nodes to the next layer in the given direction where their place in the input allows.
-priv fn promote_in_order(mut a: Arena, mut part: Part, forward: bool) fails { elk.Error } {
+priv fn promote_in_order(mut a: Arena, mut part: Part, forward: bool) -> Vec<i64> fails { elk.Error } {
     let o = OrderedLayers { layers: part.layers.clone(), first: 0, at: Vec.filled(a.nodes.len(), 0i64) }
     for k in 0..o.layers.len() {
         for node in o.layers[k] { o.at[node.i] = k.to_i64() }
@@ -253,6 +255,7 @@ priv fn promote_in_order(mut a: Arena, mut part: Part, forward: bool) fails { el
     }
     part.layers = [layer.clone() for layer in o.layers if !layer.is_empty()]
     renumber_layers(mut a, part)
+    [o.first + k.to_i64() for k in 0..o.layers.len() if !o.layers[k].is_empty()]
 }
 
 /// Whether the node may move to the next layer.

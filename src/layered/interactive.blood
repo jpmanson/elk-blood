@@ -128,3 +128,95 @@ priv fn layer_by_position(mut a: Arena, mut part: Part) {
     }
     set_layers(mut a, mut part, [layer.clone() for layer in rows.layers if !layer.is_empty()])
 }
+
+/// `SemiInteractiveCrossMinProcessor`: nodes with a position have to keep their order from top to bottom. Whether there
+/// are any.
+priv fn chain_by_position(mut a: Arena, part: Part) -> bool {
+    let found = false
+    for layer in part.layers {
+        let fixed = [n for n in layer if a.nodes[n.i].kind == .Normal && a.nodes[n.i].wanted.is_some()]
+        fixed.sort_by({ m, n => elk.util.order_nan_last(wanted_height(a, m), wanted_height(a, n)) })
+        for k in 1..fixed.len() { a.nodes[fixed[k - 1].i].before.push(fixed[k]) }
+        if !fixed.is_empty() { found = true }
+    }
+    found
+}
+
+priv fn wanted_height(a: Arena, node: NodeId) -> f64 { if a.nodes[node.i].wanted is .Some(at) { at.y } else { 0.0 } }
+
+/// `InteractiveCrossingMinimizer`: orders the nodes of each layer by the positions they already have, and long edges by
+/// their old routes.
+priv fn order_by_position(mut a: Arena, mut level: Level) {
+    let s = new_sweeper(a, .Centers)
+    s.add_layers(a, level, true)
+    let layers = level.part.layers.clone()
+    for l in 0..layers.len() {
+        let x = 0.0
+        let count = 0u64
+        for node in layers[l] {
+            if a.nodes[node.i].at.x > 0.0 {
+                x += a.nodes[node.i].at.x + a.nodes[node.i].size.x / 2.0
+                count += 1
+            }
+        }
+        if count > 0 { x /= count.to_f64() }
+        let heights: Vec<f64> = []
+        for node in layers[l] {
+            let y = old_height(mut a, node, x, level.settings)
+            if a.nodes[node.i].kind == .LongEdge { a.nodes[node.i].old_height = .Some(y) }
+            heights.push(y)
+        }
+        let order = elk.util.java_order(layers[l].len(), { p, q =>
+            let result = elk.util.order_nan_last(heights[p], heights[q])
+            if result != .Equal { return result }
+            if a.nodes[layers[l][p].i].before.contains(layers[l][q]) { return std.Ordering.Less }
+            if a.nodes[layers[l][q].i].before.contains(layers[l][p]) { std.Ordering.Greater } else { std.Ordering.Equal }
+        })
+        level.part.layers[l] = [layers[l][k] for k in order]
+        // The ports still follow the order that the nodes had before.
+        s.distribute_ports(mut a, 0, l, if l > 0 { .Some(l - 1) } else { .None }, true)
+    }
+}
+
+/// `getPos`: how high the node is at `x`.
+priv fn old_height(mut a: Arena, node: NodeId, x: f64, settings: Settings) -> f64 {
+    let own = a.nodes[node.i].at.y + if settings.by_corner { 0.0 } else { a.nodes[node.i].size.y / 2.0 }
+    if a.nodes[node.i].kind == .Lateral {
+        let .Some(origin) = a.ports[a.nodes[node.i].ports[0].i].stands_for else { return own }
+        let owner = a.nodes[a.ports[origin.i].node.i]
+        return match a.ports[origin.i].side { .North => owner.at.y, .South => owner.at.y + owner.size.y, _ => own }
+    }
+    if a.nodes[node.i].kind != .LongEdge { return own }
+    let .Some(edge) = a.nodes[node.i].cut else { return own }
+    let points: Vec<elk.graph.Point> = []
+    if a.edges[edge.i].route is .Some(route) { points = a.routes[route].clone() }
+    let reversed = a.edges[edge.i].reversed
+    if reversed { points.reverse() }
+    let above: Option<f64> = .None
+    if a.nodes[node.i].line_source is .Some(source) {
+        let at = absolute_anchor(a, source)
+        if x <= at.x { return at.y }
+        let rest = move points
+        points = [at]
+        for point in rest { points.push(point) }
+    }
+    if a.nodes[node.i].line_target is .Some(target) {
+        let at = absolute_anchor(a, target)
+        if at.x <= x { above = .Some(at.y) } else { points.push(at) }
+    }
+    // ELK extends the route of the edge itself, unless it had to turn it around first.
+    if !reversed { if a.edges[edge.i].route is .Some(route) { a.routes[route] = points.clone() } }
+    if above is .Some(y) { return y }
+    if points.len() < 2 { return own }
+    let k = 1u64
+    while points[k].x < x && k + 1 < points.len() { k += 1 }
+    let from = points[k - 1]
+    let to = points[k]
+    from.y + (x - from.x) / (to.x - from.x) * (to.y - from.y)
+}
+
+priv fn absolute_anchor(a: Arena, port: PortId) -> elk.graph.Point {
+    let p = a.ports[port.i]
+    let node = a.nodes[p.node.i]
+    elk.graph.Point { x: node.at.x + p.at.x + p.anchor.x, y: node.at.y + p.at.y + p.anchor.y }
+}

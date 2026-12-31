@@ -1,0 +1,550 @@
+/// `SortByInputModelProcessor` and its comparators: puts nodes and ports in the order of the input before crossings are
+/// minimized, and counts how many are out of order afterwards.
+namespace elk.layered
+
+/// What earlier comparisons said about pairs of nodes or ports, given by their indices, and what follows from it.
+pub struct Relations {
+    priv bigger: Map<u64, Set<u64>>
+    priv smaller: Map<u64, Set<u64>>
+}
+
+pub fn Relations.new() -> Relations { Relations { bigger: Map.new(), smaller: Map.new() } }
+
+/// 1 or -1 if it is already known which of them comes later, and 0 if not.
+pub fn Relations.known(r: Relations, one: u64, other: u64) -> i64 {
+    if holds(r.bigger, one, other) { return 1 }
+    if holds(r.bigger, other, one) || holds(r.smaller, one, other) { return -1 }
+    if holds(r.smaller, other, one) { 1 } else { 0 }
+}
+
+priv fn holds(sets: Map<u64, Set<u64>>, key: u64, item: u64) -> bool {
+    if sets.get_view(key) is .Some(found) { found.contains(item) } else { false }
+}
+
+priv fn relate_to(mut sets: Map<u64, Set<u64>>, key: u64, items: Vec<u64>) {
+    let found = sets.lookup(key) ?? Set.new()
+    for item in items { let _ = found.insert(item) }
+    sets.insert(key, move found)
+}
+
+priv fn related(sets: Map<u64, Set<u64>>, key: u64) -> Vec<u64> {
+    if sets.get_view(key) is .Some(found) { [item for item in found.items_view()] } else { [] }
+}
+
+/// `updateBiggerAndSmallerAssociations`.
+pub fn Relations.learn(mut r: Relations, bigger: u64, smaller: u64) {
+    relate_to(mut r.bigger, bigger, [smaller])
+    relate_to(mut r.smaller, smaller, [bigger])
+    for below in related(r.bigger, smaller) {
+        relate_to(mut r.bigger, bigger, [below])
+        relate_to(mut r.smaller, below, [bigger])
+        relate_to(mut r.smaller, below, related(r.smaller, bigger))
+    }
+    for above in related(r.smaller, bigger) {
+        relate_to(mut r.smaller, smaller, [above])
+        relate_to(mut r.bigger, above, [smaller])
+        relate_to(mut r.bigger, above, related(r.bigger, smaller))
+    }
+}
+
+/// `ModelOrderNodeComparator`, and what `ModelOrderPortComparator` shares with it.
+pub struct ByInput {
+    priv strategy: u64
+    /// Where nodes go that no edge leads to.
+    priv long_edges: i64
+    priv ports: bool
+    priv groups: Groups
+    /// `beforePorts`: whether the ports of the layer are still to be sorted.
+    priv before_ports: bool
+    /// The nodes of the layer before.
+    priv previous: Vec<NodeId>
+    /// `Layer.id`, which ELK sets one layer at a time.
+    priv ids: Vec<i64>
+    priv relations: Relations
+    /// Whether a comparison came upon something without a place in the input, where ELK stops.
+    priv failed: bool
+}
+
+/// `CMGroupModelOrderCalculator`: groups that keep their order come one after the other.
+pub struct Groups {
+    priv enforced: Option<Vec<i64>>
+    priv nodes: i64
+}
+
+pub fn Groups.new(settings: Settings) -> Groups {
+    Groups { enforced: if settings.sweep_group_order == GROUPS_ENFORCED { .Some(settings.enforced_groups.clone()) } else { .None }, nodes: settings.ordered_nodes }
+}
+
+/// The rank of something in `group` compared to something in `other`.
+pub fn Groups.rank(g: Groups, order: i64, group: i64, other: i64, size: i64) -> i64 {
+    if g.enforced is .Some(groups) { if groups.contains(group) && groups.contains(other) { return size * group + order } }
+    order
+}
+
+/// Whether the first node comes after the second one, before it, or neither, by their places in the input alone.
+pub fn Groups.compare_nodes(g: Groups, m: Node, n: Node) -> Option<i64> {
+    let .Some(first) = m.order else { return .None }
+    let .Some(second) = n.order else { return .None }
+    .Some(sign_of(g.rank(first, m.sweep_group, n.sweep_group, g.nodes) - g.rank(second, n.sweep_group, m.sweep_group, g.nodes)))
+}
+
+priv fn sign_of(x: i64) -> i64 { if x > 0 { 1 } else if x < 0 { -1 } else { 0 } }
+
+pub fn ByInput.new(settings: Settings, previous: Vec<NodeId>, ids: Vec<i64>, before_ports: bool) -> ByInput {
+    ByInput {
+        strategy: settings.ordering, long_edges: settings.long_edge_order, ports: settings.port_order, groups: Groups.new(settings), before_ports
+        previous: previous.clone(), ids: ids.clone(), relations: Relations.new(), failed: false
+    }
+}
+
+priv fn first_entry(a: Arena, node: NodeId) -> Option<EdgeId> {
+    for port in a.nodes[node.i].ports { if !a.ports[port.i].incoming.is_empty() { return .Some(a.ports[port.i].incoming[0]) } }
+    .None
+}
+
+priv fn first_exit(a: Arena, node: NodeId) -> Option<EdgeId> {
+    for port in a.nodes[node.i].ports { if !a.ports[port.i].outgoing.is_empty() { return .Some(a.ports[port.i].outgoing[0]) } }
+    .None
+}
+
+/// Says that the first one comes later, or the second one.
+pub fn ByInput.decide(mut c: ByInput, one: u64, other: u64, later: bool) -> i64 {
+    if later { c.relations.learn(one, other) } else { c.relations.learn(other, one) }
+    if later { 1 } else { -1 }
+}
+
+/// Where the node's first edge comes from, if that is in the layer before.
+pub fn ByInput.source_before(c: ByInput, a: Arena, node: NodeId) -> Option<PortId> {
+    for port in a.nodes[node.i].ports {
+        if a.ports[port.i].incoming.is_empty() { continue }
+        let source = a.edges[a.ports[port.i].incoming[0].i].source
+        if c.ids[a.nodes[a.ports[source.i].node.i].layer] == c.ids[a.nodes[node.i].layer] - 1 { return .Some(source) }
+    }
+    .None
+}
+
+/// `getModelOrderFromConnectedEdges`.
+pub fn ByInput.order_of_edges(mut c: ByInput, a: Arena, node: NodeId) -> i64 {
+    let .Some(edge) = first_entry(a, node) else { return c.long_edges }
+    if a.edges[edge.i].order is .Some(order) { return order }
+    c.failed = true
+    0
+}
+
+/// `compare`: positive if `m` comes later. `layers` are those of the graph.
+pub fn ByInput.compare_nodes(mut c: ByInput, a: Arena, layers: Vec<Vec<NodeId>>, m: NodeId, n: NodeId) -> i64 {
+    let known = c.relations.known(m.i, n.i)
+    if known != 0 { return known }
+    let by_place = c.groups.compare_nodes(a.nodes[m.i], a.nodes[n.i])
+    if c.strategy == ORDER_BY_EDGES || by_place.is_none() {
+        let from = c.source_before(a, m)
+        let other = c.source_before(a, n)
+        if from is .Some(p) {
+            if other is .Some(q) {
+                let first = a.ports[p.i].node
+                let second = a.ports[q.i].node
+                if first == second {
+                    for port in a.nodes[first.i].ports {
+                        if port == p { return c.decide(m.i, n.i, false) }
+                        if port == q { return c.decide(m.i, n.i, true) }
+                    }
+                }
+                for node in c.previous.clone() {
+                    if node == first { return c.decide(m.i, n.i, false) }
+                    if node == second { return c.decide(m.i, n.i, true) }
+                }
+            }
+        }
+        if from.is_none() || other.is_none() {
+            let result = c.compare_dummies(a, layers, m, n)
+            if result != 0 { return c.decide(m.i, n.i, result > 0) }
+            if from.is_some() != other.is_some() && by_place.is_none() {
+                let above = c.order_of_edges(a, m)
+                let below = c.order_of_edges(a, n)
+                return c.decide(m.i, n.i, above > below)
+            }
+        }
+    }
+    c.decide(m.i, n.i, if by_place is .Some(order) { order > 0 } else { false })
+}
+
+/// The ports at the far ends of a dummy node's edges.
+pub fn ByInput.ends(mut c: ByInput, a: Arena, dummy: NodeId) -> (PortId, PortId) {
+    if first_entry(a, dummy) is .Some(entry) {
+        if first_exit(a, dummy) is .Some(exit) { return (a.edges[entry.i].source, a.edges[exit.i].target) }
+    }
+    c.failed = true
+    (PortId { i: 0 }, PortId { i: 0 })
+}
+
+/// `handleHelperDummyNodes`: dummy nodes of edges that stay in their layer go next to the node that the edge is at.
+pub fn ByInput.compare_dummies(mut c: ByInput, a: Arena, layers: Vec<Vec<NodeId>>, m: NodeId, n: NodeId) -> i64 {
+    let kinds = (a.nodes[m.i].kind, a.nodes[n.i].kind)
+    if c.failed { return 0 }
+    match kinds {
+        (.LongEdge, .Normal) | (.Normal, .LongEdge) => {
+            let first = kinds.0 == .LongEdge
+            let (dummy, normal) = if first { (m, n) } else { (n, m) }
+            let ends = c.ends(a, dummy)
+            if c.failed { return 0 }
+            let source = a.ports[ends.0.i].node
+            let target = a.ports[ends.1.i].node
+            let here = c.ids[a.nodes[m.i].layer]
+            if c.ids[a.nodes[source.i].layer] != here && c.ids[a.nodes[target.i].layer] != here { return 0 }
+            if source == normal || target == normal { return c.decide(m.i, n.i, first) }
+            if first { c.compare_nodes(a, layers, source, n) } else { c.compare_nodes(a, layers, m, source) }
+        }
+        (.LongEdge, .LongEdge) => {
+            let above = c.ends(a, m)
+            let below = c.ends(a, n)
+            if c.failed { return 0 }
+            let (one, one_enters, one_leaves) = c.anchor_in_layer(a, m, above)
+            let (other, other_enters, other_leaves) = c.anchor_in_layer(a, n, below)
+            if one == other {
+                if c.before_ports {
+                    if one_enters && other_enters {
+                        let ports = PortsByInput.new(c, .None, false)
+                        let later = ports.compare(a, layers, above.0, below.0) > 0
+                        if ports.failed { c.failed = true }
+                        // ELK remembers the opposite of what it answers here and in the next two cases.
+                        let _ = c.decide(m.i, n.i, !later)
+                        return if later { 1 } else { -1 }
+                    }
+                    if one_enters && other_leaves {
+                        let _ = c.decide(m.i, n.i, false)
+                        return 1
+                    }
+                    if one_leaves && other_enters {
+                        let _ = c.decide(m.i, n.i, true)
+                        return -1
+                    }
+                    if one_leaves && other_leaves { return 0 }
+                } else {
+                    for port in a.nodes[one.i].ports {
+                        if port == above.0 { return c.decide(m.i, n.i, false) }
+                        if port == below.0 { return c.decide(m.i, n.i, true) }
+                    }
+                }
+            }
+            c.compare_nodes(a, layers, one, other)
+        }
+        _ => 0
+    }
+}
+
+/// The node of its layer that a dummy node belongs to, if any, and whether the edge starts or ends there.
+pub fn ByInput.anchor_in_layer(c: ByInput, a: Arena, dummy: NodeId, ends: (PortId, PortId)) -> (NodeId, bool, bool) {
+    let here = c.ids[a.nodes[dummy.i].layer]
+    let source = a.ports[ends.0.i].node
+    let target = a.ports[ends.1.i].node
+    if c.ids[a.nodes[source.i].layer] == here { return (source, true, false) }
+    if c.ids[a.nodes[target.i].layer] == here { return (target, false, true) }
+    (dummy, false, false)
+}
+
+/// `ModelOrderPortComparator`.
+pub struct PortsByInput {
+    priv strategy: u64
+    priv ports: bool
+    priv groups: Groups
+    /// The first edge to each node that edges from here lead to, if that counts.
+    priv first_edges: Option<Vec<(NodeId, i64)>>
+    priv previous: Vec<NodeId>
+    priv ids: Vec<i64>
+    priv relations: Relations
+    priv failed: bool
+}
+
+pub fn PortsByInput.new(c: ByInput, first_edges: Option<Vec<(NodeId, i64)>>, ports: bool) -> PortsByInput {
+    PortsByInput { strategy: c.strategy, ports, groups: c.groups.clone(), first_edges: first_edges.clone(), previous: c.previous.clone(), ids: c.ids.clone(), relations: Relations.new(), failed: false }
+}
+
+/// Says that the first port comes later, or the second one, unless the side is `turned`.
+pub fn PortsByInput.decide(mut c: PortsByInput, p: PortId, q: PortId, later: bool, turned: bool) -> i64 {
+    if later != turned { c.relations.learn(p.i, q.i) } else { c.relations.learn(q.i, p.i) }
+    if later != turned { 1 } else { -1 }
+}
+
+/// `checkReferenceLayer`: positive if `n` comes first, and 0 if neither is there.
+priv fn order_within(layer: Vec<NodeId>, m: NodeId, n: NodeId) -> i64 {
+    for node in layer {
+        if node == m { return -1 }
+        if node == n { return 1 }
+    }
+    0
+}
+
+/// `checkPortModelOrder`.
+pub fn PortsByInput.compare_places(c: PortsByInput, a: Arena, p: PortId, q: PortId) -> i64 {
+    let .Some(first) = a.ports[p.i].order else { return 0 }
+    let .Some(second) = a.ports[q.i].order else { return 0 }
+    let one = a.ports[p.i].sweep_group
+    let other = a.ports[q.i].sweep_group
+    let size = a.nodes[a.ports[p.i].node.i].ports.len().to_i64()
+    sign_of(c.groups.rank(first, one, other, size) - c.groups.rank(second, other, one, size))
+}
+
+/// `compare`: positive if `p` comes later.
+pub fn PortsByInput.compare(mut c: PortsByInput, a: Arena, layers: Vec<Vec<NodeId>>, p: PortId, q: PortId) -> i64 {
+    let known = c.relations.known(p.i, q.i)
+    if known != 0 { return known }
+    let port = a.ports[p.i]
+    let other = a.ports[q.i]
+    let side = port.side
+    if side != other.side { return c.decide(p, q, side_rank(side) > side_rank(other.side), false) }
+    let turned = false
+    if !port.incoming.is_empty() && !other.incoming.is_empty() {
+        if side == .West || side == .North || side == .South { turned = true }
+        let from = a.edges[port.incoming[0].i].source
+        let other_from = a.edges[other.incoming[0].i].source
+        let first = a.ports[from.i].node
+        let second = a.ports[other_from.i].node
+        if first == second {
+            for near in a.nodes[first.i].ports {
+                if near == from { return c.decide(p, q, false, turned) }
+                if near == other_from { return c.decide(p, q, true, turned) }
+            }
+        }
+        let layer = a.nodes[first.i].layer
+        if a.nodes[first.i].kind == .LongEdge && a.nodes[second.i].kind == .LongEdge && c.ids[layer] == c.ids[a.nodes[second.i].layer] && c.ids[layer] == c.ids[a.nodes[port.node.i].layer] {
+            let order = order_within(layers[layer], first, second)
+            if order != 0 {
+                if side == .East { turned = !turned }
+                return c.decide(p, q, order > 0, turned)
+            }
+        }
+        let order = order_within(c.previous, first, second)
+        if order != 0 { return c.decide(p, q, order > 0, turned) }
+        if c.ports {
+            let places = c.compare_places(a, p, q)
+            if places != 0 { return c.decide(p, q, places > 0, turned) }
+        }
+    }
+    if !port.outgoing.is_empty() && !other.outgoing.is_empty() {
+        if side == .West || side == .South { turned = !turned }
+        if c.strategy == ORDER_BY_NODES {
+            if port.far_node is .Some(first) {
+                if other.far_node is .Some(second) {
+                    if c.groups.compare_nodes(a.nodes[first.i], a.nodes[second.i]) is .Some(order) { return c.decide(p, q, order > 0, turned) }
+                }
+            }
+        }
+        if c.ports {
+            let places = c.compare_places(a, p, q)
+            if places != 0 { return c.decide(p, q, places > 0, turned) }
+        }
+        let above = c.rank_edge(a, p, q)
+        let below = c.rank_edge(a, q, p)
+        if port.far_node.is_none() || port.far_node != other.far_node {
+            if c.first_edges is .Some(edges) {
+                above = first_edge_to(edges, port.far_node) ?? above
+                below = first_edge_to(edges, other.far_node) ?? below
+            }
+        }
+        return c.decide(p, q, above > below, turned)
+    }
+    if !port.incoming.is_empty() && !other.outgoing.is_empty() {
+        let _ = c.decide(p, q, true, turned)
+        return 1
+    }
+    if !port.outgoing.is_empty() && !other.incoming.is_empty() {
+        let _ = c.decide(p, q, false, turned)
+        return -1
+    }
+    if port.order.is_some() && other.order.is_some() {
+        if side == .West || side == .South { turned = !turned }
+        return c.decide(p, q, c.compare_places(a, p, q) > 0, turned)
+    }
+    c.decide(p, q, false, turned)
+}
+
+priv fn first_edge_to(edges: Vec<(NodeId, i64)>, node: Option<NodeId>) -> Option<i64> {
+    for (target, order) in edges { if node == .Some(target) { return .Some(order) } }
+    .None
+}
+
+/// The rank of the first edge that leaves from `p`, compared to that from `q`.
+pub fn PortsByInput.rank_edge(c: PortsByInput, a: Arena, p: PortId, q: PortId) -> i64 {
+    let edge = a.edges[a.ports[p.i].outgoing[0].i]
+    let .Some(order) = edge.order else { return 0 }
+    let other = a.edges[a.ports[q.i].outgoing[0].i]
+    c.groups.rank(order, edge.sweep_group, other.sweep_group, degree(a, p).to_i64())
+}
+
+/// `longEdgeTargetNodePreprocessing`: finds the nodes that edges from here end at, once per node.
+priv fn note_targets(mut a: Arena, node: NodeId) fails { elk.Error } {
+    if a.nodes[node.i].first_edges.is_some() { return }
+    let first_edges: Vec<(NodeId, i64)> = []
+    for port in a.nodes[node.i].ports.clone() {
+        if a.ports[port.i].outgoing.is_empty() { continue }
+        let edge = a.ports[port.i].outgoing[0]
+        a.ports[port.i].far_node = far_target(a, edge)
+        let .Some(target) = a.ports[port.i].far_node else { continue }
+        if a.edges[edge.i].reversed { continue }
+        let .Some(order) = a.edges[edge.i].order else { return fail_unordered()? }
+        let known = false
+        for k in 0..first_edges.len() {
+            if first_edges[k].0 == target {
+                known = true
+                if order < first_edges[k].1 { first_edges[k] = (target, order) }
+            }
+        }
+        if !known { first_edges.push((target, order)) }
+    }
+    a.nodes[node.i].first_edges = .Some(move first_edges)
+}
+
+priv fn fail_unordered() fails { elk.Error } {
+    fail elk.Error.InvalidGraph("An edge has no place in the order of the input. Do not consider that order for this graph.")
+}
+
+/// `getTargetNode`.
+priv fn far_target(a: Arena, first: EdgeId) -> Option<NodeId> {
+    let edge = first
+    while true {
+        let node = a.target_node(edge)
+        if a.nodes[node.i].line_target is .Some(end) { return .Some(a.ports[end.i].node) }
+        if a.nodes[node.i].kind == .Normal { return .Some(node) }
+        let .Some(next) = first_exit(a, node) else { return .None }
+        edge = next
+    }
+    .None
+}
+
+/// `SortByInputModelProcessor`. `ids` are the numbers of the layers so far.
+priv fn sort_by_input(mut a: Arena, mut part: Part, settings: Settings, move ids: Vec<i64>) fails { elk.Error } {
+    for k in 0..part.layers.len() {
+        ids[k] = k.to_i64()
+        let before = if k == 0 { 0 } else { k - 1 }
+        sort_layer_by_input(a, mut part.layers, k, ByInput.new(settings, part.layers[before], ids, true))?
+        let previous = part.layers[before].clone()
+        for node in part.layers[k].clone() {
+            if a.nodes[node.i].freedom == .OrderFixed || a.nodes[node.i].freedom == .PositionFixed { continue }
+            note_targets(mut a, node)?
+            let nodes = ByInput.new(settings, previous, ids, false)
+            let order = PortsByInput.new(nodes, a.nodes[node.i].first_edges.clone(), settings.port_order)
+            let ports = a.nodes[node.i].ports.clone()
+            sort_ports_by_input(mut ports, a, part.layers, mut order)
+            if order.failed { fail_unordered()? }
+            a.nodes[node.i].ports = move ports
+        }
+        // With the first layer, ELK compares it to itself, in the order that it had before.
+        sort_layer_by_input(a, mut part.layers, k, ByInput.new(settings, part.layers[before], ids, false))?
+    }
+}
+
+/// `insertionSort`. Comparisons see the layer as it is on the way.
+priv fn sort_layer_by_input(a: Arena, mut layers: Vec<Vec<NodeId>>, k: u64, move order: ByInput) fails { elk.Error } {
+    for i in 1..layers[k].len() {
+        let node = layers[k][i]
+        let j = i
+        while j > 0 && order.compare_nodes(a, layers, layers[k][j - 1], node) > 0 {
+            layers[k][j] = layers[k][j - 1]
+            j -= 1
+        }
+        layers[k][j] = node
+    }
+    if order.failed { fail_unordered()? }
+}
+
+/// The same as `elk.util.java_order`, for a comparison that remembers its answers.
+priv fn sort_ports_by_input(mut ports: Vec<PortId>, a: Arena, layers: Vec<Vec<NodeId>>, mut order: PortsByInput) {
+    if ports.len() < 7 {
+        for i in 1..ports.len() {
+            let j = i
+            while j > 0 && order.compare(a, layers, ports[j - 1], ports[j]) > 0 {
+                ports.swap(j - 1, j)
+                j -= 1
+            }
+        }
+        return
+    }
+    let middle = ports.len() / 2
+    let low = [ports[k] for k in 0..middle]
+    let high = [ports[k] for k in middle..ports.len()]
+    sort_ports_by_input(mut low, a, layers, mut order)
+    sort_ports_by_input(mut high, a, layers, mut order)
+    let sorted = order.compare(a, layers, low[middle - 1], high[0]) <= 0
+    let i = 0u64
+    let j = 0u64
+    for k in 0..ports.len() {
+        if j >= high.len() || (i < low.len() && (sorted || order.compare(a, layers, low[i], high[j]) <= 0)) {
+            ports[k] = low[i]
+            i += 1
+        } else {
+            ports[k] = high[j]
+            j += 1
+        }
+    }
+}
+
+/// `countModelOrderNodeChanges`: pairs of nodes in the same layer that are out of order. `given` are the layers as they
+/// were before the sweeps.
+priv fn count_nodes_out_of_order(a: Arena, layers: Vec<Vec<NodeId>>, given: Vec<Vec<NodeId>>, settings: Settings) -> u64 fails { elk.Error } {
+    let ids: Vec<i64> = [k.to_i64() for k in 0..layers.len()]
+    let total = 0u64
+    for k in 0..layers.len() {
+        let order = ByInput.new(settings, layers[if k == 0 { 0 } else { k - 1 }], ids, false)
+        order.long_edges = 0
+        for i in 0..layers[k].len() {
+            if a.nodes[layers[k][i].i].order.is_none() { continue }
+            for j in i + 1..layers[k].len() {
+                if a.nodes[layers[k][j].i].order.is_none() { continue }
+                if order.compare_nodes(a, given, layers[k][i], layers[k][j]) > 0 { total += 1 }
+            }
+        }
+        if order.failed { fail_unordered()? }
+    }
+    total
+}
+
+/// `countModelOrderPortChanges`: the same for the ports of each node.
+priv fn count_ports_out_of_order(a: Arena, layers: Vec<Vec<NodeId>>, given: Vec<Vec<NodeId>>, settings: Settings) -> u64 fails { elk.Error } {
+    let ids: Vec<i64> = [k.to_i64() for k in 0..layers.len()]
+    let total = 0u64
+    for k in 0..layers.len() {
+        let nodes = ByInput.new(settings, layers[if k == 0 { 0 } else { k - 1 }], ids, false)
+        for node in layers[k] {
+            let order = PortsByInput.new(nodes, a.nodes[node.i].first_edges.clone(), settings.port_order)
+            let ports = a.nodes[node.i].ports.clone()
+            for i in 0..ports.len() {
+                for j in i + 1..ports.len() { if order.compare(a, given, ports[i], ports[j]) > 0 { total += 1 } }
+            }
+            if order.failed { fail_unordered()? }
+        }
+    }
+    total
+}
+
+/// `ModelOrderBarycenterHeuristic`: sorts by `centers`, but nodes of the input keep their order.
+priv fn force_layer_order(a: Arena, mut layer: Vec<NodeId>, centers: Vec<f64>, settings: Settings) {
+    let groups = Groups.new(settings)
+    let relations = Relations.new()
+    for i in 1..layer.len() {
+        let node = layer[i]
+        let j = i
+        while j > 0 && compare_forced(a, mut relations, groups, centers, layer[j - 1], node, settings) > 0 {
+            layer[j] = layer[j - 1]
+            j -= 1
+        }
+        layer[j] = node
+    }
+}
+
+priv fn compare_forced(a: Arena, mut relations: Relations, groups: Groups, centers: Vec<f64>, m: NodeId, n: NodeId, settings: Settings) -> i64 {
+    for node in [m, n] {
+        let rule = a.nodes[node.i].placed()
+        if rule == .Before || rule == .After { return 0 }
+    }
+    let known = relations.known(m.i, n.i)
+    if known != 0 { return known }
+    let order = groups.compare_nodes(a.nodes[m.i], a.nodes[n.i]) ?? 0
+    if settings.sweep_group_order == GROUPS_APART && a.nodes[m.i].sweep_group != a.nodes[n.i].sweep_group { order = 0 }
+    if order == 0 {
+        order = match elk.util.order(centers[m.i], centers[n.i]) { .Less => -1, .Greater => 1, .Equal => 0 }
+    }
+    // ELK remembers these pairs the wrong way around, and so answers differently from the second time on.
+    if order < 0 { relations.learn(m.i, n.i) }
+    if order > 0 { relations.learn(n.i, m.i) }
+    order
+}

@@ -25,7 +25,8 @@ priv fn connected_components(a: Arena, nodes: Vec<NodeId>) -> Vec<Vec<NodeId>> {
 @derive(Copy) priv struct Rank { priv index: u64, priv priority: i64, priv area: f64 }
 
 /// `SimpleRowGraphPlacer`: one graph out of all the parts.
-priv fn combine(mut a: Arena, move parts: Vec<Part>, settings: Settings) -> Part {
+/// With `by_side` it is a `ModelOrderRowGraphPlacer`, which starts rows and leaves room for the edges to outer ports.
+priv fn combine(mut a: Arena, move parts: Vec<Part>, settings: Settings, by_side: bool) -> Part {
     let whole = Part.new([])
     if parts.is_empty() { return whole }
     if parts.len() == 1 {
@@ -45,24 +46,33 @@ priv fn combine(mut a: Arena, move parts: Vec<Part>, settings: Settings) -> Part
         area += size.x * size.y
     }
     row_width = elk.util.java_max(row_width, area.sqrt() * settings.aspect)
-    ranks.sort_by({ r, s =>
-        if r.priority != s.priority { s.priority.cmp(r.priority) } else { elk.util.order_nan_last(r.area, s.area) }
-    })
+    if settings.component_order == COMPONENTS_BY_SIZE {
+        ranks.sort_by({ r, s =>
+            if r.priority != s.priority { s.priority.cmp(r.priority) } else { elk.util.order_nan_last(r.area, s.area) }
+        })
+    }
 
     let at = elk.graph.Point {}
     let highest = 0.0
     let broadest = settings.components
+    let start = 0.0
+    let before = 0u64
     for rank in ranks {
         let size = parts[rank.index].size
-        if at.x + size.x > row_width {
-            at.x = 0.0
+        let sides = if by_side { parts[rank.index].sides } else { 0 }
+        let north = sides & 1 != 0
+        if (at.x + size.x > row_width && !north) || before & 2 != 0 || sides & 8 != 0 {
+            at.x = start
             at.y += highest + settings.components
             highest = 0.0
         }
+        if north { at.x = broadest + settings.components }
         move_part(mut a, parts[rank.index], shifted(at, parts[rank.index].offset), mut whole)
         broadest = elk.util.java_max(broadest, at.x + size.x)
+        if sides & 4 != 0 { start = elk.util.java_max(start, at.x + size.x + settings.components) }
         highest = elk.util.java_max(highest, size.y)
         at.x += size.x + settings.components
+        before = sides
     }
     whole.size = elk.graph.Point { x: broadest, y: at.y + highest }
     whole
@@ -112,6 +122,28 @@ priv fn conflicts(s: u64) -> Vec<u64> {
     }
 }
 
+/// `ModelOrderComponentGroup.MODEL_ORDER_CONSTRAINTS`: the same for components that would otherwise change places.
+priv fn conflicts_in_order(s: u64) -> Vec<u64> {
+    match s {
+        0 => [2, 4, 6, 7, 12, 14]
+        1 => [0, 2, 3, 4, 6, 7, 8, 10, 12, 13, 14]
+        2 => [4, 6, 12, 13, 14]
+        3 => [0, 2, 3, 4, 6, 7, 8, 10, 12, 13, 14, 15]
+        4 => [6, 7, 13]
+        5 => [0, 1, 2, 4, 6, 7, 12, 14]
+        6 => [6]
+        7 => [4, 6, 12]
+        8 => [0, 2, 3, 4, 6, 7, 10, 12, 14]
+        9 => [0, 1, 2, 3, 4, 6, 7, 8, 10, 12, 14, 15]
+        10 => [0, 2, 4, 6, 8, 12, 14]
+        11 => [0, 2, 4, 6, 8, 10, 12, 14]
+        12 => [4, 6, 10]
+        13 => [0, 2, 3, 4, 6, 10]
+        14 => [6]
+        _ => [6, 12]
+    }
+}
+
 /// The sides of the graph that the component has ports on: 1 for north, 2 for east, 4 for south and 8 for west.
 priv fn sides_of(a: Arena, part: Part) -> u64 {
     let all = 0u64
@@ -123,18 +155,38 @@ priv fn sides_of(a: Arena, part: Part) -> u64 {
 }
 
 /// `ComponentGroupGraphPlacer`: puts components next to the sides of the graph that they have ports on. Those
-/// that would be in each other's way go to different groups, which are placed diagonally.
+/// that would be in each other's way go to different groups, which are placed diagonally. If components keep the order of
+/// the input, `ComponentGroupModelOrderGraphPlacer` fills one group after the other instead.
 priv fn combine_by_side(mut a: Arena, move parts: Vec<Part>, settings: Settings) -> Part {
     let whole = Part.new([])
     let sides = [part.sides for part in parts]
     let groups: Vec<Vec<u64>> = []
+    let ordered = settings.component_order == COMPONENTS_IN_GROUPS
     for i in 0..parts.len() {
         let bad = conflicts(sides[i])
+        if ordered {
+            for s in conflicts_in_order(sides[i]) { bad.push(s) }
+            let last = groups.len()
+            if last > 0 && !groups[last - 1].any({ k => bad.contains(sides[k]) }) { groups[last - 1].push(i) } else { groups.push([i]) }
+            continue
+        }
         let free = groups.find_index({ group => !group.any({ k => bad.contains(sides[k]) }) })
         if free is .Some(k) { groups[k].push(i) } else { groups.push([i]) }
     }
     let at = elk.graph.Point {}
+    let most = elk.graph.Point {}
+    // How far the components reach, and how far the edges to ports below or to the right of the graph do.
+    let reach = elk.graph.Point {}
+    let blocked = elk.graph.Point {}
+    let vertical = is_vertical(settings.direction)
     for group in groups {
+        if ordered {
+            if vertical {
+                at.y = if group.any({ k => sides[k] & 8 != 0 }) { reach.y } else { blocked.y }
+            } else {
+                at.x = if group.any({ k => sides[k] & 1 != 0 }) { reach.x } else { blocked.x }
+            }
+        }
         let sizes: Vec<elk.graph.Point> = []
         for s in 0..16u64 {
             let members = [k for k in group if sides[k] == s]
@@ -170,9 +222,25 @@ priv fn combine_by_side(mut a: Arena, move parts: Vec<Part>, settings: Settings)
             transform(mut a, parts[k], { p, _ => shifted(p, by) })
             transform(mut a, parts[k], { p, _ => shifted(p, at) })
         }
-        at.x += greatest([left + middle + through + right, sizes[10].x, sizes[11].x, sizes[14].x])
-        at.y += greatest([top + center + across + bottom, sizes[5].y, sizes[13].y, sizes[7].y])
+        let size = elk.graph.Point {
+            x: greatest([left + middle + through + right, sizes[10].x, sizes[11].x, sizes[14].x])
+            y: greatest([top + center + across + bottom, sizes[5].y, sizes[13].y, sizes[7].y])
+        }
+        if !ordered {
+            at = shifted(at, size)
+            continue
+        }
+        reach = shifted(at, size)
+        most = elk.graph.Point { x: elk.util.java_max(most.x, reach.x), y: elk.util.java_max(most.y, reach.y) }
+        if vertical {
+            if group.any({ k => sides[k] & 2 != 0 }) { blocked.y = reach.y }
+            at.x = reach.x
+        } else {
+            if group.any({ k => sides[k] & 4 != 0 }) { blocked.x = reach.x }
+            at.y = reach.y
+        }
     }
+    if ordered { at = most }
     whole.size = elk.graph.Point { x: at.x - settings.components, y: at.y - settings.components }
     for group in groups { for k in group { move_part(mut a, parts[k], parts[k].offset, mut whole) } }
     whole

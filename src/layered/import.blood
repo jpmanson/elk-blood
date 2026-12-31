@@ -79,6 +79,8 @@ priv fn import_graph(mut g: elk.graph.Graph, parent: elk.graph.NodeId, nested: b
         let level = all.level_inside(g.nodes[child.i].parent)
         let node = import_node(mut all, g, child, level)?
         all.arena.nodes[node.i].order = place
+        all.arena.nodes[node.i].sweep_group = g.nodes[child.i].props.int(SWEEP_GROUP, 0)
+        all.arena.nodes[node.i].wanted = g.nodes[child.i].props.vector(POSITION)
         all.arena.nodes[node.i].cycle_group = g.nodes[child.i].props.int(CYCLE_GROUP, 0)
         if inner is .Some(k) {
             all.arena.nodes[node.i].nested = inner
@@ -97,6 +99,9 @@ priv fn refuse_nested_order(settings: Settings, owner: str) fails { elk.Error } 
         CYCLES_MODEL_ORDER | CYCLES_GREEDY_MODEL_ORDER | CYCLES_CONNECTIVITY | CYCLES_NODE_TYPE => true
         CYCLES_DEPTH_FIRST_BY_ORDER | CYCLES_BREADTH_FIRST_BY_ORDER => settings.group_order == GROUPS_ENFORCED
         _ => false
+    }
+    if settings.ordering != ORDER_IGNORED || (settings.force_order && settings.crossings == CROSSINGS_BY_SWEEPS) {
+        fail elk.Error.InvalidGraph("Graphs inside others cannot follow the order of the input (on '$owner').")
     }
     if refused { fail elk.Error.InvalidGraph("This cycle breaking strategy does not work for graphs inside others (on '$owner').") }
 }
@@ -143,10 +148,16 @@ priv fn import_node(mut all: Imported, g: elk.graph.Graph, child: elk.graph.Node
     if freedom != .Free { all.levels[level].fixed_ports = true }
     all.levels[level].part.nodes.push(node)
     all.nodes.insert(child, node)
+    let ordered = false
+    if g.nodes[child.i].parent is .Some(around) { ordered = !props.flag(NO_ORDER) && follows_order(g.nodes[around.i].props) }
+    let place = -1i64
     for port in g.nodes[child.i].ports {
+        place += 1
         if g.ports[port.i].props.flag(elk.options.NO_LAYOUT) { continue }
         check_options(all.allowed, g.ports[port.i].props, g.ports[port.i].id)?
         let added = import_port(mut all.arena, g, node, port, direction)
+        if ordered { all.arena.ports[added.i].order = .Some(place) }
+        all.arena.ports[added.i].sweep_group = g.ports[port.i].props.int(SWEEP_GROUP, 0)
         all.ports.insert(port, added)
         if is_lateral(all.arena.ports[added.i].side, direction) { all.levels[level].lateral_ports = true }
     }
@@ -154,8 +165,12 @@ priv fn import_node(mut all: Imported, g: elk.graph.Graph, child: elk.graph.Node
 }
 
 priv fn import_flat_edges(mut all: Imported, g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Error } {
+    let ordered = follows_order(g.nodes[parent.i].props)
+    let place = -1i64
     for i in 0..g.edges.len() {
-        if g.edges[i].container != parent || g.edges[i].props.flag(elk.options.NO_LAYOUT) { continue }
+        if g.edges[i].container != parent { continue }
+        place += 1
+        if g.edges[i].props.flag(elk.options.NO_LAYOUT) { continue }
         check_ends(g.edges[i])?
         let from = g.node_of(g.edges[i].sources[0])
         let to = g.node_of(g.edges[i].targets[0])
@@ -163,7 +178,10 @@ priv fn import_flat_edges(mut all: Imported, g: elk.graph.Graph, parent: elk.gra
         let to_child = g.nodes[to.i].parent == .Some(parent)
         let siblings = from_child && to_child
         let to_graph = (from_child && to == parent) != (to_child && from == parent)
-        if siblings || to_graph { let _ = import_edge(mut all, g, elk.graph.EdgeId { i }, parent, 0)? }
+        if siblings || to_graph {
+            let added = import_edge(mut all, g, elk.graph.EdgeId { i }, parent, 0)?
+            if ordered { all.arena.edges[added.i].order = .Some(place) }
+        }
     }
 }
 
@@ -171,6 +189,8 @@ priv fn import_flat_edges(mut all: Imported, g: elk.graph.Graph, parent: elk.gra
 priv fn import_all_edges(mut all: Imported, g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Error } {
     let contained: Vec<Vec<elk.graph.EdgeId>> = Vec.filled(g.nodes.len(), [])
     for i in 0..g.edges.len() { contained[g.edges[i].container.i].push(elk.graph.EdgeId { i }) }
+    let ordered = follows_order(g.nodes[parent.i].props)
+    let place = -1i64
     let queue: Vec<elk.graph.NodeId> = [parent]
     let next = 0u64
     while next < queue.len() {
@@ -178,6 +198,7 @@ priv fn import_all_edges(mut all: Imported, g: elk.graph.Graph, parent: elk.grap
         next += 1
         for edge in contained[graph.i] {
             check_ends(g.edges[edge.i])?
+            place += 1
             let from = g.node_of(g.edges[edge.i].sources[0])
             let to = g.node_of(g.edges[edge.i].targets[0])
             if g.edges[edge.i].props.flag(elk.options.NO_LAYOUT) { continue }
@@ -186,6 +207,7 @@ priv fn import_all_edges(mut all: Imported, g: elk.graph.Graph, parent: elk.grap
             if g.is_inside(to, from) { around = from } else if g.is_inside(from, to) { around = to }
             let level = all.level_inside(.Some(around))
             let added = import_edge(mut all, g, edge, around, level)?
+            if ordered { all.arena.edges[added.i].order = .Some(place) }
             // Routes are relative to the source's graph, or to the source itself if they lead inside.
             if g.nodes[from.i].parent == g.nodes[to.i].parent || g.is_inside(to, from) { continue }
             if graph == parent {
@@ -249,6 +271,14 @@ priv fn import_edge(mut all: Imported, g: elk.graph.Graph, input: elk.graph.Edge
         if all.arena.ports[port.i].incoming.len() > 1 || all.arena.ports[port.i].outgoing.len() > 1 { all.levels[level].shared_ports = true }
     }
     all.arena.edges[edge.i].thickness = props.double(EDGE_THICKNESS, 1.0)
+    all.arena.edges[edge.i].sweep_group = props.int(SWEEP_GROUP, 0)
+    if all.levels[level].settings.crossings == CROSSINGS_INTERACTIVE && !given.sections.is_empty() && !given.sections[0].bends.is_empty() {
+        let route: Vec<elk.graph.Point> = [given.sections[0].start]
+        for bend in given.sections[0].bends { route.push(bend) }
+        route.push(given.sections[0].end)
+        all.arena.edges[edge.i].route = .Some(all.arena.routes.len())
+        all.arena.routes.push(move route)
+    }
     for label in given.labels {
         if !is_visible(g.labels[label.i]) { continue }
         let added = all.arena.add_label(g, label)

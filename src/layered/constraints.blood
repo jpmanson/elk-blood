@@ -11,16 +11,26 @@ priv struct Group {
     priv waits_for: u64
 }
 
-/// Reorders `layer`, which is sorted by `centers`. `units` has the members of each node's unit.
-priv fn resolve_constraints(a: Arena, mut layer: Vec<NodeId>, mut centers: Vec<f64>, units: Map<NodeId, Vec<NodeId>>) {
+/// Reorders `layer`, which is sorted by `centers`. `units` has the members of each node's unit. If nodes of the input are
+/// `chained`, those come first, on their own.
+priv fn resolve_constraints(a: Arena, mut layer: Vec<NodeId>, mut centers: Vec<f64>, units: Map<NodeId, Vec<NodeId>>, chained: bool) {
+    if chained { resolve_some(a, mut layer, mut centers, units, true) }
+    resolve_some(a, mut layer, mut centers, units, false)
+}
+
+priv fn resolve_some(a: Arena, mut layer: Vec<NodeId>, mut centers: Vec<f64>, units: Map<NodeId, Vec<NodeId>>, only_normal: bool) {
     let groups = [Group { nodes: [n], after: [], waits_for: 0 } for n in layer]
     let order = [k for k in 0..layer.len()]
     let group_of: Map<NodeId, u64> = Map.new()
     for k in 0..layer.len() { group_of.insert(layer[k], k) }
     let previous: Vec<NodeId> = []
     for k in 0..layer.len() {
-        for later in a.nodes[layer[k].i].before { constrain(mut groups, group_of, layer[k], later) }
-        if a.nodes[layer[k].i].kind != .Normal { continue }
+        let normal = a.nodes[layer[k].i].kind == .Normal
+        if only_normal && !normal { continue }
+        for later in a.nodes[layer[k].i].before {
+            if !only_normal || a.nodes[later.i].kind == .Normal { constrain(mut groups, group_of, layer[k], later) }
+        }
+        if only_normal || !normal { continue }
         let unit = units.lookup(layer[k]) ?? []
         for upper in previous {
             for lower in unit { constrain(mut groups, group_of, upper, lower) }

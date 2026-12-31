@@ -16,7 +16,8 @@ Lee y escribe el mismo JSON que `elkjs`.
 | `layered`: todas las estrategias de posición (`nodePlacement`) y sus opciones, incluidos los nodos flexibles | hecho |
 | `layered`: aristas `ORTHOGONAL`, `POLYLINE` y `SPLINES` (`edgeRouting`), con sus opciones | hecho |
 | `layered`: `mergeEdges`, `feedbackEdges`, particiones (`partitioning`), `nodePromotion` y `highDegreeNodes` | hecho |
-| `layered`: demás estrategias, y `greedySwitchHierarchical` distinto de `OFF` | pendiente: devuelven `Error.Unsupported` |
+| `layered`: todas las estrategias de cruces (`crossingMinimization`), `greedySwitch` y `greedySwitchHierarchical`, y el orden de entrada (`considerModelOrder`) | hecho |
+| `layered`: `wrapping`, `layerUnzipping`, `compaction`, comentarios, hipernodos, ids de capa y posición, y layout interactivo | pendiente: devuelven `Error.Unsupported` |
 | Resto de algoritmos | pendiente: devuelven `Error.Unsupported` |
 
 ## Uso
@@ -51,7 +52,8 @@ puertos, etiquetas de aristas y self loops. `NESTED=ports` anida grafos con puer
 `NESTED=tree` calcula varios niveles juntos con `INCLUDE_CHILDREN`. `STRATEGIES=1` elige otras estrategias para ciclos y
 capas, y `STRATEGIES=order`, las que dependen del orden de los nodos o de sus posiciones. `STRATEGIES=place` elige otras formas de colocar los nodos dentro de su
 capa. `ROUTING=polyline` y `ROUTING=splines` trazan así la mayoría de las aristas. `EXTRAS=1` añade `mergeEdges`,
-`feedbackEdges`, particiones, `nodePromotion` y `highDegreeNodes`. Las opciones se pueden combinar, salvo los
+`feedbackEdges`, particiones, `nodePromotion` y `highDegreeNodes`. `ORDERING=1` elige otras formas de reducir los cruces
+y de seguir el orden de entrada. Las opciones se pueden combinar, salvo los
 valores de una misma.
 
 `TOLERANCE=0` exige igualdad exacta; `REASONS=1` muestra los errores en que coinciden ambos.
@@ -91,6 +93,11 @@ valores de una misma.
   `DF_MODEL_ORDER` han dejado algún nodo sin capa.
 - **Particiones con estrategias de ciclos que no las respetan:** pueden cerrar un ciclo, y entonces ELK puede no terminar.
   Este port devuelve un error. En estos casos `tests/oracle/elk.js` hace que `elkjs` también falle.
+- **Intercambio voraz o medianas con grafos anidados:** `greedySwitchHierarchical` falla en ELK con un error interno si los
+  puertos de un grafo anidado siguen sin un orden fijo, por ejemplo con `considerModelOrder` cuando el primer intento no tiene cruces, y
+  `MEDIAN_LAYER_SWEEP`, en algunos grafos con puertos que conectan hacia dentro. Este port devuelve `Error.InvalidGraph`.
+- **`cmEnforcedGroupOrders`:** `elkjs` no sabe leer ningún valor de esta opción. Este port la lee como una lista de números,
+  pero no se ha podido comparar.
 
 ## Diseño
 
@@ -98,7 +105,7 @@ valores de una misma.
 `PortId`, `EdgeId`, `LabelId`), porque Blood no tiene referencias compartidas implícitas.
 
 `src/layered` trabaja sobre su propio modelo (`Arena`), como el `LGraph` de ELK. `layout.blood` encadena las fases:
-ciclos (`cycles`), capas (`layering`, y `layerers`, `model_order` e `interactive` para las demás estrategias), cruces (`crossings`, `greedy_switch`), posición (`placers`, que elige entre
+ciclos (`cycles`), capas (`layering`, y `layerers`, `model_order` e `interactive` para las demás estrategias), cruces (`crossings`, `crossing_counter`, `greedy_switch`, e `input_order` para el orden de entrada), posición (`placers`, que elige entre
 `placement`, `linear_segments` y `simplex_placement`) y trazado (`routing`, `segments` y `splitting` para
 aristas ortogonales; `polyline` y `splines` para las demás). `partitions`,
 `promotion` y `high_degree` cambian las capas antes o después de calcularlas. `network_simplex` sirve

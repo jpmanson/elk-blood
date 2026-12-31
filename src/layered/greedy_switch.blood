@@ -1,12 +1,15 @@
-/// `GreedySwitchHeuristic`, two-sided: swaps neighbours while that removes crossings.
+/// `GreedySwitchHeuristic`: swaps neighbours while that removes crossings. This is the two-sided variant, and the parts
+/// that it shares with the one-sided one.
 namespace elk.layered
 
 /// Stands for ports that have no position because they do not face the layer.
 priv const NOWHERE: u64 = std.u64.MAX
 
-/// Runs after crossing minimization, which mostly fixes the order of each node's ports.
-priv fn switch_greedily(mut a: Arena, mut part: Part, mut random: elk.util.Random) fails { elk.Error } {
-    if is_trivial(part) { return }
+/// Runs after crossing minimization, which mostly fixes the order of each node's ports. Graphs inside, if there are any,
+/// have been finished by then.
+priv fn switch_greedily(mut a: Arena, mut part: Part, mut random: elk.util.Random, nested: bool) fails { elk.Error } {
+    if part.layers.is_empty() || (!nested && is_trivial(part)) { return }
+    for layer in part.layers { for node in layer { refuse_open_inside(a, node)? } }
     let _ = random.next_long()
     let forward = random.next_bool()
     let count = part.layers.len()
@@ -19,7 +22,7 @@ priv fn switch_greedily(mut a: Arena, mut part: Part, mut random: elk.util.Rando
         improved = false
         for step in 0..count {
             let layer = if forward { step } else { count - 1 - step }
-            let judge = SwitchJudge.new(a, part.layers, layer, mut counter)
+            let judge = SwitchJudge.new(a, part.layers, layer, mut counter, .None)
             // The first layer gets one pass, the others as many as help.
             while judge.switch_neighbours(a, mut part.layers[layer], mut counter)? {
                 improved = true
@@ -33,8 +36,15 @@ priv fn switch_greedily(mut a: Arena, mut part: Part, mut random: elk.util.Rando
         for layer in part.layers {
             for node in layer { if !a.nodes[node.i].freedom.fixes_order() { a.nodes[node.i].freedom = .OrderFixed } }
         }
-        sort_owners_of_dummies(mut a, part.layers)
     }
+    correct_sides(mut a, part.layers)
+    sort_owners_of_dummies(mut a, part.layers)
+}
+
+/// ELK tries to go on into finished graphs unless the order of the ports around them is fixed, and stops there.
+priv fn refuse_open_inside(a: Arena, node: NodeId) fails { elk.Error } {
+    if a.nodes[node.i].nested.is_none() || !can_sweep_inside(a, node) { return }
+    fail elk.Error.InvalidGraph("Greedy switching does not work around nested graphs whose ports have no fixed order.")
 }
 
 /// `GreedyPortDistributor`: swaps neighbouring ports on the side that the sweep comes from. Whether that helped.
@@ -114,20 +124,27 @@ pub struct SwitchJudge {
     priv ports_east: u64
     /// For northern and southern ports, their place along the side from left to right.
     priv along: Map<PortId, u64>
+    /// Whether an edge leads to a side where ELK does not look for it. Any comparison in the layer makes it stop then.
+    priv unplaced: bool
 }
 
-pub fn SwitchJudge.new(a: Arena, layers: Vec<Vec<NodeId>>, layer: u64, mut counter: CrossingCounter) -> SwitchJudge {
+/// `only` limits the count of edges to other layers to one side.
+pub fn SwitchJudge.new(a: Arena, layers: Vec<Vec<NodeId>>, layer: u64, mut counter: CrossingCounter, only: Option<elk.options.PortSide>) -> SwitchJudge {
     let position = Vec.filled(a.ports.len(), NOWHERE)
     if layer > 0 { number_ports(a, layers[layer - 1], .East, mut position) }
     if layer + 1 < layers.len() { number_ports(a, layers[layer + 1], .West, mut position) }
-    let judge = SwitchJudge { west: Map.new(), east: Map.new(), loops_west: false, loops_east: false, ports_west: 0, ports_east: 0, along: Map.new() }
+    let judge = SwitchJudge { west: Map.new(), east: Map.new(), loops_west: false, loops_east: false, ports_west: 0, ports_east: 0, along: Map.new(), unplaced: false }
     for node in layers[layer] {
         for side in [elk.options.PortSide.North, elk.options.PortSide.South] {
             let ports = a.ports_along(node, side)
             for k in 0..ports.len() { judge.along.insert(ports[k], k) }
         }
-        judge.west.insert(node, adjacencies(a, node, .West, position))
-        judge.east.insert(node, adjacencies(a, node, .East, position))
+        for side in [elk.options.PortSide.West, elk.options.PortSide.East] {
+            if only.is_some() && only != .Some(side) { continue }
+            let ends = adjacencies(a, node, side, position)
+            if ends.any({ e => e.position == NOWHERE }) { judge.unplaced = true }
+            if side == .West { judge.west.insert(node, move ends) } else { judge.east.insert(node, move ends) }
+        }
         for port in a.nodes[node.i].ports {
             if a.port_edges(port).any({ e => a.is_in_layer(e) }) {
                 if a.ports[port.i].side == .West { judge.loops_west = true } else { judge.loops_east = true }
@@ -179,7 +196,8 @@ pub fn SwitchJudge.switch_neighbours(j: SwitchJudge, a: Arena, mut layer: Vec<No
         let upper = layer[k - 1]
         let lower = layer[k]
         if must_stay(a, upper, lower) { continue }
-        let gain = crossing_gain(j.west, upper, lower)? + crossing_gain(j.east, upper, lower)?
+        if j.unplaced { fail_unplaced()? }
+        let gain = crossing_gain(j.west, upper, lower) + crossing_gain(j.east, upper, lower)
         gain += j.lateral_gain(a, upper, lower)
         counter.confused = false
         if j.loops_west { gain += loop_gain(a, mut counter, upper, lower, .West, j.ports_west) }
@@ -195,11 +213,9 @@ pub fn SwitchJudge.switch_neighbours(j: SwitchJudge, a: Arena, mut layer: Vec<No
 }
 
 /// How many crossings go away when the two nodes trade places, looking at one side only.
-priv fn crossing_gain(ends: Map<NodeId, Vec<Adjacent>>, upper: NodeId, lower: NodeId) -> i64 fails { elk.Error } {
+priv fn crossing_gain(ends: Map<NodeId, Vec<Adjacent>>, upper: NodeId, lower: NodeId) -> i64 {
     let .Some(above) = ends.get_view(upper) else { return 0 }
     let .Some(below) = ends.get_view(lower) else { return 0 }
-    for adjacent in above { if adjacent.position == NOWHERE { return fail_unplaced()? } }
-    for adjacent in below { if adjacent.position == NOWHERE { return fail_unplaced()? } }
     let gain = 0i64
     let i = 0u64
     let j = 0u64
@@ -284,7 +300,7 @@ priv fn lines_to(a: Arena, node: NodeId, side: elk.options.PortSide) -> i64 {
 }
 
 /// ELK stops here too: it looks for a port on the side of the next layer, but the port is elsewhere.
-priv fn fail_unplaced() -> i64 fails { elk.Error } {
+priv fn fail_unplaced() fails { elk.Error } {
     fail elk.Error.InvalidGraph("An edge leaves its node on the side it should enter. Fix the sides of the node's ports.")
 }
 
