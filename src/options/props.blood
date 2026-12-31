@@ -34,7 +34,9 @@ pub const SPACING_NODE_NODE: str = "org.eclipse.elk.spacing.nodeNode"
 pub const SPACING_PORT_PORT: str = "org.eclipse.elk.spacing.portPort"
 pub const TOPDOWN_LAYOUT: str = "org.eclipse.elk.topdownLayout"
 
+pub const EDGE_ROUTING_POLYLINE: u64 = 1
 pub const EDGE_ROUTING_ORTHOGONAL: u64 = 2
+pub const EDGE_ROUTING_SPLINES: u64 = 3
 pub const PORT_CONSTRAINTS_FREE: u64 = 1
 pub const PORT_CONSTRAINTS_FIXED_POS: u64 = 5
 pub const SIZE_CONSTRAINT_PORT_LABELS: u64 = 2

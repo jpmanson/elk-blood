@@ -1,0 +1,670 @@
+/// Phase 5, `SplineEdgeRouter`, and `FinalSplineBendpointsCalculator`: edges as curves. A curve between two layers
+/// starts with a few control points. When long edges are joined again, those of all their parts make up one spline,
+/// which is written down as a chain of cubic Bézier curves.
+namespace elk.layered
+
+/// Ends less far apart than this in height are connected by a straight line.
+priv const STRAIGHT_HEIGHT: f64 = 0.2
+
+/// `SplineRoutingMode`.
+priv const CONSERVATIVE: u64 = 0
+priv const SLOPPY: u64 = 2
+
+/// `EdgeInformation`: an edge as it was while there were still dummy nodes.
+@derive(Copy) pub struct CurvedEdge {
+    priv edge: EdgeId
+    priv from: f64
+    priv to: f64
+    priv from_normal: bool
+    priv to_normal: bool
+    /// Whether the edge leaves its node to the left, or reaches it from the right.
+    priv leaves_left: bool
+    priv enters_right: bool
+}
+
+/// `SplineSegment`: one edge between two layers, or several that share a port and all go up or all go down.
+pub struct Curve {
+    priv edges: Vec<CurvedEdge>
+    priv lefts: Vec<PortId>
+    priv rights: Vec<PortId>
+    priv straight: bool
+    priv top: f64
+    priv bottom: f64
+    priv middle: f64
+    /// The gap between the layers, and how far the slots are moved to its middle.
+    priv x: f64
+    priv width: f64
+    priv delta: f64
+    priv before_all: bool
+    priv mark: i64
+    priv rank: i64
+    priv in_weight: i64
+    priv out_weight: i64
+    priv leaving: Vec<u64>
+    priv entering: Vec<u64>
+    /// The ends of the edge that was followed through the curve last.
+    priv source: PortId
+    priv target: PortId
+    priv done: bool
+}
+
+@derive(Copy) priv struct CurveOrder { priv source: u64, priv target: u64, priv weight: i64 }
+
+/// All curves of a graph, and which of them each edge follows.
+pub struct Curves {
+    priv all: Vec<Curve>
+    priv orders: Vec<CurveOrder>
+    /// By edge: its curve, the next part of the same long edge, and, for the first part, all parts.
+    priv of: Vec<Option<u64>>
+    priv next: Vec<Option<EdgeId>>
+    priv chains: Vec<Vec<EdgeId>>
+    priv starts: Vec<EdgeId>
+    /// For the gap in work: which edges have no curve yet, and which of its sides ports are on.
+    priv waiting: Vec<bool>
+    priv lefts: Vec<PortId>
+    priv rights: Vec<PortId>
+    priv on_left: Vec<bool>
+}
+
+pub fn Curves.new(a: Arena) -> Curves {
+    let edges = a.edges.len()
+    Curves {
+        all: [], orders: [], of: Vec.filled(edges, .None), next: Vec.filled(edges, .None), chains: Vec.filled(edges, []), starts: []
+        waiting: Vec.filled(edges, false), lefts: [], rights: [], on_left: Vec.filled(a.ports.len(), false)
+    }
+}
+
+/// The height at which edges reach the port. Those of northern and southern ports first turn above or below the node.
+priv fn curve_end(a: Arena, port: PortId) -> f64 {
+    let side = a.ports[port.i].side
+    if side == .North || side == .South { a.ports[port.i].turn ?? a.anchor(port).y } else { a.anchor(port).y }
+}
+
+priv fn route_curves(mut a: Arena, mut part: Part, settings: Settings, mut random: elk.util.Random) -> Curves fails { elk.Error } {
+    let c = Curves.new(a)
+    part.size.x = 0.0
+    if part.layers.is_empty() { return c }
+    let count = part.layers.len()
+    let outer = [layer.all({ n => a.nodes[n.i].is_external_on(.East, .West) }) for layer in part.layers]
+    let x = 0.0
+    // The gap `k` is to the left of layer `k`.
+    for k in 0..count + 1 {
+        let first = c.all.len()
+        c.collect(a, part, k)
+        c.arrange(a, first, mut random)
+        let slots = 0i64
+        for i in first..c.all.len() { if !c.all[i].straight { slots = std.num.max(slots, c.all[i].rank + 1) } }
+        let left_ends = k == 0 || (k == 1 && outer[0])
+        let right_ends = k == count || (k == count - 1 && outer[k])
+        let gap = 0.0
+        let delta = 0.0
+        if slots > 0 {
+            if k > 0 { gap += settings.edge_node_between }
+            gap += (slots - 1).to_f64() * settings.edge_edge_between
+            if k < count {
+                gap += settings.edge_node_between
+                if settings.spline_mode == SLOPPY { gap = elk.util.java_max(gap, sloppy_gap(a, part.layers[k], settings)) }
+            }
+            if gap < settings.node_node_between && !left_ends && !right_ends {
+                delta = (settings.node_node_between - gap) / 2.0
+                gap = settings.node_node_between
+            }
+        } else if !left_ends && !right_ends {
+            gap = settings.node_node_between
+        }
+        let right = x + gap
+        if k < count { place_layer(mut a, part.layers[k], part.layer_sizes[k].x, right) }
+        for i in first..c.all.len() {
+            c.all[i].x = x
+            c.all[i].width = right - x
+            c.all[i].delta = delta
+            c.all[i].before_all = k == 0
+        }
+        x = right
+        if k < count { x += part.layer_sizes[k].x }
+    }
+    part.size.x = x
+    c.follow_edges(a)?
+    c
+}
+
+/// `computeSloppySpacing`: the steeper the edges, the further apart the layers.
+priv fn sloppy_gap(a: Arena, layer: Vec<NodeId>, settings: Settings) -> f64 {
+    let highest = 0.0
+    for node in layer {
+        for edge in a.incoming(node) {
+            highest = elk.util.java_max(highest, (a.anchor(a.edges[edge.i].target).y - a.anchor(a.edges[edge.i].source).y).abs())
+        }
+    }
+    settings.sloppy_spacing * elk.util.java_min(1.0, settings.edge_edge_between / settings.node_node_between) * highest
+}
+
+/// `clearThenFillMappings`, and the first half of `createSegmentsAndComputeRanking`: the curves of one gap.
+pub fn Curves.collect(mut c: Curves, a: Arena, part: Part, gap: u64) {
+    c.lefts = []
+    c.rights = []
+    let known = Vec.filled(a.ports.len(), false)
+    let edges: Vec<EdgeId> = []
+    for left in [true, false] {
+        if left && gap == 0 || !left && gap == part.layers.len() { continue }
+        let side: elk.options.PortSide = if left { .East } else { .West }
+        for node in part.layers[if left { gap - 1 } else { gap }] {
+            for port in a.nodes[node.i].ports {
+                if a.ports[port.i].side != side { continue }
+                c.join_side(mut known, port, left)
+                for edge in a.ports[port.i].outgoing {
+                    let to = a.target_node(edge)
+                    if to == node { continue }
+                    let kind = a.nodes[to.i].kind
+                    if kind != .Normal {
+                        let later = a.outgoing(to)
+                        if !later.is_empty() { c.next[edge.i] = .Some(later[0]) }
+                    }
+                    if a.nodes[node.i].kind != .LongEdge && a.nodes[node.i].kind != .Label { c.starts.push(edge) }
+                    let layer = a.nodes[to.i].layer
+                    if layer != gap && layer + 1 != gap { continue }
+                    c.join_side(mut known, a.edges[edge.i].target, layer != gap)
+                    edges.push(edge)
+                    c.waiting[edge.i] = true
+                }
+            }
+        }
+    }
+    for (left, reversed) in [(true, true), (true, false), (false, true), (false, false)] { c.share_curves(a, left, reversed) }
+    for edge in edges {
+        if !c.waiting[edge.i] { continue }
+        c.waiting[edge.i] = false
+        let _ = c.add_curve(a, [edge], a.edges[edge.i].source)
+    }
+}
+
+pub fn Curves.join_side(mut c: Curves, mut known: Vec<bool>, port: PortId, left: bool) {
+    if known[port.i] { return }
+    known[port.i] = true
+    c.on_left[port.i] = left
+    if left { c.lefts.push(port) } else { c.rights.push(port) }
+}
+
+/// `createSplineSegmentsForHyperEdges`: edges of the same port that all go up, or all down, start as one.
+pub fn Curves.share_curves(mut c: Curves, a: Arena, left: bool, reversed: bool) {
+    for port in if left { c.lefts.clone() } else { c.rights.clone() } {
+        let own = a.anchor(port).y
+        let up: Vec<EdgeId> = []
+        let down: Vec<EdgeId> = []
+        for edge in a.port_edges(port) {
+            if a.edges[edge.i].reversed != reversed || !c.waiting[edge.i] { continue }
+            let other = a.anchor(a.opposite_port(edge, port)).y
+            if (other - own).abs() < STRAIGHT_HEIGHT { continue }
+            if other < own { up.push(edge) } else { down.push(edge) }
+        }
+        for edges in [up, down] {
+            if edges.len() < 2 { continue }
+            for edge in edges { c.waiting[edge.i] = false }
+            let curve = c.add_curve(a, edges, port)
+            c.all[curve].straight = false
+        }
+    }
+}
+
+/// The curve of some edges that all start or end at the port.
+pub fn Curves.add_curve(mut c: Curves, a: Arena, edges: Vec<EdgeId>, port: PortId) -> u64 {
+    let lefts: Vec<PortId> = []
+    let rights: Vec<PortId> = []
+    let curved: Vec<CurvedEdge> = []
+    if c.on_left[port.i] { lefts.push(port) } else { rights.push(port) }
+    let highest = std.f64.INFINITY
+    let lowest = std.f64.NEG_INFINITY
+    for edge in edges {
+        c.of[edge.i] = .Some(c.all.len())
+        let other = a.opposite_port(edge, port)
+        if c.on_left[other.i] {
+            if !lefts.contains(other) { lefts.push(other) }
+        } else if !rights.contains(other) {
+            rights.push(other)
+        }
+        highest = elk.util.java_min(highest, curve_end(a, other))
+        lowest = elk.util.java_max(lowest, curve_end(a, other))
+        let source = a.edges[edge.i].source
+        let target = a.edges[edge.i].target
+        curved.push(CurvedEdge {
+            edge, from: curve_end(a, source), to: curve_end(a, target)
+            from_normal: a.nodes[a.source_node(edge).i].kind == .Normal, to_normal: a.nodes[a.target_node(edge).i].kind == .Normal
+            leaves_left: a.ports[source.i].side == .West, enters_right: a.ports[target.i].side == .East
+        })
+    }
+    // `setRelevantPositions`.
+    let own = curve_end(a, port)
+    let outer = 0.9
+    let inner = 1.0 - outer
+    let down = own < highest
+    let far = if down { highest } else { lowest }
+    let middle = 0.5 * (own + far)
+    let near_own = inner * middle + outer * own
+    let near_far = inner * middle + outer * far
+    c.all.push(Curve {
+        edges: move curved, lefts: move lefts, rights: move rights, straight: (own - far).abs() < STRAIGHT_HEIGHT
+        top: if down { near_own } else { near_far }, bottom: if down { near_far } else { near_own }, middle
+        x: 0.0, width: 0.0, delta: 0.0, before_all: false, mark: 0, rank: 0, in_weight: 0, out_weight: 0, leaving: [], entering: []
+        source: port, target: port, done: false
+    })
+    c.all.len() - 1
+}
+
+/// The second half of `createSegmentsAndComputeRanking`: in which slots the curves of one gap turn.
+pub fn Curves.arrange(mut c: Curves, a: Arena, first: u64, mut random: elk.util.Random) {
+    c.orders = []
+    for i in first..c.all.len() { for j in i + 1..c.all.len() { c.compare(a, i, j) } }
+    c.break_curve_cycles(first, mut random)
+    c.number_curves(first)
+}
+
+/// `SplinesMath.isBetween`.
+priv fn is_between(x: f64, low: f64, high: f64) -> bool {
+    let near = 0.00000001
+    if (low - x).abs() < near || (high - x).abs() < near { return true }
+    if low - x > near { x - high > near } else { high - x > near }
+}
+
+/// `createDependency`: which of two curves has to turn first.
+pub fn Curves.compare(mut c: Curves, a: Arena, i: u64, j: u64) {
+    if c.all[i].top > c.all[j].bottom || c.all[j].top > c.all[i].bottom { return }
+    let one = c.reaching_into(a, i, j)
+    let other = c.reaching_into(a, j, i)
+    if one < other {
+        c.order(i, j, other - one)
+    } else if other < one {
+        c.order(j, i, one - other)
+    } else {
+        c.order(j, i, 0)
+        c.order(i, j, 0)
+    }
+}
+
+/// How many more ports the curve has on the right than on the left, of those next to the other curve.
+pub fn Curves.reaching_into(c: Curves, a: Arena, curve: u64, other: u64) -> i64 {
+    let count = 0i64
+    for port in c.all[curve].rights { if is_between(a.anchor(port).y, c.all[other].top, c.all[other].bottom) { count += 1 } }
+    for port in c.all[curve].lefts { if is_between(a.anchor(port).y, c.all[other].top, c.all[other].bottom) { count -= 1 } }
+    count
+}
+
+pub fn Curves.order(mut c: Curves, source: u64, target: u64, weight: i64) {
+    c.all[source].leaving.push(c.orders.len())
+    c.all[target].entering.push(c.orders.len())
+    c.orders.push(CurveOrder { source, target, weight })
+}
+
+/// `breakCycles`: turns around the orders that contradict a sequence found greedily.
+pub fn Curves.break_curve_cycles(mut c: Curves, first: u64, mut random: elk.util.Random) {
+    let count = (c.all.len() - first).to_i64()
+    let sources: Vec<u64> = []
+    let sinks: Vec<u64> = []
+    let open: Vec<u64> = []
+    for i in first..c.all.len() {
+        open.push(i)
+        c.all[i].mark = -1
+        let out = 0i64
+        let into = 0i64
+        for d in c.all[i].leaving { out += c.orders[d].weight }
+        for d in c.all[i].entering { into += c.orders[d].weight }
+        c.all[i].out_weight = out
+        c.all[i].in_weight = into
+        if out == 0 { sinks.push(i) } else if into == 0 { sources.push(i) }
+    }
+    let next_left = count + 1
+    let next_right = count - 1
+    let sunk = 0u64
+    let risen = 0u64
+    let finished = Vec.filled(c.all.len(), false)
+    while !open.is_empty() {
+        while sunk < sinks.len() {
+            let sink = sinks[sunk]
+            sunk += 1
+            finished[sink] = true
+            c.all[sink].mark = next_right
+            next_right -= 1
+            c.release(sink, mut sources, mut sinks)
+        }
+        while risen < sources.len() {
+            let source = sources[risen]
+            risen += 1
+            finished[source] = true
+            c.all[source].mark = next_left
+            next_left += 1
+            c.release(source, mut sources, mut sinks)
+        }
+        // Among these may be sinks that the last sources have left behind.
+        open = [i for i in open if !finished[i]]
+        let best: Vec<u64> = []
+        let most = std.i64.MIN
+        for i in open {
+            let flow = c.all[i].out_weight - c.all[i].in_weight
+            if flow > most {
+                best = []
+                most = flow
+            }
+            if flow == most { best.push(i) }
+        }
+        if best.is_empty() { continue }
+        let chosen = best[random.next_int_below(best.len().to_i32()).to_u64()]
+        finished[chosen] = true
+        c.all[chosen].mark = next_left
+        next_left += 1
+        c.release(chosen, mut sources, mut sinks)
+        open = [i for i in open if i != chosen]
+    }
+    for i in first..c.all.len() { if c.all[i].mark < count { c.all[i].mark += count + 1 } }
+    for i in first..c.all.len() {
+        for d in c.all[i].leaving.clone() {
+            let target = c.orders[d].target
+            if c.all[i].mark <= c.all[target].mark { continue }
+            drop_edge(mut c.all[i].leaving, d)
+            drop_edge(mut c.all[target].entering, d)
+            if c.orders[d].weight == 0 { continue }
+            c.orders[d].source = target
+            c.orders[d].target = i
+            c.all[target].leaving.push(d)
+            c.all[i].entering.push(d)
+        }
+    }
+}
+
+/// `updateNeighbors`: takes the curve's orders off its neighbours, which may leave them as sources or sinks.
+pub fn Curves.release(mut c: Curves, curve: u64, mut sources: Vec<u64>, mut sinks: Vec<u64>) {
+    for d in c.all[curve].leaving.clone() {
+        let to = c.orders[d].target
+        if c.all[to].mark >= 0 || c.orders[d].weight == 0 { continue }
+        c.all[to].in_weight -= c.orders[d].weight
+        if c.all[to].in_weight <= 0 && c.all[to].out_weight > 0 { sources.push(to) }
+    }
+    for d in c.all[curve].entering.clone() {
+        let from = c.orders[d].source
+        if c.all[from].mark >= 0 || c.orders[d].weight == 0 { continue }
+        c.all[from].out_weight -= c.orders[d].weight
+        if c.all[from].out_weight <= 0 && c.all[from].in_weight > 0 { sinks.push(from) }
+    }
+}
+
+/// `topologicalNumbering`. Curves with ports only on the right go as far right as they can.
+pub fn Curves.number_curves(mut c: Curves, first: u64) {
+    let sources: Vec<u64> = []
+    let rightmost: Vec<u64> = []
+    for i in first..c.all.len() {
+        c.all[i].rank = 0
+        c.all[i].in_weight = c.all[i].entering.len().to_i64()
+        c.all[i].out_weight = c.all[i].leaving.len().to_i64()
+        if c.all[i].in_weight == 0 { sources.push(i) }
+        if c.all[i].out_weight == 0 && c.all[i].lefts.is_empty() { rightmost.push(i) }
+    }
+    let highest = -1i64
+    let next = 0u64
+    while next < sources.len() {
+        let i = sources[next]
+        next += 1
+        for d in c.all[i].leaving.clone() {
+            let to = c.orders[d].target
+            c.all[to].rank = std.num.max(c.all[to].rank, c.all[i].rank + 1)
+            highest = std.num.max(highest, c.all[to].rank)
+            c.all[to].in_weight -= 1
+            if c.all[to].in_weight == 0 { sources.push(to) }
+        }
+    }
+    if highest < 0 { return }
+    for i in rightmost { c.all[i].rank = highest }
+    next = 0
+    while next < rightmost.len() {
+        let i = rightmost[next]
+        next += 1
+        for d in c.all[i].entering.clone() {
+            let from = c.orders[d].source
+            if !c.all[from].lefts.is_empty() { continue }
+            c.all[from].rank = std.num.min(c.all[from].rank, c.all[i].rank - 1)
+            c.all[from].out_weight -= 1
+            if c.all[from].out_weight == 0 { rightmost.push(from) }
+        }
+    }
+}
+
+/// `getEdgeChain` and `getSplinePath`.
+pub fn Curves.follow_edges(mut c: Curves, a: Arena) fails { elk.Error } {
+    for start in c.starts.clone() {
+        let chain: Vec<EdgeId> = []
+        let part: Option<EdgeId> = .Some(start)
+        while part is .Some(edge) {
+            let .Some(curve) = c.of[edge.i] else { fail elk.Error.InvalidGraph("Splines cannot follow an edge to a port on this side of the graph.") }
+            if chain.len() > a.edges.len() { fail elk.Error.InvalidGraph("Splines cannot follow edges that pass through outer ports in a circle.") }
+            c.all[curve].source = a.edges[edge.i].source
+            c.all[curve].target = a.edges[edge.i].target
+            chain.push(edge)
+            part = c.next[edge.i]
+        }
+        c.chains[start.i] = move chain
+    }
+}
+
+/// `FinalSplineBendpointsCalculator`, once long edges are in one piece again.
+priv fn draw_curves(mut a: Arena, part: Part, settings: Settings, move curves: Curves) {
+    let c = move curves
+    let places = Vec.filled(a.nodes.len(), 0u64)
+    let starts: Vec<EdgeId> = []
+    for layer in part.layers {
+        for k in 0..layer.len() {
+            places[layer[k].i] = k
+            for edge in a.outgoing(layer[k]) { if edge.i < c.chains.len() && !c.chains[edge.i].is_empty() { starts.push(edge) } }
+        }
+    }
+    for start in starts {
+        for edge in c.chains[start.i] {
+            let .Some(curve) = c.of[edge.i] else { continue }
+            if c.all[curve].done { continue }
+            c.all[curve].done = true
+            for e in c.all[curve].edges.clone() {
+                for p in control_points(a, part, settings, c.all[curve], e, places) { a.edges[e.edge.i].bends.push(p) }
+            }
+        }
+    }
+    for start in starts {
+        let source = a.edges[start.i].source
+        let target = a.edges[start.i].target
+        let points: Vec<elk.graph.Point> = [a.anchor(source)]
+        if a.ports[source.i].turn is .Some(y) { points.push(elk.graph.Point { x: a.anchor(source).x, y }) }
+        let last: Option<elk.graph.Point> = .None
+        for edge in c.chains[start.i] {
+            let bends = a.edges[edge.i].bends.clone()
+            if bends.is_empty() { continue }
+            a.edges[edge.i].bends = []
+            // As in ELK, only every other joint gets a point in the middle.
+            if last is .Some(before) {
+                points.push(elk.graph.Point { x: (before.x + bends[0].x) * 0.5, y: (before.y + bends[0].y) * 0.5 })
+                last = .None
+            } else {
+                last = .Some(bends[bends.len() - 1])
+            }
+            for bend in bends { points.push(bend) }
+        }
+        if a.ports[target.i].turn is .Some(y) { points.push(elk.graph.Point { x: a.anchor(target).x, y }) }
+        points.push(a.anchor(target))
+        if settings.spline_mode == CONSERVATIVE { points = straighten_ends(points, a.ports[source.i].side, a.ports[target.i].side) }
+        a.edges[start.i].bends = bezier_points(move points)
+    }
+}
+
+/// `insertStraighteningControlPoints`: lets the curve leave and reach its ports at a right angle.
+priv fn straighten_ends(points: Vec<elk.graph.Point>, from: elk.options.PortSide, to: elk.options.PortSide) -> Vec<elk.graph.Point> {
+    let last = points.len() - 1
+    let straight: Vec<elk.graph.Point> = [points[0], short_step(points[0], points[1], from)]
+    for k in 1..last { straight.push(points[k]) }
+    straight.push(short_step(points[last], if last == 1 { straight[1] } else { points[last - 1] }, to))
+    straight.push(points[last])
+    straight
+}
+
+priv fn short_step(from: elk.graph.Point, to: elk.graph.Point, side: elk.options.PortSide) -> elk.graph.Point {
+    let way = outward(side)
+    let x = if (way.x * 5.0).abs() < (to.x - from.x).abs() { way.x * 5.0 } else { to.x - from.x }
+    let y = if (way.y * 5.0).abs() < (to.y - from.y).abs() { way.y * 5.0 } else { to.y - from.y }
+    elk.graph.Point { x: x + from.x, y: y + from.y }
+}
+
+/// `portSideToDirection` as a vector. ELK computes sine and cosine, so what should be 0 is not quite.
+priv fn outward(side: elk.options.PortSide) -> elk.graph.Point {
+    match side {
+        .North => elk.graph.Point { x: -1.8369701987210297e-16, y: -1.0 }
+        .South => elk.graph.Point { x: 6.123233995736766e-17, y: 1.0 }
+        .West => elk.graph.Point { x: -1.0, y: 1.2246467991473532e-16 }
+        _ => elk.graph.Point { x: 1.0, y: 0.0 }
+    }
+}
+
+/// `calculateControlPoints` for one edge of the curve.
+priv fn control_points(a: Arena, part: Part, settings: Settings, curve: Curve, e: CurvedEdge, places: Vec<u64>) -> Vec<elk.graph.Point> {
+    let right = curve.x + curve.width
+    if curve.straight { return [elk.graph.Point { x: curve.x + (right - curve.x) / 2.0, y: curve.middle }] }
+    if settings.spline_mode == SLOPPY && !e.leaves_left && !e.enters_right && (e.from_normal || e.to_normal) && curve.edges.len() == 1 {
+        return sloppy_points(a, part, curve, e, places)
+    }
+    let x = curve.x
+    if !curve.before_all { x += settings.edge_node_between }
+    x += curve.delta + curve.rank.to_f64() * settings.edge_edge_between
+    let start = if e.leaves_left { right } else { curve.x }
+    let end = if e.enters_right { curve.x } else { right }
+    let points: Vec<elk.graph.Point> = [elk.graph.Point { x: start, y: e.from }, elk.graph.Point { x, y: e.from }]
+    if curve.edges.len() > 1 { points.push(elk.graph.Point { x, y: curve.middle }) }
+    points.push(elk.graph.Point { x, y: e.to })
+    points.push(elk.graph.Point { x: end, y: e.to })
+    points
+}
+
+/// `calculateControlPointsSloppy`: a wider curve at each end where no neighbour is in the way.
+priv fn sloppy_points(a: Arena, part: Part, curve: Curve, e: CurvedEdge, places: Vec<u64>) -> Vec<elk.graph.Point> {
+    let right = curve.x + curve.width
+    let x = (curve.x + right) / 2.0
+    let down = e.from < e.to
+    let start = a.anchor(curve.source)
+    let end = a.anchor(curve.target)
+    let middle = elk.graph.Point { x, y: (e.to + e.from) / 2.0 + (e.to - e.from) * (0.4 * lean(a, e.edge)) }
+    let half = elk.graph.Point {
+        x: start.x * 0.25 + middle.x * 0.5 + end.x * 0.25
+        y: start.y * 0.25 + middle.y * 0.5 + end.y * 0.25
+    }
+    let free_start = e.from_normal && passes(a, part, places, a.ports[curve.source.i].node, down, start, half)
+    let free_end = e.to_normal && passes(a, part, places, a.ports[curve.target.i].node, !down, half, end)
+    let points: Vec<elk.graph.Point> = []
+    if free_start && free_end { points.push(middle) }
+    if !free_start {
+        points.push(elk.graph.Point { x: curve.x, y: e.from })
+        points.push(elk.graph.Point { x, y: e.from })
+    }
+    if !free_end {
+        points.push(elk.graph.Point { x, y: e.to })
+        points.push(elk.graph.Point { x: right, y: e.to })
+    }
+    points
+}
+
+/// Whether the curve bends closer to its start or its end: 1, -1 or 0. That depends on which has more edges.
+priv fn lean(a: Arena, edge: EdgeId) -> f64 {
+    // All parts of a long edge but the first are gone by now.
+    if !a.ports[a.edges[edge.i].source.i].outgoing.contains(edge) { return 0.0 }
+    let out = a.outgoing(a.source_node(edge)).len()
+    let into = a.incoming(a.target_node(edge)).len()
+    if out > into { 1.0 } else if out < into { -1.0 } else { 0.0 }
+}
+
+/// Whether the line misses the next node below, or above.
+priv fn passes(a: Arena, part: Part, places: Vec<u64>, node: NodeId, below: bool, from: elk.graph.Point, to: elk.graph.Point) -> bool {
+    let layer = a.nodes[node.i].layer
+    let place = places[node.i]
+    if if below { place + 1 >= part.layers[layer].len() } else { place == 0 } { return true }
+    let next = a.nodes[part.layers[layer][if below { place + 1 } else { place - 1 }].i]
+    let left = next.at.x - next.margin.left
+    let top = next.at.y - next.margin.top
+    let right = left + (next.size.x + (next.margin.left + next.margin.right))
+    let bottom = top + (next.size.y + (next.margin.top + next.margin.bottom))
+    if [from, to].all({ p => p.x > left && p.x < right && p.y > top && p.y < bottom }) { return false }
+    let corners = [
+        elk.graph.Point { x: left, y: top }, elk.graph.Point { x: right, y: top }
+        elk.graph.Point { x: right, y: bottom }, elk.graph.Point { x: left, y: bottom }
+    ]
+    for k in 0..4u64 { if lines_cross(corners[k], corners[(k + 1) % 4], from, to) { return false } }
+    true
+}
+
+/// `ElkMath.intersects`: whether two lines cross somewhere between their ends.
+priv fn lines_cross(a: elk.graph.Point, b: elk.graph.Point, c: elk.graph.Point, d: elk.graph.Point) -> bool {
+    let one = elk.graph.Point { x: b.x - a.x, y: b.y - a.y }
+    let two = elk.graph.Point { x: d.x - c.x, y: d.y - c.y }
+    let cross = two.x * one.y - one.x * two.y
+    if cross.abs() <= NEAR_ZERO { return false }
+    let s = 1.0 / cross * ((a.x - c.x) * one.y - (a.y - c.y) * one.x)
+    let t = 1.0 / cross * -(-(a.x - c.x) * two.y + (a.y - c.y) * two.x)
+    [s, t].all({ x => x > NEAR_ZERO && x < 1.0 && (x - 1.0).abs() > NEAR_ZERO })
+}
+
+priv const NEAR_ZERO: f64 = 0.00001
+
+/// A control point of a cubic B-spline (`PolarCP`) with the three knots it belongs to.
+@derive(Copy) priv struct PolarPoint { priv at: elk.graph.Point, priv knots: [f64; 3] }
+
+/// `NubSpline`: the uniform spline that starts at its first control point and ends at its last, as a chain of cubic
+/// Bézier curves. Returns their control points without the two ends.
+priv fn bezier_points(move control: Vec<elk.graph.Point>) -> Vec<elk.graph.Point> {
+    let points: Vec<elk.graph.Point> = []
+    for _ in control.len()..4 { points.push(control[0]) }
+    for p in control { points.push(p) }
+    let pieces = points.len() - 3
+    let knots: Vec<f64> = [0.0, 0.0, 0.0]
+    for k in 1..pieces { knots.push(k.to_f64() / pieces.to_f64()) }
+    for _ in 0..3 { knots.push(1.0) }
+    let polar = [PolarPoint { at: points[k], knots: [knots[k], knots[k + 1], knots[k + 2]] } for k in 0..points.len()]
+    let bezier: Vec<elk.graph.Point> = []
+    // `toBezier`: every inner knot is inserted twice more.
+    let last = polar[1]
+    for k in 1..pieces {
+        let knot = knots[k + 2]
+        let before = between_points(last, polar[k + 1], knot)
+        let after = between_points(polar[k + 1], polar[k + 2], knot)
+        bezier.push(last.at)
+        bezier.push(before.at)
+        bezier.push(between_points(before, after, knot).at)
+        last = after
+    }
+    bezier.push(last.at)
+    bezier.push(points[points.len() - 2])
+    bezier
+}
+
+/// The point between two others that belongs to the new knot.
+priv fn between_points(first: PolarPoint, second: PolarPoint, knot: f64) -> PolarPoint {
+    let start = first.knots[0]
+    let end = second.knots[2]
+    let scale = 1.0 / (end - start)
+    let knots: [f64; 3] = [first.knots[1], first.knots[2], knot]
+    // Knots are in order.
+    if knots[1] - knot > KNOT_TOLERANCE { knots = [knots[0], knot, knots[1]] }
+    if knots[0] - knot > KNOT_TOLERANCE { knots = [knot, knots[0], knots[2]] }
+    PolarPoint {
+        at: elk.graph.Point {
+            x: (first.at.x * (end - knot) + second.at.x * (knot - start)) * scale
+            y: (first.at.y * (end - knot) + second.at.y * (knot - start)) * scale
+        }
+        knots
+    }
+}
+
+priv const KNOT_TOLERANCE: f64 = 0.000001
+
+/// `SplineSelfLoopRouter`: a curve along the corners of an angular loop. `sides` are those it passes.
+priv fn curve_loop(corners: Vec<elk.graph.Point>, sides: Vec<elk.options.PortSide>, from: elk.graph.Point, to: elk.graph.Point, room: f64) -> Vec<elk.graph.Point> {
+    let points: Vec<elk.graph.Point> = [from]
+    for k in 1..corners.len() {
+        let one = corners[k - 1]
+        let other = corners[k]
+        let way = outward(sides[k - 1])
+        points.push(one)
+        points.push(elk.graph.Point { x: (one.x + other.x) * 0.5 + way.x * room, y: (one.y + other.y) * 0.5 + way.y * room })
+    }
+    points.push(corners[corners.len() - 1])
+    points.push(to)
+    bezier_points(move points)
+}

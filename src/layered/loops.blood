@@ -584,6 +584,14 @@ pub fn LoopNode.bend_loops(mut n: LoopNode, mut a: Arena, settings: Settings) {
         let l = n.loops[k].clone()
         for e in l.edges {
             let bends = n.bend_edge(a, l, e, levels)
+            if settings.routing == elk.options.EDGE_ROUTING_POLYLINE {
+                let points: Vec<elk.graph.Point> = [n.anchor(a, e.source)]
+                for bend in bends { points.push(bend) }
+                points.push(n.anchor(a, e.target))
+                bends = cut_corners(points)
+            } else if settings.routing == elk.options.EDGE_ROUTING_SPLINES {
+                bends = curve_loop(bends, n.sides_passed(a, l, e), n.anchor(a, e.source), n.anchor(a, e.target), settings.edge_label)
+            }
             for bend in bends { stretch(mut grown, size, bend) }
             a.edges[e.edge.i].bends = move bends
         }
@@ -610,11 +618,28 @@ priv fn stretch(mut margin: elk.options.Spacing, size: elk.graph.Point, to: elk.
     margin.bottom = elk.util.java_max(margin.bottom, to.y - size.y)
 }
 
+priv fn side_at(side: u64) -> elk.options.PortSide { match side { NORTH => .North, EAST => .East, SOUTH => .South, _ => .West } }
+
+priv fn runs_clockwise(l: Loop, from: u64, to: u64) -> bool { (from + 1) % 4 == to || ((from + 2) % 4 == to && l.along[(from + 1) % 4]) }
+
+/// The sides that the loop runs along, from its first to its last.
+pub fn LoopNode.sides_passed(n: LoopNode, a: Arena, l: Loop, e: LoopEdge) -> Vec<elk.options.PortSide> {
+    let side = n.side(a, e.source)
+    let to = n.side(a, e.target)
+    let clockwise = runs_clockwise(l, side, to)
+    let passed: Vec<elk.options.PortSide> = [side_at(side)]
+    while side != to {
+        side = if clockwise { (side + 1) % 4 } else { (side + 3) % 4 }
+        passed.push(side_at(side))
+    }
+    passed
+}
+
 /// `computeOrthogonalBendPoints`.
 pub fn LoopNode.bend_edge(n: LoopNode, a: Arena, l: Loop, e: LoopEdge, levels: Vec<Vec<f64>>) -> Vec<elk.graph.Point> {
     let side = n.side(a, e.source)
     let to = n.side(a, e.target)
-    let clockwise = (side + 1) % 4 == to || ((side + 2) % 4 == to && l.along[(side + 1) % 4])
+    let clockwise = runs_clockwise(l, side, to)
     // ELK makes room for labels on top of the line, though only at the corners.
     let inline = a.edges[e.edge.i].labels.any({ m => a.labels[m.i].inline })
     let bends: Vec<elk.graph.Point> = [n.over_port(a, l, e.source, levels)]

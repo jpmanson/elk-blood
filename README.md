@@ -14,6 +14,7 @@ Lee y escribe el mismo JSON que `elkjs`.
 | `layered`: grafos anidados, con puertos que conectan hacia dentro o con `INCLUDE_CHILDREN` | hecho |
 | `layered`: todas las estrategias de ciclos (`cycleBreaking`) y de capas (`layering`), y `layerConstraint` | hecho |
 | `layered`: todas las estrategias de posición (`nodePlacement`) y sus opciones, incluidos los nodos flexibles | hecho |
+| `layered`: aristas `ORTHOGONAL`, `POLYLINE` y `SPLINES` (`edgeRouting`), con sus opciones | hecho |
 | `layered`: demás estrategias, y `greedySwitchHierarchical` distinto de `OFF` | pendiente: devuelven `Error.Unsupported` |
 | Resto de algoritmos | pendiente: devuelven `Error.Unsupported` |
 
@@ -48,7 +49,8 @@ Con `generate_layered.js`, `PORTS=1`, `LABELS=1`, `EDGE_LABELS=1` y `LOOPS=1` a�
 puertos, etiquetas de aristas y self loops. `NESTED=ports` anida grafos con puertos que conectan hacia dentro, y
 `NESTED=tree` calcula varios niveles juntos con `INCLUDE_CHILDREN`. `STRATEGIES=1` elige otras estrategias para ciclos y
 capas, y `STRATEGIES=order`, las que dependen del orden de los nodos o de sus posiciones. `STRATEGIES=place` elige otras formas de colocar los nodos dentro de su
-capa. Las opciones se pueden combinar, salvo los valores de `STRATEGIES`.
+capa. `ROUTING=polyline` y `ROUTING=splines` trazan así la mayoría de las aristas. Las opciones se pueden combinar, salvo los
+valores de una misma.
 
 `TOLERANCE=0` exige igualdad exacta; `REASONS=1` muestra los errores en que coinciden ambos.
 
@@ -80,6 +82,8 @@ capa. Las opciones se pueden combinar, salvo los valores de `STRATEGIES`.
   del nivel que está colocando. Este port no los tiene en cuenta, y `tests/oracle/elk.js` corrige `elkjs` para comparar.
 - **Capas `INTERACTIVE` con `layerConstraint` y etiquetas en medio de una arista:** si la restricción deja la arista al
   revés, ELK falla o mueve la etiqueta a otra capa. Este port la deja donde está, así que el resultado puede no coincidir.
+- **`SPLINES` con aristas que ELK no sabe seguir:** si una arista llega a un puerto exterior por el lado equivocado, o da
+  vueltas entre puertos exteriores, ELK falla con un error interno o no termina. Este port devuelve `Error.InvalidGraph`.
 
 ## Diseño
 
@@ -88,7 +92,8 @@ capa. Las opciones se pueden combinar, salvo los valores de `STRATEGIES`.
 
 `src/layered` trabaja sobre su propio modelo (`Arena`), como el `LGraph` de ELK. `layout.blood` encadena las fases:
 ciclos (`cycles`), capas (`layering`, y `layerers`, `model_order` e `interactive` para las demás estrategias), cruces (`crossings`, `greedy_switch`), posición (`placers`, que elige entre
-`placement`, `linear_segments` y `simplex_placement`) y trazado (`routing`, `segments`, `splitting`). `network_simplex` sirve
+`placement`, `linear_segments` y `simplex_placement`) y trazado (`routing`, `segments` y `splitting` para
+aristas ortogonales; `polyline` y `splines` para las demás). `network_simplex` sirve
 tanto para las capas como para las posiciones.
 Los puertos se tratan en `ports`, `constraints` y `lateral` (los del norte y del sur); las etiquetas de aristas, en
 `labels`; los self loops, en `loops`. Los puertos del propio grafo se representan con nodos auxiliares (`external`, `layer_rules`);

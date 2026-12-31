@@ -95,7 +95,8 @@ priv fn detach_side(mut a: Arena, node: NodeId, side: elk.options.PortSide, laye
 }
 
 /// Gives the edges back to the ports, with a bend where the dummy node was, and removes the dummies.
-priv fn reattach_lateral_ports(mut a: Arena, mut part: Part) {
+/// For splines the ports only remember the height of the bend.
+priv fn reattach_lateral_ports(mut a: Arena, mut part: Part, curved: bool) {
     for layer in 0..part.layers.len() {
         for node in part.layers[layer] {
             if a.nodes[node.i].kind != .Lateral { continue }
@@ -104,14 +105,17 @@ priv fn reattach_lateral_ports(mut a: Arena, mut part: Part) {
             let passes = a.nodes[node.i].ports.len() > 1
             for port in a.nodes[node.i].ports.clone() {
                 let .Some(origin) = a.ports[port.i].stands_for else { continue }
+                if curved { a.ports[origin.i].turn = .Some(y) }
                 let bend = elk.graph.Point { x: a.anchor(origin).x, y }
                 for edge in a.ports[port.i].incoming.clone() {
                     a.set_target(edge, origin)
+                    if curved { continue }
                     a.edges[edge.i].bends.push(bend)
                     if passes { a.edges[edge.i].junctions.push(bend) }
                 }
                 for edge in a.ports[port.i].outgoing.clone() {
                     a.set_source(edge, origin)
+                    if curved { continue }
                     let bends: Vec<elk.graph.Point> = [bend]
                     for later in a.edges[edge.i].bends { bends.push(later) }
                     a.edges[edge.i].bends = move bends

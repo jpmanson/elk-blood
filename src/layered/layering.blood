@@ -132,23 +132,25 @@ priv fn cut_edge(mut a: Arena, edge: EdgeId, thickness: f64) -> NodeId {
 }
 
 /// `LongEdgeJoiner`: removes the dummies and joins their edges' bend points.
-priv fn join_long_edges(mut a: Arena, mut part: Part) {
+priv fn join_long_edges(mut a: Arena, mut part: Part, extra_bends: bool) {
     for layer in 0..part.layers.len() {
         for node in part.layers[layer].clone() {
             if a.nodes[node.i].kind != .LongEdge { continue }
-            join_at(mut a, node)
+            join_at(mut a, node, extra_bends)
         }
         part.layers[layer] = [n for n in part.layers[layer] if a.nodes[n.i].kind != .LongEdge]
     }
 }
 
-/// `joinAt`: joins the edges that meet at the node. Those at the same place in the lists of its ports belong together.
-priv fn join_at(mut a: Arena, node: NodeId) {
+/// `joinAt`: joins the edges that meet at the node, with a bend there if asked for. Those at the same place in the lists of its ports belong together.
+priv fn join_at(mut a: Arena, node: NodeId, bent: bool) {
+    let middle = a.anchor(a.nodes[node.i].ports[0])
     for _ in 0..a.incoming(node).len() {
         // An edge may lead back to the node, so the lists change on the way.
         let into = a.incoming(node)
         let out = a.outgoing(node)
         if into.is_empty() || out.is_empty() { return }
+        if bent { a.edges[into[0].i].bends.push(middle) }
         join_edges(mut a, into[0], out[0])
     }
 }

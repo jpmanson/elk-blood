@@ -139,12 +139,13 @@ priv fn prepare(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.
         fail elk.Error.InvalidGraph("This layering strategy finds no layer for northern or southern ports without edges.")
     }
     level.replaced = []
-    if level.external { level.replaced = replace_upright_externals(mut a, mut level.part, level.freedom) }
+    // Only orthogonal routing leads edges to outer ports above and below the graph.
+    if level.external && settings.is_orthogonal() { level.replaced = replace_upright_externals(mut a, mut level.part, level.freedom) }
     split_long_edges(mut a, mut level.part)
     assign_port_sides(mut a, level.part)
-    if level.shared_ports || level.fixed_ports { wrap_inverted_ports(mut a, mut level.part) }
+    if level.shared_ports || level.fixed_ports || !settings.is_orthogonal() { wrap_inverted_ports(mut a, mut level.part) }
     sort_ports(mut a, level.part)
-    if level.fixed_ports && level.lateral_ports { detach_lateral_ports(mut a, mut level.part) }
+    if level.lateral_ports && (level.fixed_ports || !settings.is_orthogonal()) { detach_lateral_ports(mut a, mut level.part) }
 }
 
 /// The steps from there to the finished layout, which is still turned.
@@ -163,17 +164,27 @@ priv fn finish(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.E
         choose_label_layers(mut a, mut level.part, settings)
         choose_label_sides(mut a, level.part, settings)
     }
-    if level.shared_ports { merge_dummies(mut a, mut level.part) }
-    if level.external { widen_stand_ins(mut a, level.part, settings) }
+    if level.shared_ports && settings.is_orthogonal() { merge_dummies(mut a, mut level.part) }
+    if level.external && settings.is_orthogonal() { widen_stand_ins(mut a, level.part, settings) }
     place_nodes(mut a, mut level, g)?
     measure_layers(a, mut level.part)
     if level.external { fix_outer_ports(mut a, level.part, level.pad, level.freedom) }
-    route_edges(mut a, mut level.part, settings, mut level.random)
-    if level.external { route_outer_edges(mut a, mut level.part, settings, level.pad, level.freedom, level.replaced, mut level.random) }
-    join_long_edges(mut a, mut level.part)
+    let curved = settings.routing == elk.options.EDGE_ROUTING_SPLINES
+    let curves = Curves.new(a)
+    if curved {
+        if level.lateral_ports { reattach_lateral_ports(mut a, mut level.part, true) }
+        curves = route_curves(mut a, mut level.part, settings, mut level.random)?
+    } else if settings.routing == elk.options.EDGE_ROUTING_POLYLINE {
+        route_slanted_edges(mut a, mut level.part, settings)
+    } else {
+        route_edges(mut a, mut level.part, settings, mut level.random)
+    }
+    if level.external && settings.is_orthogonal() { route_outer_edges(mut a, mut level.part, settings, level.pad, level.freedom, level.replaced, mut level.random) }
+    join_long_edges(mut a, mut level.part, settings.extra_bends)
     if level.self_loops { restore_loops(mut a, level.loops, settings) }
-    if level.fixed_ports && level.lateral_ports { reattach_lateral_ports(mut a, mut level.part) }
+    if !curved && level.lateral_ports && (level.fixed_ports || !settings.is_orthogonal()) { reattach_lateral_ports(mut a, mut level.part, false) }
     if level.center_labels { place_center_labels(mut a, mut level.part, settings) }
+    if curved { draw_curves(mut a, level.part, settings, move curves) }
     if level.end_labels { sort_end_labels(a, level.part, mut level.ends) }
     restore_reversed_edges(mut a, level.part)
     place_end_labels(mut a, level.ends, settings)

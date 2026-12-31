@@ -495,5 +495,10 @@ priv fn export_edge(mut g: elk.graph.Graph, a: Arena, levels: Vec<Level>, links:
         let points = [shifted(p, offset) for p in a.edges[edge.i].junctions]
         g.edges[origin.i].props.set(elk.options.JUNCTION_POINTS, elk.options.Value.Chain(move points))
     }
-    g.edges[origin.i].props.unset(elk.options.EDGE_ROUTING)
+    // Tells renderers to read the bends as control points.
+    if levels[a.nodes[a.source_node(edge).i].level].settings.routing == elk.options.EDGE_ROUTING_SPLINES {
+        g.edges[origin.i].props.set(elk.options.EDGE_ROUTING, elk.options.Value.Enum(elk.options.EDGE_ROUTING_SPLINES))
+    } else {
+        g.edges[origin.i].props.unset(elk.options.EDGE_ROUTING)
+    }
 }

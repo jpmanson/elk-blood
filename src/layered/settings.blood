@@ -27,6 +27,10 @@ priv const SPACING_EDGE_NODE: str = "org.eclipse.elk.spacing.edgeNode"
 priv const SPACING_EDGE_EDGE: str = "org.eclipse.elk.spacing.edgeEdge"
 priv const SPACING_EDGE_LABEL: str = "org.eclipse.elk.spacing.edgeLabel"
 priv const SPACING_NODE_LOOP: str = "org.eclipse.elk.spacing.nodeSelfLoop"
+priv const SLOPE_ZONE: str = "org.eclipse.elk.layered.edgeRouting.polyline.slopedEdgeZoneWidth"
+priv const SPLINE_MODE: str = "org.eclipse.elk.layered.edgeRouting.splines.mode"
+priv const SLOPPY_SPACING: str = "org.eclipse.elk.layered.edgeRouting.splines.sloppy.layerSpacingFactor"
+priv const EXTRA_BENDS: str = "org.eclipse.elk.layered.unnecessaryBendpoints"
 priv const LOOP_DISTRIBUTION: str = "org.eclipse.elk.layered.edgeRouting.selfLoopDistribution"
 priv const LOOP_ORDER: str = "org.eclipse.elk.layered.edgeRouting.selfLoopOrdering"
 priv const EDGE_LABEL_END: str = "org.eclipse.elk.edgeLabels.placement"
@@ -80,11 +84,14 @@ org.eclipse.elk.layered.highDegreeNodes.treatment false
 org.eclipse.elk.layered.layerUnzipping.strategy NONE
 org.eclipse.elk.layered.layering.nodePromotion.strategy NONE
 org.eclipse.elk.layered.mergeEdges false
-org.eclipse.elk.layered.unnecessaryBendpoints false
 org.eclipse.elk.layered.wrapping.strategy OFF
 """
 
 priv const HANDLED: str = """
+org.eclipse.elk.layered.unnecessaryBendpoints
+org.eclipse.elk.layered.edgeRouting.polyline.slopedEdgeZoneWidth
+org.eclipse.elk.layered.edgeRouting.splines.mode
+org.eclipse.elk.layered.edgeRouting.splines.sloppy.layerSpacingFactor
 org.eclipse.elk.layered.thoroughness
 org.eclipse.elk.layered.cycleBreaking.strategy
 org.eclipse.elk.layered.layering.strategy
@@ -228,13 +235,17 @@ pub struct Settings {
     priv dampening: f64
     /// What placement may change about nodes that do not say so themselves.
     priv flexibility: u64
+    /// `EdgeRouting`.
+    priv routing: u64
+    priv slope_zone: f64
+    priv spline_mode: u64
+    priv sloppy_spacing: f64
+    /// Whether long edges get a bend in every layer.
+    priv extra_bends: bool
 }
 
 priv fn read_settings(props: elk.options.Props, owner: str) -> Settings fails { elk.Error } {
-    let routing = props.ordinal(elk.options.EDGE_ROUTING)
-    if props.has(elk.options.EDGE_ROUTING) && routing != elk.options.EDGE_ROUTING_ORTHOGONAL {
-        fail elk.Error.Unsupported("Only orthogonal edge routing is ported (on '$owner').")
-    }
+    let routing = if props.has(elk.options.EDGE_ROUTING) { props.ordinal(elk.options.EDGE_ROUTING) } else { elk.options.EDGE_ROUTING_ORTHOGONAL }
     let cycles = props.ordinal(CYCLE_BREAKING)
     let layering = props.ordinal(LAYERING)
     let aspect = props.double(elk.options.ASPECT_RATIO, LAYERED_ASPECT_RATIO)
@@ -283,17 +294,22 @@ priv fn read_settings(props: elk.options.Props, owner: str) -> Settings fails { 
         greedy_switch_limit: limit
         placement: if props.has(NODE_PLACEMENT) { props.ordinal(NODE_PLACEMENT) } else { PLACE_BRANDES_KOEPF }
         placement_again: if props.has(PLACEMENT_AGAIN) { .Some(props.ordinal(PLACEMENT_AGAIN)) } else { .None }
-        favor_straight: !props.has(FAVOR_STRAIGHT) || props.flag(FAVOR_STRAIGHT)
+        favor_straight: if props.has(FAVOR_STRAIGHT) { props.flag(FAVOR_STRAIGHT) } else { routing == elk.options.EDGE_ROUTING_ORTHOGONAL }
         straighten: !props.has(EDGE_STRAIGHTENING) || props.ordinal(EDGE_STRAIGHTENING) != 0
         alignment: props.ordinal(FIXED_ALIGNMENT)
         dampening: props.double(DAMPENING, 0.3)
         flexibility: props.ordinal(DEFAULT_FLEXIBILITY)
+        routing, slope_zone: props.double(SLOPE_ZONE, 2.0), extra_bends: props.flag(EXTRA_BENDS)
+        spline_mode: if props.has(SPLINE_MODE) { props.ordinal(SPLINE_MODE) } else { SLOPPY }
+        sloppy_spacing: props.double(SLOPPY_SPACING, 0.2)
         port_labels: 0, port_label_group: true, size_for_port_labels: false
         merge_hierarchy: !props.has(MERGE_HIERARCHY_EDGES) || props.flag(MERGE_HIERARCHY_EDGES)
         sweepiness: props.double(HIERARCHICAL_SWEEPINESS, 0.1)
         port_port: props.double(elk.options.SPACING_PORT_PORT, 10.0)
     }
 }
+
+pub fn Settings.is_orthogonal(s: Settings) -> bool { s.routing != elk.options.EDGE_ROUTING_POLYLINE && s.routing != elk.options.EDGE_ROUTING_SPLINES }
 
 /// `Spacings.getVerticalSpacing`: the gap to keep between two neighbours in a layer.
 pub fn Settings.gap(s: Settings, a: Node, b: Node) -> f64 { s.kind_gap(a.kind, b.kind) }

@@ -1,0 +1,116 @@
+/// Phase 5, `PolylineEdgeRouter`: places the layers from left to right, further apart the steeper the
+/// edges between them, which run straight from one layer to the next.
+namespace elk.layered
+
+/// How far two layers move apart for each unit that an edge between them goes up or down.
+priv const SPACE_PER_HEIGHT: f64 = 0.4
+/// An edge that goes up or down by less than this needs no bend.
+priv const LEAST_HEIGHT: f64 = 1.0
+
+priv fn route_slanted_edges(mut a: Arena, mut part: Part, settings: Settings) {
+    let slope = SPACE_PER_HEIGHT * elk.util.java_min(1.0, settings.edge_edge_between / settings.node_node_between)
+    let junctions: Vec<elk.graph.Point> = []
+    let x = 0.0
+    if !part.layers.is_empty() { x = slope * height_on_left(a, part.layers[0]) }
+    for k in 0..part.layers.len() {
+        let is_last = k + 1 == part.layers.len()
+        let outer = part.layers[k].all({ n => a.nodes[n.i].is_external_on(.East, .West) })
+        if outer && x > 0.0 { x -= settings.node_node_between }
+        let width = part.layer_sizes[k].x
+        place_layer(mut a, part.layers[k], width, x)
+        let highest = 0.0
+        for node in part.layers[k] {
+            for edge in a.outgoing(node) {
+                let source = a.edges[edge.i].source
+                let from = a.anchor(source).y
+                let to = a.anchor(a.edges[edge.i].target).y
+                if a.is_in_layer(edge) {
+                    let left = a.ports[source.i].side != .East
+                    let out = slope * (from - to).abs()
+                    bend_first(mut a, edge, elk.graph.Point { x: if left { x - out } else { x + width + out }, y: (from + to) / 2.0 })
+                    // The space to the left has been reserved along with the layer before.
+                    if a.ports[source.i].side == .West { continue }
+                }
+                highest = elk.util.java_max(highest, (to - from).abs())
+            }
+            if a.nodes[node.i].kind != .External { bend_at_layer(mut a, node, x, width, settings.slope_zone, mut junctions) }
+        }
+        if !is_last { highest = elk.util.java_max(highest, height_on_left(a, part.layers[k + 1])) }
+        let gap = slope * highest
+        if !outer && !is_last { gap += settings.node_node_between }
+        x += width + gap
+    }
+    part.size.x = x
+}
+
+/// `calculateWestInLayerEdgeYDiff`: the height of the highest edge that leaves the layer to the left and comes back.
+priv fn height_on_left(a: Arena, layer: Vec<NodeId>) -> f64 {
+    let highest = 0.0
+    for node in layer {
+        for edge in a.outgoing(node) {
+            let source = a.edges[edge.i].source
+            if !a.is_in_layer(edge) || a.ports[source.i].side != .West { continue }
+            highest = elk.util.java_max(highest, (a.anchor(a.edges[edge.i].target).y - a.anchor(source).y).abs())
+        }
+    }
+    highest
+}
+
+/// `processNode`: edges run level up to the border of the layer, unless the node almost reaches it.
+priv fn bend_at_layer(mut a: Arena, node: NodeId, x: f64, width: f64, zone: f64, mut junctions: Vec<elk.graph.Point>) {
+    let stays = a.nodes[node.i].kind == .LongEdge && a.connected(node).any({ e => a.is_in_layer(e) })
+    for port in a.nodes[node.i].ports.clone() {
+        let anchor = a.anchor(port)
+        if a.nodes[node.i].kind == .Lateral && a.ports[port.i].stands_for is .Some(origin) {
+            anchor.x = a.anchor(origin).x
+            a.nodes[node.i].at.x = anchor.x
+        }
+        let side = a.ports[port.i].side
+        if side != .East && side != .West { continue }
+        let at = elk.graph.Point { x: if side == .East { x + width } else { x }, y: anchor.y }
+        if (anchor.x - at.x).abs() <= zone && !stays { continue }
+        let edges = a.port_edges(port)
+        for edge in edges {
+            if !((a.anchor(a.opposite_port(edge, port)).y - at.y).abs() > LEAST_HEIGHT) { continue }
+            if !a.is_in_layer(edge) && a.anchor(port) == at { continue }
+            if a.edges[edge.i].source == port { bend_first(mut a, edge, at) } else { a.edges[edge.i].bends.push(at) }
+            if edges.len() > 1 && !junctions.contains(at) {
+                junctions.push(at)
+                a.edges[edge.i].junctions.push(at)
+            }
+        }
+    }
+}
+
+priv fn bend_first(mut a: Arena, edge: EdgeId, at: elk.graph.Point) {
+    let bends: Vec<elk.graph.Point> = [at]
+    for later in a.edges[edge.i].bends { bends.push(later) }
+    a.edges[edge.i].bends = move bends
+}
+
+/// How much `cut_corners` takes off each corner, if there is room.
+priv const CORNER: f64 = 10.0
+
+/// `cutCorners`: replaces each point between the first and the last with one before it and one after it.
+priv fn cut_corners(points: Vec<elk.graph.Point>) -> Vec<elk.graph.Point> {
+    let cut: Vec<elk.graph.Point> = []
+    for k in 1..points.len() - 1 {
+        let before = way(points[k], points[k - 1])
+        let after = way(points[k], points[k + 1])
+        let by = elk.util.java_min(CORNER, (before.x + before.y).abs() / 2.0)
+        by = elk.util.java_min(by, (after.x + after.y).abs() / 2.0)
+        for to in [before, after] {
+            cut.push(elk.graph.Point { x: sign(to.x) * by + points[k].x, y: sign(to.y) * by + points[k].y })
+        }
+    }
+    cut
+}
+
+/// The way from one point to another, without what is too short to count.
+priv fn way(from: elk.graph.Point, to: elk.graph.Point) -> elk.graph.Point {
+    let x = to.x - from.x
+    let y = to.y - from.y
+    elk.graph.Point { x: if x.abs() <= 0.01 { 0.0 } else { x }, y: if y.abs() <= 0.01 { 0.0 } else { y } }
+}
+
+priv fn sign(x: f64) -> f64 { if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { x } }

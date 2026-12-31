@@ -9,6 +9,7 @@
 // STRATEGIES=1 adds other strategies for cycles and layers, and nodes that have to go to the first or last layer.
 // STRATEGIES=order adds those that depend on the order of the nodes or on their positions instead.
 // STRATEGIES=place adds those that place nodes within their layers instead.
+// ROUTING=polyline or splines draws most edges that way. It goes along with all of the above.
 // DENSE=1 prints equally sized, densely connected rows of nodes instead. Their edges often need split segments.
 const count = +(process.argv[2] ?? 1000);
 let state = +(process.argv[3] ?? 1);
@@ -37,6 +38,7 @@ const nested = process.env.NESTED;
 const withStrategies = !!process.env.STRATEGIES;
 const byPlace = process.env.STRATEGIES === 'place';
 const byOrder = process.env.STRATEGIES === 'order';
+const routing = process.env.ROUTING;
 const withLoops = !!process.env.LOOPS;
 const withEdgeLabels = !!process.env.EDGE_LABELS;
 const strategies = ['MEDIAN_LAYER', 'TAIL_LAYER', 'HEAD_LAYER', 'SPACE_EFFICIENT_LAYER', 'WIDEST_LAYER', 'CENTER_LAYER'];
@@ -138,6 +140,13 @@ function options() {
     if (chance(0.5)) o['elk.layered.edgeLabels.centerLabelPlacementStrategy'] = pick(strategies);
   }
   if (withLoops) spacing(0.3, 'elk.spacing.nodeSelfLoop');
+  if (routing) {
+    if (chance(0.9)) o['elk.edgeRouting'] = chance(0.8) ? routing.toUpperCase() : pick(['UNDEFINED', 'ORTHOGONAL', 'POLYLINE']);
+    if (chance(0.3)) o['elk.layered.edgeRouting.polyline.slopedEdgeZoneWidth'] = pick([0, int(1, 30), next() * 10]);
+    if (chance(0.5)) o['elk.layered.edgeRouting.splines.mode'] = pick(['CONSERVATIVE', 'CONSERVATIVE_SOFT', 'SLOPPY']);
+    if (chance(0.2)) o['elk.layered.edgeRouting.splines.sloppy.layerSpacingFactor'] = next();
+    if (chance(0.2)) o['elk.layered.unnecessaryBendpoints'] = chance(0.8);
+  }
   if (withStrategies) {
     delete o['elk.nodeSize.fixedGraphSize'];
     if (byOrder) return orderOptions(o);

@@ -400,6 +400,7 @@ priv fn represent_all_ports(mut a: Arena, mut level: Level, node: NodeId, index:
 
 /// `CompoundGraphPostprocessor`: puts the edges between levels together again.
 priv fn join_hierarchy_edges(mut a: Arena, levels: Vec<Level>, mut links: Links) {
+    let extra_bends = levels[0].settings.extra_bends
     for edge in links.segments.keys() {
         let segments = links.in_order(a, levels, edge)
         let source = actual_port(a, a.edges[segments[0].edge.i].source)
@@ -419,7 +420,9 @@ priv fn join_hierarchy_edges(mut a: Arena, levels: Vec<Level>, mut links: Links)
             let end = shifted(a.anchor(part.target), offset)
             if last is .Some(before) {
                 let next = if turns.is_empty() { end } else { turns[0] }
-                if (before.x - next.x).abs() > 0.001 && (before.y - next.y).abs() > 0.001 { bends.push(start) }
+                let aside = (before.x - next.x).abs() > 0.001
+                let above = (before.y - next.y).abs() > 0.001
+                if (aside && above) || (extra_bends && (aside || above)) { bends.push(start) }
             }
             for p in turns { bends.push(p) }
             last = .Some(if turns.is_empty() { start } else { turns[turns.len() - 1] })

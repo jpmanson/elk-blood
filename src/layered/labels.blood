@@ -324,7 +324,7 @@ priv fn place_center_labels(mut a: Arena, mut part: Part, settings: Settings) {
                 }
             }
             for label in labels { a.edges[edge.i].labels.push(label) }
-            join_at(mut a, node)
+            join_at(mut a, node, settings.routing == elk.options.EDGE_ROUTING_POLYLINE)
         }
         part.layers[layer] = [n for n in part.layers[layer] if a.nodes[n.i].kind != .Label]
     }

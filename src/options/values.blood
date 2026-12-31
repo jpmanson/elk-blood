@@ -60,6 +60,7 @@ priv fn enum_names(id: str) -> Option<Vec<str>> {
         "org.eclipse.elk.nodeLabels.placement" =>
             .Some("H_LEFT H_CENTER H_RIGHT V_TOP V_CENTER V_BOTTOM INSIDE OUTSIDE H_PRIORITY".split(" "))
         "org.eclipse.elk.edgeLabels.placement" => .Some("CENTER HEAD TAIL".split(" "))
+        "org.eclipse.elk.layered.edgeRouting.splines.mode" => .Some("CONSERVATIVE CONSERVATIVE_SOFT SLOPPY".split(" "))
         "org.eclipse.elk.layered.edgeRouting.selfLoopDistribution" => .Some("EQUALLY NORTH NORTH_SOUTH".split(" "))
         "org.eclipse.elk.layered.edgeRouting.selfLoopOrdering" => .Some("STACKED REVERSE_STACKED SEQUENCED".split(" "))
         "org.eclipse.elk.layered.edgeLabels.sideSelection" =>

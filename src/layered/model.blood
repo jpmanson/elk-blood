@@ -122,6 +122,8 @@ pub struct Port {
     pub dummy: Option<NodeId>
     /// The other direction: the northern or southern port whose edges this port of a dummy node has.
     pub stands_for: Option<PortId>
+    /// `SPLINE_NS_PORT_Y_COORD`: the height at which splines turn to this northern or southern port.
+    pub turn: Option<f64>
     /// Whether a self loop starts or ends here.
     pub looped: bool
     /// Whether edges lead from here into the node, and the `External` node that they end at there.
@@ -217,7 +219,7 @@ pub fn Arena.add_port(mut a: Arena, node: NodeId, side: elk.options.PortSide) ->
     let port = PortId { i: a.ports.len() }
     let dot = elk.graph.Point {}
     a.ports.push(Port {
-        origin: .None, node, labels: [], at: dot, size: dot, side, anchor: dot, anchor_given: false, dummy: .None, stands_for: .None, looped: false
+        origin: .None, node, labels: [], at: dot, size: dot, side, anchor: dot, anchor_given: false, dummy: .None, stands_for: .None, turn: .None, looped: false
         inside: false, inner: .None, leads_out: true
         offset: .None, ratio: 0.0, index: .None, incoming: [], outgoing: []
     })
