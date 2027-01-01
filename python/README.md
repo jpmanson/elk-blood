@@ -31,8 +31,8 @@ for node in result["children"]:
 ```
 
 ```text
-a 12 12
-b 92 12
+a 12.0 12.0
+b 92.0 12.0
 ```
 
 - **Same JSON as [elkjs](https://github.com/kieler/elkjs).** Graphs and options that work there work here.
