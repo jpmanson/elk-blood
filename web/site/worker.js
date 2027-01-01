@@ -7,12 +7,12 @@ const ready = fetch('elk.wasm').then(response => {
 
 ready.then(() => postMessage({ ready: true }), error => postMessage({ failed: error.message }));
 
-onmessage = async ({ data: { id, graph } }) => {
+onmessage = async ({ data: { id, graph, mode } }) => {
   try {
     const layout = await ready;
     const start = performance.now();
-    const text = layout(graph);
-    postMessage({ id, text, time: performance.now() - start });
+    const text = mode === 'svg' ? layout.svg(graph) : layout(graph);
+    postMessage({ id, text, mode, time: performance.now() - start });
   } catch (error) {
     postMessage({ id, crashed: error.message });
   }

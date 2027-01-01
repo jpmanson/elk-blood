@@ -94,6 +94,7 @@
         <button type="button" id="connect" disabled>Connect</button>
         <button type="button" id="remove" disabled>Remove</button>
         <button type="button" id="reset">Reset</button>
+        <button type="button" id="export-svg">Export SVG</button>
       </div>
       <p class="status" id="status" role="status">Loading the layout engine…</p>
     </div>
@@ -127,7 +128,8 @@ g.set_option(.Graph, <i>"elk.direction"</i>, <i>"DOWN"</i>)?
 
 <b>let</b> layout = g.layout()?
 layout.node_rect(pay)       <em>// x, y, width, height</em>
-layout.edge_points(charge)  <em>// start, bends, end</em></code></pre>
+layout.edge_points(charge)  <em>// start, bends, end</em>
+layout.to_svg()             <em>// standalone SVG</em></code></pre>
   </section>
 
   <section id="algorithms">

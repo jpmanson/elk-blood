@@ -5,7 +5,17 @@ namespace elk.web
 /// the length of the result. If that is more than `out` holds, nothing is written.
 @export("elk_layout")
 pub fn layout(input: [u8], mut out: [u8]) -> u64 {
-    let bytes = std.bytes.of_str(lay_out(input))
+    write_result(lay_out(input), mut out)
+}
+
+/// Lays out the JSON graph in `input` and writes a standalone SVG, or `{"error": ".."}`, to `out`.
+@export("elk_layout_svg")
+pub fn layout_svg(input: [u8], mut out: [u8]) -> u64 {
+    write_result(lay_out_svg(input), mut out)
+}
+
+priv fn write_result(result: str, mut out: [u8]) -> u64 {
+    let bytes = std.bytes.of_str(result)
     if bytes.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, bytes) }
     bytes.len()
 }
@@ -13,6 +23,16 @@ pub fn layout(input: [u8], mut out: [u8]) -> u64 {
 priv fn lay_out(input: [u8]) -> str {
     let text = input.to_str() catch { std.Malformed { .. } => return failure("The input is not UTF-8") }
     elk.layout_json(text) catch {
+        elk.Error.InvalidJson { message } => failure("Invalid JSON: $message")
+        elk.Error.InvalidGraph { message } => failure(message)
+        elk.Error.InvalidOption { message, .. } => failure(message)
+        elk.Error.Unsupported { message } => failure(message)
+    }
+}
+
+priv fn lay_out_svg(input: [u8]) -> str {
+    let text = input.to_str() catch { std.Malformed { .. } => return failure("The input is not UTF-8") }
+    elk.layout_svg(text) catch {
         elk.Error.InvalidJson { message } => failure("Invalid JSON: $message")
         elk.Error.InvalidGraph { message } => failure(message)
         elk.Error.InvalidOption { message, .. } => failure(message)

@@ -25,6 +25,11 @@ function start() {
       call.reject(new Error('The layout engine stopped on this graph.'));
       return restart('The layout engine was restarted.');
     }
+    if (data.mode === 'svg') {
+      if (data.text.startsWith('{"error"')) call.reject(new Error(JSON.parse(data.text).error));
+      else call.resolve({ svg: data.text, time: data.time });
+      return;
+    }
     const result = JSON.parse(data.text);
     if (result.error !== undefined) call.reject(new Error(result.error));
     else call.resolve({ result, time: data.time });
@@ -47,13 +52,13 @@ function restart(reason, forGood) {
   else start();
 }
 
-function layout(graph) {
+function layout(graph, mode = 'json') {
   if (engineFailed) return Promise.reject(new Error(engineFailed));
   return new Promise((resolve, reject) => {
     const id = nextCall++;
     const timer = setTimeout(() => restart('The layout took too long, so it was stopped.'), LIMIT);
     calls.set(id, { resolve, reject, timer });
-    worker.postMessage({ id, graph });
+    worker.postMessage({ id, graph, mode });
   });
 }
 
@@ -534,6 +539,7 @@ function fail(text) {
   $('json-error').textContent = text ?? '';
   $('json').classList.toggle('invalid', !!text);
   $('stage').classList.toggle('stale', !!text);
+  $('export-svg').disabled = !!text;
   if (text) $('status').textContent = 'No layout';
 }
 
@@ -616,6 +622,22 @@ $('remove').onclick = () => {
   run();
 };
 $('reset').onclick = () => open(controls.sample.value);
+$('export-svg').onclick = async () => {
+  if (!graph) return;
+  const algorithm = optionsOf(graph).algorithm;
+  const sent = nested(graph) && algorithm !== 'layered' ? flat(graph) : graph;
+  try {
+    const { svg: text } = await layout(sent, 'svg');
+    const url = URL.createObjectURL(new Blob([text], { type: 'image/svg+xml;charset=utf-8' }));
+    const linkEl = document.createElement('a');
+    linkEl.href = url;
+    linkEl.download = `${controls.sample.value || 'graph'}.svg`;
+    linkEl.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) {
+    fail(explain(error.message, algorithm));
+  }
+};
 $('stage').onclick = () => {
   if (dragged) { dragged = false; return; }
   select(null);
