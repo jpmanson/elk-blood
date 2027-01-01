@@ -1457,3 +1457,31 @@ test "force and stress lay out graphs with labels, bendpoints, and majorization"
 
     assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"force"},"children":[{"id":"a"},{"id":"b"},{"id":"c"}],"edges":[{"id":"e","sources":["a","b"],"targets":["c"]}]}"#).contains("hyperedges")
 }
+
+test "rectpacking packs rectangles, eliminates whitespace, reorders interactively, and rejects invalid configs" {
+    let basic = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"algorithm":"rectpacking","elk.aspectRatio":1.3},"children":[{"id":"a","width":40,"height":20},{"id":"b","width":30,"height":50},{"id":"c","width":60,"height":25},{"id":"d","width":25,"height":45}]}"#)?)?
+    assert at(basic, "width")? == 130.0
+    assert at(basic, "height")? == 140.0
+    assert at(basic, "children/0/x")? == 15.0
+    assert at(basic, "children/1/x")? == 70.0
+    assert at(basic, "children/2/y")? == 80.0
+    assert at(basic, "children/3/x")? == 90.0
+
+    let ws = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"algorithm":"rectpacking","elk.rectpacking.whiteSpaceElimination.strategy":"EQUAL_BETWEEN_STRUCTURES","elk.rectpacking.orderBySize":true},"children":[{"id":"a","width":40,"height":20},{"id":"b","width":30,"height":50},{"id":"c","width":60,"height":25},{"id":"d","width":25,"height":45}]}"#)?)?
+    assert at(ws, "width")? == 175.0
+    assert at(ws, "height")? == 115.0
+    assert at(ws, "children/0/y")? == 80.0
+    assert at(ws, "children/0/width")? == 145.0
+    assert at(ws, "children/2/x")? == 100.0
+    assert at(ws, "children/2/height")? == 50.0
+
+    let interactive = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"algorithm":"rectpacking","elk.interactive":true,"elk.rectpacking.widthApproximation.strategy":"TARGET_WIDTH","elk.rectpacking.widthApproximation.targetWidth":80},"children":[{"id":"a","width":40,"height":20,"layoutOptions":{"elk.rectpacking.desiredPosition":2}},{"id":"b","width":30,"height":20},{"id":"c","width":35,"height":20}]}"#)?)?
+    assert at(interactive, "width")? == 110.0
+    assert at(interactive, "height")? == 85.0
+    assert at(interactive, "children/0/y")? == 50.0
+    assert at(interactive, "children/1/x")? == 15.0
+    assert at(interactive, "children/2/x")? == 60.0
+
+    assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"rectpacking","elk.rectpacking.packing.strategy":"NONE","elk.rectpacking.whiteSpaceElimination.strategy":"EQUAL_BETWEEN_STRUCTURES"},"children":[{"id":"a","width":30,"height":20}]}"#).contains("rows")
+    assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"rectpacking","elk.rectpacking.widthApproximation.strategy":"TARGET_WIDTH"},"children":[{"id":"a","width":30,"height":20}]}"#).contains("target width")
+}

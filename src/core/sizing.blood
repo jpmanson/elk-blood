@@ -1198,6 +1198,32 @@ pub fn place_stack(mut labels: Vec<LabelBox>, rect: elk.graph.Rect, across: u64,
     for k in 0..labels.len() { labels[k].at = cell.labels[k].at }
 }
 
+/// `NodeLabelAndSizeCalculator.process(graph, node, false, true)`:
+/// computes the minimum size of `node` without mutating `g`.
+pub fn node_min_size_estimate(g: elk.graph.Graph, node: elk.graph.NodeId) -> elk.graph.Point fails { elk.Error } {
+    let filled = node_box(g, node)
+    for pid in g.nodes[node.i].ports {
+        let port = g.ports[pid.i].clone()
+        let side = port.props.port_side()
+        if side == .Undefined {
+            fail elk.Error.InvalidGraph("Label and node size calculator can only be used with ports that have port sides assigned.")
+        }
+        let labels = [label_box(g.labels[lid.i]) for lid in port.labels]
+        let offset: Option<f64> = .None
+        if port.props.has(PORT_BORDER_OFFSET) { offset = .Some(port.props.double(PORT_BORDER_OFFSET, 0.0)) }
+        filled.ports.push(PortBox {
+            side
+            at: elk.graph.Point { x: port.rect.x, y: port.rect.y }
+            size: elk.graph.Point { x: port.rect.width, y: port.rect.height }
+            offset, ratio: 0.0, labels: move labels
+            connected: !port.outgoing.is_empty() || !port.incoming.is_empty()
+            inside: leads_inside(g, pid), before: 0.0, after: 0.0
+        })
+    }
+    size_node(mut filled)?
+    filled.size
+}
+
 /// `NodeMicroLayout.execute`: sizes child nodes and places their ports and labels.
 pub fn node_micro_layout(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Error } {
     for child in g.nodes[parent.i].children.clone() {

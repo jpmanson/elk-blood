@@ -1,0 +1,265 @@
+/// Pre-processors (`NodeSizeReorderer`, `InteractiveNodeReorderer`) and P1 width approximators for `rectpacking`.
+namespace elk.rectpacking
+
+priv const OPT_LPR: u64 = 0
+priv const OPT_LPB: u64 = 1
+priv const OPT_WDR: u64 = 2
+priv const OPT_WDB: u64 = 3
+priv const OPT_WHOLE: u64 = 4
+
+@derive(Copy) priv struct DrawingData {
+    priv dar: f64
+    priv width: f64
+    priv height: f64
+    priv option: u64
+    priv next_x: f64
+    priv next_y: f64
+    priv scale_measure: f64
+}
+
+priv fn new_drawing(dar: f64, width: f64, height: f64, option: u64, next_x: f64, next_y: f64) -> DrawingData {
+    let sm = if width > 0.0 && height > 0.0 { compute_scale_measure(width, height, dar) } else { 0.0 }
+    DrawingData { dar, width, height, option, next_x, next_y, scale_measure: sm }
+}
+
+/// `NodeSizeReorderer`: sorts `parent.children` by height descending.
+priv fn reorder_by_size(mut g: elk.graph.Graph, parent: elk.graph.NodeId) {
+    let children = g.nodes[parent.i].children.clone()
+    let order = elk.util.java_order(children.len(), { i, j =>
+        elk.util.java_compare(g.nodes[children[j].i].rect.height, g.nodes[children[i].i].rect.height)
+    })
+    g.nodes[parent.i].children = [children[i] for i in order]
+}
+
+/// `InteractiveNodeReorderer`: reorders children with `desiredPosition` and sets `currentPosition`.
+priv fn reorder_interactive(mut g: elk.graph.Graph, parent: elk.graph.NodeId) {
+    let children = g.nodes[parent.i].children.clone()
+    let fixed: Vec<elk.graph.NodeId> = []
+    let remaining: Vec<elk.graph.NodeId> = []
+    for c in children {
+        if g.nodes[c.i].props.has(elk.options.RECTPACKING_DESIRED_POSITION) {
+            fixed.push(c)
+        } else {
+            remaining.push(c)
+        }
+    }
+    let order = elk.util.java_order(fixed.len(), { i, j =>
+        let pa = g.nodes[fixed[i].i].props.int(elk.options.RECTPACKING_DESIRED_POSITION, -1)
+        let pb = g.nodes[fixed[j].i].props.int(elk.options.RECTPACKING_DESIRED_POSITION, -1)
+        if pa == pb {
+            // Tie-break by modelOrder descending (`compare(order[b], order[a])`).
+            if j < i { .Less } else if j > i { .Greater } else { .Equal }
+        } else if pa < pb {
+            .Less
+        } else {
+            .Greater
+        }
+    })
+    let sorted_fixed = [fixed[i] for i in order]
+    for c in sorted_fixed {
+        let pos = g.nodes[c.i].props.int(elk.options.RECTPACKING_DESIRED_POSITION, 0)
+        let idx = if pos < 0 { 0u64 } else if pos.to_u64() > remaining.len() { remaining.len() } else { pos.to_u64() }
+        remaining.insert(idx, c) catch { std.NotFound { .. } => { remaining.push(c) } }
+    }
+    for i in 0..remaining.len() {
+        g.nodes[remaining[i].i].props.set(elk.options.RECTPACKING_CURRENT_POSITION, elk.options.Value.Int(i.to_i64()))
+    }
+    g.nodes[parent.i].children = move remaining
+}
+
+priv fn calculate_y_for_lpr(g: elk.graph.Graph, x: f64, placed: Vec<elk.graph.NodeId>, last_placed: elk.graph.NodeId, spacing: f64) -> f64 {
+    let closest: Option<elk.graph.NodeId> = .None
+    let closest_bottom = 0.0
+    let lp_y = g.nodes[last_placed.i].rect.y
+    for r in placed {
+        let rr = g.nodes[r.i].rect
+        let bottom = rr.y + rr.height
+        if x < rr.x + rr.width + spacing {
+            if closest.is_none() || (lp_y - bottom < lp_y - closest_bottom) {
+                closest = .Some(r)
+                closest_bottom = bottom
+            }
+        }
+    }
+    if closest.is_none() { 0.0 } else { closest_bottom + spacing }
+}
+
+priv fn calculate_x_for_lpb(g: elk.graph.Graph, y: f64, placed: Vec<elk.graph.NodeId>, last_placed: elk.graph.NodeId, spacing: f64) -> f64 {
+    let closest: Option<elk.graph.NodeId> = .None
+    let closest_right = 0.0
+    let lp_x = g.nodes[last_placed.i].rect.x
+    for r in placed {
+        let rr = g.nodes[r.i].rect
+        let right = rr.x + rr.width
+        if y < rr.y + rr.height + spacing {
+            if closest.is_none() || (lp_x - right < lp_x - closest_right) {
+                closest = .Some(r)
+                closest_right = right
+            }
+        }
+    }
+    if closest.is_none() { 0.0 } else { closest_right + spacing }
+}
+
+priv fn calc_values_for_opt(
+    g: elk.graph.Graph,
+    opt: u64,
+    to_place: elk.graph.NodeId,
+    last_placed: elk.graph.NodeId,
+    drawing: DrawingData,
+    placed: Vec<elk.graph.NodeId>,
+    settings: Settings,
+) -> DrawingData {
+    let dw = drawing.width
+    let dh = drawing.height
+    let tw = g.nodes[to_place.i].rect.width
+    let th = g.nodes[to_place.i].rect.height
+    let lr = g.nodes[last_placed.i].rect
+    let sp = settings.spacing
+    let x = 0.0
+    let y = 0.0
+    let w = 0.0
+    let h = 0.0
+    if opt == OPT_LPR {
+        x = lr.x + lr.width + sp
+        y = if settings.last_place_shift { calculate_y_for_lpr(g, x, placed, last_placed, sp) } else { lr.y }
+        w = elk.util.java_max(dw, x + tw)
+        h = elk.util.java_max(dh, y + th)
+    } else if opt == OPT_LPB {
+        y = lr.y + lr.height + sp
+        x = if settings.last_place_shift { calculate_x_for_lpb(g, y, placed, last_placed, sp) } else { lr.x }
+        w = elk.util.java_max(dw, x + tw)
+        h = elk.util.java_max(dh, y + th)
+    } else if opt == OPT_WDR {
+        x = dw + sp
+        y = 0.0
+        w = dw + sp + tw
+        h = elk.util.java_max(dh, th)
+    } else {
+        x = 0.0
+        y = dh + sp
+        w = elk.util.java_max(dw, tw)
+        h = dh + sp + th
+    }
+    new_drawing(settings.aspect_ratio, w, h, opt, x, y)
+}
+
+priv fn filter_scale(candidates: Vec<DrawingData>, pad: elk.options.Spacing) -> Vec<DrawingData> {
+    let px = pad.left + pad.right
+    let py = pad.top + pad.bottom
+    let max_sm = -std.f64.INFINITY
+    for c in candidates { max_sm = elk.util.java_max(max_sm, compute_scale_measure(c.width + px, c.height + py, c.dar)) }
+    [c for c in candidates if compute_scale_measure(c.width + px, c.height + py, c.dar) == max_sm]
+}
+
+priv fn filter_area(candidates: Vec<DrawingData>, pad: elk.options.Spacing) -> Vec<DrawingData> {
+    let px = pad.left + pad.right
+    let py = pad.top + pad.bottom
+    let min_area = std.f64.INFINITY
+    for c in candidates { min_area = elk.util.java_min(min_area, (c.width + px) * (c.height + py)) }
+    [c for c in candidates if (c.width + px) * (c.height + py) == min_area]
+}
+
+priv fn filter_aspect(candidates: Vec<DrawingData>, aspect_ratio: f64, pad: elk.options.Spacing) -> Vec<DrawingData> {
+    let px = pad.left + pad.right
+    let py = pad.top + pad.bottom
+    let best = std.f64.INFINITY
+    for c in candidates { best = elk.util.java_min(best, ((c.width + px) / (c.height + py) - aspect_ratio).abs()) }
+    [c for c in candidates if ((c.width + px) / (c.height + py) - aspect_ratio).abs() == best]
+}
+
+priv fn check_special_cases(g: elk.graph.Graph, d1: DrawingData, d2: DrawingData, last_placed: elk.graph.NodeId, to_place: elk.graph.NodeId) -> DrawingData {
+    let o1 = d1.option
+    let o2 = d2.option
+    let b1 = o1 == OPT_LPB || o1 == OPT_WDB
+    let b2 = o2 == OPT_LPB || o2 == OPT_WDB
+    let r1 = o1 == OPT_LPR || o1 == OPT_WDR
+    let r2 = o2 == OPT_LPR || o2 == OPT_WDR
+    let lp1 = o1 == OPT_LPR || o1 == OPT_LPB
+    let lp2 = o2 == OPT_LPR || o2 == OPT_LPB
+    if b1 && b2 { return if o1 == OPT_WDB { d1 } else { d2 } }
+    if r1 && r2 { return if o1 == OPT_WDR { d1 } else { d2 } }
+    if lp1 && lp2 {
+        let lpr = if o1 == OPT_LPR { d1 } else { d2 }
+        let lpb = if o1 == OPT_LPR { d2 } else { d1 }
+        let lr = g.nodes[last_placed.i].rect
+        let tr = g.nodes[to_place.i].rect
+        let max_y_lpr = elk.util.java_max(lr.y + lr.height, lpr.next_y + tr.height)
+        let h_lpr = max_y_lpr - elk.util.java_min(lr.y, lpr.next_y)
+        let w_lpr = lpr.next_x + tr.width - lr.x
+        let area_lpr = w_lpr * h_lpr
+
+        let max_x_lpb = elk.util.java_max(lr.x + lr.width, lpb.next_x + tr.width)
+        let w_lpb = max_x_lpb - elk.util.java_min(lr.x, lpb.next_x)
+        let h_lpb = lpb.next_y + tr.height - lr.y
+        let area_lpb = w_lpb * h_lpb
+
+        if area_lpr <= area_lpb {
+            return if o1 == OPT_LPR { d1 } else { d2 }
+        }
+        return if o1 == OPT_LPB { d1 } else { d2 }
+    }
+    d1
+}
+
+priv fn find_best_candidate(
+    g: elk.graph.Graph,
+    opt1: DrawingData,
+    opt2: DrawingData,
+    opt3: DrawingData,
+    opt4: DrawingData,
+    to_place: elk.graph.NodeId,
+    last_placed: elk.graph.NodeId,
+    settings: Settings,
+) -> DrawingData {
+    let cands: Vec<DrawingData> = [opt1, opt2, opt3, opt4]
+    let order = if settings.optimization_goal == GOAL_MAX_SCALE {
+        [0u64, 1, 2]
+    } else if settings.optimization_goal == GOAL_ASPECT_RATIO {
+        [2u64, 1, 0]
+    } else {
+        [1u64, 0, 2]
+    }
+    for f in order {
+        if cands.len() > 1 {
+            if f == 0 { cands = filter_scale(cands, settings.padding) }
+            else if f == 1 { cands = filter_area(cands, settings.padding) }
+            else { cands = filter_aspect(cands, settings.aspect_ratio, settings.padding) }
+        }
+    }
+    if cands.len() == 1 { return cands[0] }
+    if cands.len() >= 2 { return check_special_cases(g, cands[0], cands[1], last_placed, to_place) }
+    opt1
+}
+
+/// P1: `GreedyWidthApproximator` or `TargetWidthWidthApproximator`. Returns `target_width`.
+priv fn approximate_width(mut g: elk.graph.Graph, parent: elk.graph.NodeId, settings: Settings) -> f64 fails { elk.Error } {
+    if settings.width_strategy == WIDTH_TARGET {
+        if settings.has_target_width { return settings.target_width_opt }
+        fail elk.Error.InvalidGraph("A target width has to be set if the TargetWidthWidthApproximator should be used.")
+    }
+    let rects = g.nodes[parent.i].children.clone()
+    reset_coordinates(mut g, rects)
+    if rects.is_empty() { return 0.0 }
+    let first = rects[0]
+    g.nodes[first.i].rect.x = 0.0
+    g.nodes[first.i].rect.y = 0.0
+    let placed: Vec<elk.graph.NodeId> = [first]
+    let last_placed = first
+    let current = new_drawing(settings.aspect_ratio, g.nodes[first.i].rect.width, g.nodes[first.i].rect.height, OPT_WHOLE, 0.0, 0.0)
+    for idx in 1..rects.len() {
+        let to_place = rects[idx]
+        let o1 = calc_values_for_opt(g, OPT_LPR, to_place, last_placed, current, placed, settings)
+        let o2 = calc_values_for_opt(g, OPT_LPB, to_place, last_placed, current, placed, settings)
+        let o3 = calc_values_for_opt(g, OPT_WDR, to_place, last_placed, current, placed, settings)
+        let o4 = calc_values_for_opt(g, OPT_WDB, to_place, last_placed, current, placed, settings)
+        let best = find_best_candidate(g, o1, o2, o3, o4, to_place, last_placed, settings)
+        g.nodes[to_place.i].rect.x = best.next_x
+        g.nodes[to_place.i].rect.y = best.next_y
+        best.option = OPT_WHOLE
+        current = best
+        last_placed = to_place
+        placed.push(to_place)
+    }
+    current.width
+}

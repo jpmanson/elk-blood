@@ -1,0 +1,630 @@
+/// Arena-backed row/stack/block data structures and settings for `org.eclipse.elk.rectpacking`.
+namespace elk.rectpacking
+
+priv const DEFAULT_PADDING: elk.options.Spacing = elk.options.Spacing { top: 15.0, right: 15.0, bottom: 15.0, left: 15.0 }
+priv const DOUBLE_MIN_POS: f64 = 4.9e-324
+
+priv const WIDTH_GREEDY: u64 = 0
+priv const WIDTH_TARGET: u64 = 1
+
+priv const GOAL_ASPECT_RATIO: u64 = 0
+priv const GOAL_MAX_SCALE: u64 = 1
+priv const GOAL_AREA: u64 = 2
+
+priv const PACK_COMPACTION: u64 = 0
+priv const PACK_SIMPLE: u64 = 1
+priv const PACK_NONE: u64 = 2
+
+priv const WS_EQUAL: u64 = 0
+priv const WS_TO_ASPECT_RATIO: u64 = 1
+priv const WS_NONE: u64 = 2
+
+@derive(Copy, Eq) priv struct RowId { priv i: u64 }
+@derive(Copy, Eq) priv struct StackId { priv i: u64 }
+@derive(Copy, Eq) priv struct BlockId { priv i: u64 }
+@derive(Copy, Eq) priv struct BlockRowId { priv i: u64 }
+
+priv struct Settings {
+    priv aspect_ratio: f64
+    priv fixed_graph_size: bool
+    priv padding: elk.options.Spacing
+    priv spacing: f64
+    priv omit_micro_layout: bool
+    priv trybox: bool
+    priv order_by_size: bool
+    priv interactive: bool
+    priv width_strategy: u64
+    priv has_target_width: bool
+    priv target_width_opt: f64
+    priv optimization_goal: u64
+    priv last_place_shift: bool
+    priv packing_strategy: u64
+    priv row_height_reevaluation: bool
+    priv compaction_iterations: i64
+    priv whitespace_strategy: u64
+}
+
+priv fn read_settings(props: elk.options.Props) -> Settings {
+    let goal = if props.has(elk.options.RECTPACKING_WIDTH_APPROX_OPTIMIZATION_GOAL) {
+        props.ordinal(elk.options.RECTPACKING_WIDTH_APPROX_OPTIMIZATION_GOAL)
+    } else {
+        GOAL_MAX_SCALE
+    }
+    let lps = if props.has(elk.options.RECTPACKING_WIDTH_APPROX_LAST_PLACE_SHIFT) {
+        props.flag(elk.options.RECTPACKING_WIDTH_APPROX_LAST_PLACE_SHIFT)
+    } else {
+        true
+    }
+    let ws = if props.has(elk.options.RECTPACKING_WHITE_SPACE_ELIMINATION_STRATEGY) {
+        props.ordinal(elk.options.RECTPACKING_WHITE_SPACE_ELIMINATION_STRATEGY)
+    } else {
+        WS_NONE
+    }
+    Settings {
+        aspect_ratio: props.double(elk.options.ASPECT_RATIO, 1.3)
+        fixed_graph_size: props.flag(elk.options.FIXED_GRAPH_SIZE)
+        padding: props.spacing(elk.options.PADDING, DEFAULT_PADDING)
+        spacing: props.double(elk.options.SPACING_NODE_NODE, 15.0)
+        omit_micro_layout: props.flag(elk.options.OMIT_NODE_MICRO_LAYOUT)
+        trybox: props.flag(elk.options.RECTPACKING_TRYBOX)
+        order_by_size: props.flag(elk.options.RECTPACKING_ORDER_BY_SIZE)
+        interactive: props.flag(elk.options.INTERACTIVE)
+        width_strategy: props.ordinal(elk.options.RECTPACKING_WIDTH_APPROX_STRATEGY)
+        has_target_width: props.has(elk.options.RECTPACKING_WIDTH_APPROX_TARGET_WIDTH)
+        target_width_opt: props.double(elk.options.RECTPACKING_WIDTH_APPROX_TARGET_WIDTH, -1.0)
+        optimization_goal: goal
+        last_place_shift: lps
+        packing_strategy: props.ordinal(elk.options.RECTPACKING_PACKING_STRATEGY)
+        row_height_reevaluation: props.flag(elk.options.RECTPACKING_PACKING_COMPACTION_ROW_HEIGHT_REEVALUATION)
+        compaction_iterations: props.int(elk.options.RECTPACKING_PACKING_COMPACTION_ITERATIONS, 1)
+        whitespace_strategy: ws
+    }
+}
+
+priv struct BlockRow {
+    priv rects: Vec<elk.graph.NodeId>
+    priv x: f64
+    priv y: f64
+    priv width: f64
+    priv height: f64
+    priv spacing: f64
+}
+
+priv struct Block {
+    priv children: Vec<elk.graph.NodeId>
+    priv rows: Vec<BlockRowId>
+    priv parent_row: RowId
+    priv stack: Option<StackId>
+    priv x: f64
+    priv y: f64
+    priv width: f64
+    priv height: f64
+    priv min_width: f64
+    priv min_height: f64
+    priv max_height: f64
+    priv smallest_rect_width: f64
+    priv smallest_rect_height: f64
+    priv average_height: f64
+    priv fixed: bool
+    priv position_fixed: bool
+    priv spacing: f64
+}
+
+priv struct BlockStack {
+    priv blocks: Vec<BlockId>
+    priv x: f64
+    priv y: f64
+    priv width: f64
+    priv height: f64
+    priv spacing: f64
+}
+
+priv struct RectRow {
+    priv children: Vec<BlockId>
+    priv stacks: Vec<StackId>
+    priv y: f64
+    priv width: f64
+    priv height: f64
+    priv spacing: f64
+}
+
+priv struct PackArena {
+    priv rows: Vec<RectRow>
+    priv stacks: Vec<BlockStack>
+    priv blocks: Vec<Block>
+    priv block_rows: Vec<BlockRow>
+}
+
+priv fn new_pack_arena() -> PackArena {
+    PackArena { rows: [], stacks: [], blocks: [], block_rows: [] }
+}
+
+priv fn add_row(mut a: PackArena, y: f64, spacing: f64) -> RowId {
+    let i = a.rows.len()
+    a.rows.push(RectRow { children: [], stacks: [], y, width: 0.0, height: 0.0, spacing })
+    RowId { i }
+}
+
+priv fn add_stack(mut a: PackArena, x: f64, y: f64, spacing: f64) -> StackId {
+    let i = a.stacks.len()
+    a.stacks.push(BlockStack { blocks: [], x, y, width: 0.0, height: 0.0, spacing })
+    StackId { i }
+}
+
+priv fn add_block_node(mut a: PackArena, x: f64, y: f64, parent_row: RowId, spacing: f64) -> BlockId {
+    let i = a.blocks.len()
+    a.blocks.push(Block {
+        children: [], rows: [], parent_row, stack: .None
+        x, y, width: 0.0, height: 0.0
+        min_width: 0.0, min_height: 0.0, max_height: 0.0
+        smallest_rect_width: std.f64.INFINITY, smallest_rect_height: std.f64.INFINITY
+        average_height: 0.0, fixed: false, position_fixed: false, spacing
+    })
+    BlockId { i }
+}
+
+priv fn add_block_row(mut a: PackArena, x: f64, y: f64, spacing: f64) -> BlockRowId {
+    let i = a.block_rows.len()
+    a.block_rows.push(BlockRow { rects: [], x, y, width: 0.0, height: 0.0, spacing })
+    BlockRowId { i }
+}
+
+priv fn compute_scale_measure(width: f64, height: f64, dar: f64) -> f64 {
+    elk.util.java_min(dar / width, 1.0 / height)
+}
+
+priv fn reset_coordinates(mut g: elk.graph.Graph, nodes: Vec<elk.graph.NodeId>) {
+    for nid in nodes {
+        g.nodes[nid.i].rect.x = 0.0
+        g.nodes[nid.i].rect.y = 0.0
+    }
+}
+
+priv fn calculate_dimensions_nodes(g: elk.graph.Graph, nodes: Vec<elk.graph.NodeId>) -> elk.graph.Point {
+    let max_w = 0.0
+    let max_h = 0.0
+    for nid in nodes {
+        let r = g.nodes[nid.i].rect
+        max_w = elk.util.java_max(r.x + r.width, max_w)
+        max_h = elk.util.java_max(r.y + r.height, max_h)
+    }
+    elk.graph.Point { x: max_w, y: max_h }
+}
+
+priv fn calculate_dimensions_rows(a: PackArena, rows: Vec<RowId>, spacing: f64) -> elk.graph.Point {
+    let max_w = 0.0
+    let new_h = 0.0
+    for idx in 0..rows.len() {
+        let r = a.rows[rows[idx].i]
+        max_w = elk.util.java_max(max_w, r.width)
+        new_h += r.height + (if idx > 0 { spacing } else { 0.0 })
+    }
+    elk.graph.Point { x: max_w, y: new_h }
+}
+
+/// `BlockRow.addRectangle`.
+priv fn block_row_add_rect(mut a: PackArena, mut g: elk.graph.Graph, brid: BlockRowId, rect: elk.graph.NodeId) {
+    let br_x = a.block_rows[brid.i].x
+    let br_y = a.block_rows[brid.i].y
+    let br_w = a.block_rows[brid.i].width
+    let br_h = a.block_rows[brid.i].height
+    let gap = if a.block_rows[brid.i].rects.is_empty() { 0.0 } else { a.block_rows[brid.i].spacing }
+    g.nodes[rect.i].rect.x = br_x + br_w + gap
+    g.nodes[rect.i].rect.y = br_y
+    let rw = g.nodes[rect.i].rect.width
+    let rh = g.nodes[rect.i].rect.height
+    a.block_rows[brid.i].height = elk.util.java_max(br_h, rh)
+    a.block_rows[brid.i].width = br_w + rw + gap
+    a.block_rows[brid.i].rects.push(rect)
+}
+
+/// `BlockRow.updateRow`.
+priv fn block_row_update(mut a: PackArena, mut g: elk.graph.Graph, brid: BlockRowId) {
+    let x0 = a.block_rows[brid.i].x
+    let y0 = a.block_rows[brid.i].y
+    let sp = a.block_rows[brid.i].spacing
+    let w = 0.0
+    let h = 0.0
+    for rect in a.block_rows[brid.i].rects.clone() {
+        g.nodes[rect.i].rect.x = x0 + w
+        g.nodes[rect.i].rect.y = y0
+        w += g.nodes[rect.i].rect.width + sp
+        h = elk.util.java_max(h, g.nodes[rect.i].rect.height + sp)
+    }
+    a.block_rows[brid.i].width = w - sp
+    a.block_rows[brid.i].height = h - sp
+}
+
+/// `BlockRow.expand`.
+priv fn block_row_expand(mut a: PackArena, mut g: elk.graph.Graph, brid: BlockRowId, width_for_row: f64, add_h: f64, index: u64) {
+    let count = a.block_rows[brid.i].rects.len()
+    let add_w_rect = (width_for_row - a.block_rows[brid.i].width) / count.to_f64()
+    a.block_rows[brid.i].height = a.block_rows[brid.i].height + add_h
+    a.block_rows[brid.i].width = width_for_row
+    let row_h = a.block_rows[brid.i].height
+    for i in 0..count {
+        let rect = a.block_rows[brid.i].rects[i]
+        let old_w = g.nodes[rect.i].rect.width
+        let old_h = g.nodes[rect.i].rect.height
+        g.nodes[rect.i].rect.x = g.nodes[rect.i].rect.x + i.to_f64() * add_w_rect
+        g.nodes[rect.i].rect.y = g.nodes[rect.i].rect.y + index.to_f64() * add_h
+        g.nodes[rect.i].rect.width = old_w + add_w_rect
+        g.nodes[rect.i].rect.height = row_h
+        let new_w = g.nodes[rect.i].rect.width
+        let new_h = g.nodes[rect.i].rect.height
+        elk.core.align_contents(mut g, rect, elk.graph.Point { x: new_w, y: new_h }, elk.graph.Point { x: old_w, y: old_h })
+    }
+}
+
+/// `RectRow.notifyAboutNodeChange`.
+priv fn row_notify_change(mut a: PackArena, rid: RowId) {
+    let sp = a.rows[rid.i].spacing
+    let total_w = 0.0
+    let max_h = -std.f64.INFINITY
+    for idx in 0..a.rows[rid.i].children.len() {
+        let b = a.blocks[a.rows[rid.i].children[idx].i]
+        total_w += b.width + (if idx > 0 { sp } else { 0.0 })
+        max_h = elk.util.java_max(max_h, b.height)
+    }
+    a.rows[rid.i].width = total_w
+    a.rows[rid.i].height = max_h
+}
+
+/// `RectRow.addBlock`.
+priv fn row_add_block(mut a: PackArena, rid: RowId, bid: BlockId) {
+    let bw = a.blocks[bid.i].width
+    let bh = a.blocks[bid.i].height
+    let gap = if a.rows[rid.i].children.is_empty() { 0.0 } else { a.rows[rid.i].spacing }
+    a.rows[rid.i].height = elk.util.java_max(a.rows[rid.i].height, bh)
+    a.rows[rid.i].width = a.rows[rid.i].width + bw + gap
+    a.rows[rid.i].children.push(bid)
+}
+
+/// `RectRow.removeBlock`.
+priv fn row_remove_block(mut a: PackArena, rid: RowId, bid: BlockId) {
+    for k in 0..a.rows[rid.i].children.len() {
+        if a.rows[rid.i].children[k] == bid {
+            let _ = a.rows[rid.i].children.remove(k) catch { std.NotFound { .. } => bid }
+            break
+        }
+    }
+    let gap = if a.rows[rid.i].children.is_empty() { 0.0 } else { a.rows[rid.i].spacing }
+    a.rows[rid.i].width = a.rows[rid.i].width - (a.blocks[bid.i].width + gap)
+    let max_h = DOUBLE_MIN_POS
+    for child in a.rows[rid.i].children {
+        max_h = elk.util.java_max(max_h, a.blocks[child.i].height)
+    }
+    a.rows[rid.i].height = max_h
+}
+
+/// `RectRow.setY`.
+priv fn row_set_y(mut a: PackArena, mut g: elk.graph.Graph, rid: RowId, y: f64) {
+    let dy = y - a.rows[rid.i].y
+    for sid in a.rows[rid.i].stacks.clone() {
+        let sx = a.stacks[sid.i].x
+        let sy = a.stacks[sid.i].y
+        stack_set_location(mut a, mut g, sid, sx, sy + dy)
+    }
+    a.rows[rid.i].y = y
+}
+
+/// `RectRow.expand`.
+priv fn row_expand(mut a: PackArena, mut g: elk.graph.Graph, rid: RowId, width: f64, add_h: f64) {
+    let n = a.rows[rid.i].stacks.len()
+    let add_w = width - a.rows[rid.i].width
+    let add_w_per_stack = add_w / n.to_f64()
+    let row_h = a.rows[rid.i].height
+    for idx in 0..n {
+        let sid = a.rows[rid.i].stacks[idx]
+        let add_h_stack = row_h - a.stacks[sid.i].height + add_h
+        let sx = a.stacks[sid.i].x
+        let sy = a.stacks[sid.i].y
+        stack_set_location(mut a, mut g, sid, sx + idx.to_f64() * add_w_per_stack, sy)
+        stack_expand(mut a, mut g, sid, add_w_per_stack, add_h_stack)
+    }
+}
+
+/// `Block.adjustSizeAdd`.
+priv fn block_adjust_size_add(mut a: PackArena, g: elk.graph.Graph, bid: BlockId, rect: elk.graph.NodeId) {
+    let last_br = a.blocks[bid.i].rows[a.blocks[bid.i].rows.len() - 1]
+    let w_last = a.block_rows[last_br.i].width
+    let rw = g.nodes[rect.i].rect.width
+    let rh = g.nodes[rect.i].rect.height
+    let sp = a.blocks[bid.i].spacing
+    let cnt = a.blocks[bid.i].children.len()
+    let gap = if cnt == 1 { 0.0 } else { sp }
+    a.blocks[bid.i].smallest_rect_width = elk.util.java_min(a.blocks[bid.i].smallest_rect_width, rw)
+    a.blocks[bid.i].width = elk.util.java_max(a.blocks[bid.i].width, w_last)
+    a.blocks[bid.i].min_width = elk.util.java_max(a.blocks[bid.i].min_width, rw + gap)
+    a.blocks[bid.i].smallest_rect_height = elk.util.java_min(a.blocks[bid.i].smallest_rect_height, rh)
+    a.blocks[bid.i].max_height = a.blocks[bid.i].max_height + rh + gap
+    a.blocks[bid.i].min_height = elk.util.java_max(a.blocks[bid.i].min_height, rh)
+    let nrows = a.blocks[bid.i].rows.len()
+    let total_h = if nrows > 0 { (nrows - 1).to_f64() * sp } else { 0.0 }
+    for brid in a.blocks[bid.i].rows { total_h += a.block_rows[brid.i].height }
+    a.blocks[bid.i].height = total_h
+    a.blocks[bid.i].average_height = a.blocks[bid.i].max_height / cnt.to_f64() - sp * ((cnt - 1).to_f64() / cnt.to_f64())
+    row_notify_change(mut a, a.blocks[bid.i].parent_row)
+}
+
+/// `Block.addChild`.
+priv fn block_add_child(mut a: PackArena, mut g: elk.graph.Graph, bid: BlockId, rect: elk.graph.NodeId) {
+    if a.blocks[bid.i].rows.is_empty() {
+        let brid = add_block_row(mut a, a.blocks[bid.i].x, a.blocks[bid.i].y, a.blocks[bid.i].spacing)
+        a.blocks[bid.i].rows.push(brid)
+    }
+    a.blocks[bid.i].children.push(rect)
+    let last_br = a.blocks[bid.i].rows[a.blocks[bid.i].rows.len() - 1]
+    block_row_add_rect(mut a, mut g, last_br, rect)
+    block_adjust_size_add(mut a, g, bid, rect)
+}
+
+/// `Block.adjustSizeAfterRemove`.
+priv fn block_adjust_size_after_remove(mut a: PackArena, g: elk.graph.Graph, bid: BlockId) {
+    let sp = a.blocks[bid.i].spacing
+    let new_w = 0.0
+    let new_h = 0.0
+    let kept: Vec<BlockRowId> = []
+    for idx in 0..a.blocks[bid.i].rows.len() {
+        let brid = a.blocks[bid.i].rows[idx]
+        if !a.block_rows[brid.i].rects.is_empty() {
+            new_w = elk.util.java_max(new_w, a.block_rows[brid.i].width)
+            new_h += a.block_rows[brid.i].height + (if idx > 0 { sp } else { 0.0 })
+            kept.push(brid)
+        }
+    }
+    a.blocks[bid.i].rows = move kept
+    a.blocks[bid.i].height = new_h
+    a.blocks[bid.i].width = new_w
+    a.blocks[bid.i].min_width = 0.0
+    a.blocks[bid.i].min_height = 0.0
+    a.blocks[bid.i].max_height = 0.0
+    a.blocks[bid.i].smallest_rect_height = std.f64.INFINITY
+    a.blocks[bid.i].smallest_rect_width = std.f64.INFINITY
+    for rect in a.blocks[bid.i].children {
+        let rw = g.nodes[rect.i].rect.width
+        let rh = g.nodes[rect.i].rect.height
+        a.blocks[bid.i].smallest_rect_width = elk.util.java_min(a.blocks[bid.i].smallest_rect_width, rw)
+        a.blocks[bid.i].min_width = elk.util.java_max(a.blocks[bid.i].min_width, rw)
+        a.blocks[bid.i].min_height = elk.util.java_max(a.blocks[bid.i].min_height, rh)
+        a.blocks[bid.i].smallest_rect_height = elk.util.java_min(a.blocks[bid.i].smallest_rect_height, rh)
+        a.blocks[bid.i].max_height = a.blocks[bid.i].max_height + rh + sp
+    }
+    let cnt = a.blocks[bid.i].children.len()
+    a.blocks[bid.i].average_height = a.blocks[bid.i].max_height / cnt.to_f64() - sp * ((cnt.to_i64() - 1).to_f64() / cnt.to_f64())
+    row_notify_change(mut a, a.blocks[bid.i].parent_row)
+}
+
+/// `Block.removeChild`.
+priv fn block_remove_child(mut a: PackArena, mut g: elk.graph.Graph, bid: BlockId, rect: elk.graph.NodeId) {
+    for k in 0..a.blocks[bid.i].children.len() {
+        if a.blocks[bid.i].children[k] == rect {
+            let _ = a.blocks[bid.i].children.remove(k) catch { std.NotFound { .. } => rect }
+            break
+        }
+    }
+    for ridx in 0..a.blocks[bid.i].rows.len() {
+        let brid = a.blocks[bid.i].rows[ridx]
+        let found = false
+        for k in 0..a.block_rows[brid.i].rects.len() {
+            if a.block_rows[brid.i].rects[k] == rect {
+                let _ = a.block_rows[brid.i].rects.remove(k) catch { std.NotFound { .. } => rect }
+                found = true
+                break
+            }
+        }
+        if found {
+            block_row_update(mut a, mut g, brid)
+            if a.block_rows[brid.i].rects.is_empty() {
+                let _ = a.blocks[bid.i].rows.remove(ridx) catch { std.NotFound { .. } => brid }
+            }
+            break
+        }
+    }
+    block_adjust_size_after_remove(mut a, g, bid)
+}
+
+/// `Block.setLocation`.
+priv fn block_set_location(mut a: PackArena, mut g: elk.graph.Graph, bid: BlockId, x: f64, y: f64) {
+    let dx = x - a.blocks[bid.i].x
+    let dy = y - a.blocks[bid.i].y
+    for rect in a.blocks[bid.i].children {
+        g.nodes[rect.i].rect.x = g.nodes[rect.i].rect.x + dx
+        g.nodes[rect.i].rect.y = g.nodes[rect.i].rect.y + dy
+    }
+    for brid in a.blocks[bid.i].rows {
+        a.block_rows[brid.i].x = a.block_rows[brid.i].x + dx
+        a.block_rows[brid.i].y = a.block_rows[brid.i].y + dy
+    }
+    a.blocks[bid.i].x = x
+    a.blocks[bid.i].y = y
+}
+
+/// `Block.placeRectsIn(width, placeRects)` returning `(width, height)`.
+priv fn block_place_rects_in(mut a: PackArena, mut g: elk.graph.Graph, bid: BlockId, width: f64, place_rects: bool) -> elk.graph.Point {
+    let bx = a.blocks[bid.i].x
+    let by = a.blocks[bid.i].y
+    let sp = a.blocks[bid.i].spacing
+    let cur_x = 0.0f64
+    let cur_y = by
+    let cur_w = 0.0f64
+    let cur_h = 0.0f64
+    let max_h_in_row = 0.0f64
+    let w_in_row = 0.0f64
+    let row_idx = 0u64
+    if place_rects {
+        a.blocks[bid.i].rows = []
+        let brid = add_block_row(mut a, bx, by, sp)
+        a.blocks[bid.i].rows.push(brid)
+    }
+    let idx = 0u64
+    for rect in a.blocks[bid.i].children.clone() {
+        let rw = g.nodes[rect.i].rect.width
+        let rh = g.nodes[rect.i].rect.height
+        if cur_x + rw + (if idx > 0 { sp } else { 0.0 }) > width && max_h_in_row > 0.0 {
+            cur_x = 0.0
+            cur_y += max_h_in_row + sp
+            cur_w = elk.util.java_max(cur_w, w_in_row)
+            cur_h += max_h_in_row + sp
+            max_h_in_row = 0.0
+            w_in_row = 0.0
+            if place_rects {
+                row_idx += 1
+                let brid = add_block_row(mut a, bx, cur_y, sp)
+                a.blocks[bid.i].rows.push(brid)
+            }
+            idx = 0
+        }
+        let gap = if idx > 0 { sp } else { 0.0 }
+        w_in_row += rw + gap
+        max_h_in_row = elk.util.java_max(max_h_in_row, rh)
+        if place_rects {
+            let brid = a.blocks[bid.i].rows[row_idx]
+            block_row_add_rect(mut a, mut g, brid, rect)
+        }
+        cur_x += rw + gap
+        idx += 1
+    }
+    cur_w = elk.util.java_max(cur_w, w_in_row)
+    cur_h += max_h_in_row
+    if place_rects {
+        a.blocks[bid.i].width = cur_w
+        a.blocks[bid.i].height = cur_h
+        row_notify_change(mut a, a.blocks[bid.i].parent_row)
+    }
+    elk.graph.Point { x: cur_w, y: cur_h }
+}
+
+/// `Block.getWidthForTargetHeight`.
+priv fn block_width_for_target_height(mut a: PackArena, mut g: elk.graph.Graph, bid: BlockId, height: f64) -> f64 {
+    if a.blocks[bid.i].max_height <= height { return a.blocks[bid.i].min_width }
+    let min_w = a.blocks[bid.i].min_width
+    let b0 = block_place_rects_in(mut a, mut g, bid, min_w, false)
+    if b0.x <= min_w && b0.y <= height { return min_w }
+    let upper = a.blocks[bid.i].width
+    let lower = min_w
+    let viable = a.blocks[bid.i].width
+    let new_w = (upper - lower) / 2.0 + lower
+    while lower + 1.0 < upper {
+        let bounds = block_place_rects_in(mut a, mut g, bid, new_w, false)
+        if bounds.x <= new_w && bounds.y <= height {
+            viable = new_w
+            upper = new_w
+        } else {
+            lower = new_w
+        }
+        new_w = (upper - lower) / 2.0 + lower
+    }
+    viable
+}
+
+/// `Block.expand`.
+priv fn block_expand(mut a: PackArena, mut g: elk.graph.Graph, bid: BlockId, add_w: f64, add_h: f64) {
+    let w_for_row = a.blocks[bid.i].width + add_w
+    a.blocks[bid.i].width = w_for_row
+    a.blocks[bid.i].height = a.blocks[bid.i].height + add_h
+    let nrows = a.blocks[bid.i].rows.len()
+    let add_h_row = add_h / nrows.to_f64()
+    for idx in 0..nrows {
+        let brid = a.blocks[bid.i].rows[idx]
+        block_row_expand(mut a, mut g, brid, w_for_row, add_h_row, idx)
+    }
+}
+
+/// `BlockStack.addBlock`.
+priv fn stack_add_block(mut a: PackArena, sid: StackId, bid: BlockId) {
+    a.blocks[bid.i].stack = .Some(sid)
+    let bw = a.blocks[bid.i].width
+    let bh = a.blocks[bid.i].height
+    let gap = if a.stacks[sid.i].blocks.is_empty() { 0.0 } else { a.stacks[sid.i].spacing }
+    a.stacks[sid.i].width = elk.util.java_max(a.stacks[sid.i].width, bw)
+    a.stacks[sid.i].height = a.stacks[sid.i].height + bh + gap
+    a.stacks[sid.i].blocks.push(bid)
+}
+
+/// `BlockStack.updateDimension`.
+priv fn stack_update_dimension(mut a: PackArena, sid: StackId) {
+    let sp = a.stacks[sid.i].spacing
+    let h = 0.0
+    let w = 0.0
+    for idx in 0..a.stacks[sid.i].blocks.len() {
+        let b = a.blocks[a.stacks[sid.i].blocks[idx].i]
+        w = elk.util.java_max(w, b.width)
+        h += b.height + (if idx > 0 { sp } else { 0.0 })
+    }
+    a.stacks[sid.i].height = h
+    a.stacks[sid.i].width = w
+}
+
+/// `BlockStack.setLocation`.
+priv fn stack_set_location(mut a: PackArena, mut g: elk.graph.Graph, sid: StackId, x: f64, y: f64) {
+    let dx = x - a.stacks[sid.i].x
+    let dy = y - a.stacks[sid.i].y
+    for bid in a.stacks[sid.i].blocks.clone() {
+        let bx = a.blocks[bid.i].x
+        let by = a.blocks[bid.i].y
+        block_set_location(mut a, mut g, bid, bx + dx, by + dy)
+    }
+    a.stacks[sid.i].x = x
+    a.stacks[sid.i].y = y
+}
+
+/// `BlockStack.getWidthForFixedHeight`.
+priv fn stack_width_for_fixed_height(mut a: PackArena, mut g: elk.graph.Graph, sid: StackId, height: f64) -> f64 {
+    if a.stacks[sid.i].blocks.len() == 1 {
+        return block_width_for_target_height(mut a, mut g, a.stacks[sid.i].blocks[0], height)
+    }
+    let min_w = 0.0
+    for bid in a.stacks[sid.i].blocks { min_w = elk.util.java_max(min_w, a.blocks[bid.i].min_width) }
+    let upper = a.stacks[sid.i].width
+    let lower = min_w
+    let viable = a.stacks[sid.i].width
+    let new_w = (upper - lower) / 2.0 + lower
+    while lower + 1.0 < upper {
+        let total_h = 0.0
+        for bid in a.stacks[sid.i].blocks.clone() {
+            let bounds = block_place_rects_in(mut a, mut g, bid, new_w, false)
+            total_h += bounds.y
+        }
+        if total_h < height {
+            viable = new_w
+            upper = new_w
+        } else {
+            lower = new_w
+        }
+        new_w = (upper - lower) / 2.0 + lower
+    }
+    viable
+}
+
+/// `BlockStack.placeRectsIn`.
+priv fn stack_place_rects_in(mut a: PackArena, mut g: elk.graph.Graph, sid: StackId, target_width: f64) {
+    let sx = a.stacks[sid.i].x
+    let cur_y = a.stacks[sid.i].y
+    let sp = a.stacks[sid.i].spacing
+    let cur_w = 0.0
+    let cur_h = 0.0
+    for bid in a.stacks[sid.i].blocks.clone() {
+        block_set_location(mut a, mut g, bid, sx, cur_y)
+        let _ = block_place_rects_in(mut a, mut g, bid, target_width, true)
+        cur_w = elk.util.java_max(cur_w, a.blocks[bid.i].width)
+        cur_y += a.blocks[bid.i].height + sp
+        cur_h = cur_y
+    }
+    a.stacks[sid.i].width = cur_w
+    a.stacks[sid.i].height = cur_h
+}
+
+/// `BlockStack.expand`.
+priv fn stack_expand(mut a: PackArena, mut g: elk.graph.Graph, sid: StackId, add_w: f64, add_h: f64) {
+    let n = a.stacks[sid.i].blocks.len()
+    let add_h_per_block = add_h / n.to_f64()
+    let sw = a.stacks[sid.i].width
+    for idx in 0..n {
+        let bid = a.stacks[sid.i].blocks[idx]
+        let bx = a.blocks[bid.i].x
+        let by = a.blocks[bid.i].y
+        block_set_location(mut a, mut g, bid, bx, by + idx.to_f64() * add_h_per_block)
+        block_expand(mut a, mut g, bid, sw - a.blocks[bid.i].width + add_w, add_h_per_block)
+    }
+}

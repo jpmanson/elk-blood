@@ -10,7 +10,7 @@ priv const PACK_GROUP_MIXED: u64 = 2
 priv const PACK_GROUP_INC: u64 = 3
 
 /// `BoxLayoutProvider.layout`.
-priv fn layout_box(mut g: elk.graph.Graph, parent: elk.graph.NodeId) {
+pub fn layout_box(mut g: elk.graph.Graph, parent: elk.graph.NodeId) {
     let props = g.nodes[parent.i].props.clone()
     let spacing = props.double(elk.options.SPACING_NODE_NODE, 15.0)
     let padding = props.spacing(elk.options.PADDING, BOX_DEFAULT_PADDING)

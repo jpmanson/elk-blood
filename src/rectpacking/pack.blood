@@ -1,0 +1,528 @@
+/// P2 packing (`Compactor`, `RowFillingAndCompaction`, `SimplePlacement`, `NoPlacement`) and P3 whitespace elimination.
+namespace elk.rectpacking
+
+priv struct PackResult {
+    priv arena: PackArena
+    priv rows: Vec<RowId>
+    priv has_rows: bool
+    priv drawing_width: f64
+    priv drawing_height: f64
+    priv additional_height: f64
+    priv inc_min: f64
+    priv inc_max: f64
+    priv dec_min: f64
+    priv dec_max: f64
+}
+
+priv fn in_new_row(g: elk.graph.Graph, nid: elk.graph.NodeId) -> bool {
+    g.nodes[nid.i].props.flag(elk.options.RECTPACKING_IN_NEW_ROW)
+}
+
+/// `InitialPlacement.place`: groups rectangles into rows and height-similar blocks.
+priv fn initial_place(mut a: PackArena, mut g: elk.graph.Graph, rects: Vec<elk.graph.NodeId>, bounding_width: f64, spacing: f64, row_height_reeval: bool) -> Vec<RowId> {
+    let rows: Vec<RowId> = []
+    let row = add_row(mut a, 0.0, spacing)
+    let drawing_h = 0.0
+    let first_block = add_block_node(mut a, 0.0, 0.0, row, spacing)
+    row_add_block(mut a, row, first_block)
+    let cur_w = 0.0
+    for rect in rects {
+        let block = a.rows[row.i].children[a.rows[row.i].children.len() - 1]
+        let first_b = a.rows[row.i].children[0]
+        let gap = if a.blocks[first_b.i].children.is_empty() { 0.0 } else { spacing }
+        let pot_w = cur_w + g.nodes[rect.i].rect.width + gap
+        if pot_w > bounding_width || in_new_row(g, rect) {
+            cur_w = 0.0
+            drawing_h += a.rows[row.i].height + spacing
+            rows.push(row)
+            row = add_row(mut a, drawing_h, spacing)
+            block = add_block_node(mut a, 0.0, a.rows[row.i].y, row, spacing)
+            row_add_block(mut a, row, block)
+        }
+        let rh = g.nodes[rect.i].rect.height
+        let b = a.blocks[block.i]
+        let same_block = b.children.is_empty()
+            || (!row_height_reeval && ((rh >= b.smallest_rect_height && rh <= b.min_height) || (b.average_height * 0.5 <= rh && b.average_height * 1.5 >= rh)))
+        if same_block {
+            block_add_child(mut a, mut g, block, rect)
+        } else {
+            let nb = add_block_node(mut a, b.x + b.width + spacing, a.rows[row.i].y, row, spacing)
+            row_add_block(mut a, row, nb)
+            block_add_child(mut a, mut g, nb, rect)
+        }
+        cur_w = g.nodes[rect.i].rect.x + g.nodes[rect.i].rect.width
+    }
+    rows.push(row)
+    rows
+}
+
+priv fn place_rect_in_block(mut a: PackArena, mut g: elk.graph.Graph, rid: RowId, bid: BlockId, rect: elk.graph.NodeId, bounding_width: f64, spacing: f64) -> bool {
+    let rh = g.nodes[rect.i].rect.height
+    let rw = g.nodes[rect.i].rect.width
+    let b_smallest_h = a.blocks[bid.i].smallest_rect_height
+    let b_min_h = a.blocks[bid.i].min_height
+    let b_avg_h = a.blocks[bid.i].average_height
+    let fits_height = (rh >= b_smallest_h && rh <= b_min_h) || (b_avg_h * 0.5 <= rh && b_avg_h * 1.5 >= rh)
+    if !fits_height { return false }
+    let last_br_id = a.blocks[bid.i].rows[a.blocks[bid.i].rows.len() - 1]
+    let lbr_x = a.block_rows[last_br_id.i].x
+    let lbr_y = a.block_rows[last_br_id.i].y
+    let lbr_w = a.block_rows[last_br_id.i].width
+    let lbr_h = a.block_rows[last_br_id.i].height
+    let row_y = a.rows[rid.i].y
+    let row_h = a.rows[rid.i].height
+    let row_len = a.rows[rid.i].children.len()
+    let b_x = a.blocks[bid.i].x
+    let b_y = a.blocks[bid.i].y
+    let b_h = a.blocks[bid.i].height
+    let b_sp = a.blocks[bid.i].spacing
+    if lbr_x + lbr_w + rw + spacing <= bounding_width && (lbr_y - row_y + rh <= row_h || row_len == 1) {
+        block_add_child(mut a, mut g, bid, rect)
+        return true
+    } else if b_x + rw <= bounding_width && b_y + b_h + rh + spacing <= row_y + row_h {
+        a.blocks[bid.i].children.push(rect)
+        let new_br = add_block_row(mut a, b_x, lbr_y + lbr_h + b_sp, b_sp)
+        a.blocks[bid.i].rows.push(new_br)
+        block_row_add_rect(mut a, mut g, new_br, rect)
+        block_adjust_size_add(mut a, g, bid, rect)
+        return true
+    }
+    false
+}
+
+priv fn absorb_blocks(mut a: PackArena, mut g: elk.graph.Graph, rid: RowId, bid: BlockId, next_bid: BlockId, bounding_width: f64, spacing: f64) -> bool {
+    let changed = false
+    while !a.blocks[next_bid.i].children.is_empty() {
+        let rect = a.blocks[next_bid.i].children[0]
+        if !place_rect_in_block(mut a, mut g, rid, bid, rect, bounding_width, spacing) { break }
+        changed = true
+        block_remove_child(mut a, mut g, next_bid, rect)
+    }
+    if a.blocks[next_bid.i].children.is_empty() {
+        row_remove_block(mut a, a.blocks[next_bid.i].parent_row, next_bid)
+    }
+    if changed {
+        if a.blocks[bid.i].stack is .Some(sid) { stack_update_dimension(mut a, sid) }
+    }
+    changed
+}
+
+priv fn place_below(
+    mut a: PackArena,
+    mut g: elk.graph.Graph,
+    mut rows: Vec<RowId>,
+    rid: RowId,
+    bid: BlockId,
+    next_bid: BlockId,
+    was_from_next_row: bool,
+    bounding_width: f64,
+    next_row_idx: u64,
+    spacing: f64,
+) -> bool {
+    let rem_w = bounding_width - a.blocks[bid.i].x
+    let cur_min_h = a.blocks[bid.i].y - a.rows[rid.i].y + block_place_rects_in(mut a, mut g, bid, rem_w, false).y
+    if a.blocks[next_bid.i].min_width + spacing > rem_w { return false }
+    let next_min_h = block_place_rects_in(mut a, mut g, next_bid, rem_w, false).y
+    if cur_min_h + spacing + next_min_h <= a.rows[rid.i].height {
+        let _ = block_place_rects_in(mut a, mut g, bid, bounding_width - a.blocks[bid.i].x, true)
+        a.blocks[bid.i].fixed = true
+        let _ = block_place_rects_in(mut a, mut g, next_bid, bounding_width - a.blocks[bid.i].x, true)
+        block_set_location(mut a, mut g, next_bid, a.blocks[bid.i].x, a.blocks[bid.i].y + a.blocks[bid.i].height + spacing)
+        a.blocks[next_bid.i].position_fixed = true
+        if a.blocks[bid.i].stack is .Some(sid) { stack_add_block(mut a, sid, next_bid) }
+        if was_from_next_row {
+            row_add_block(mut a, rid, next_bid)
+            a.blocks[next_bid.i].parent_row = rid
+            if rows.len() > next_row_idx {
+                let nrid = rows[next_row_idx]
+                row_remove_block(mut a, nrid, next_bid)
+                if a.rows[nrid.i].children.is_empty() {
+                    let _ = rows.remove(next_row_idx) catch { std.NotFound { .. } => nrid }
+                }
+            }
+        }
+        return true
+    }
+    false
+}
+
+priv fn place_beside(
+    mut a: PackArena,
+    mut g: elk.graph.Graph,
+    mut rows: Vec<RowId>,
+    rid: RowId,
+    bid: BlockId,
+    next_bid: BlockId,
+    bounding_width: f64,
+    next_row_idx: u64,
+    spacing: f64,
+    row_height_reeval: bool,
+) -> bool {
+    let .Some(sid) = a.blocks[bid.i].stack else { return false }
+    let cur_min_w = stack_width_for_fixed_height(mut a, mut g, sid, a.rows[rid.i].y + a.rows[rid.i].height - a.stacks[sid.i].y)
+    let reeval = a.blocks[next_bid.i].min_height > a.rows[rid.i].height && row_height_reeval
+    let target_w_next = bounding_width - (a.stacks[sid.i].x + cur_min_w - spacing)
+    let next_h = block_place_rects_in(mut a, mut g, next_bid, target_w_next, false).y
+    if reeval && next_h > a.blocks[next_bid.i].min_height { return false }
+    if reeval {
+        let pot_w = 0.0
+        for st in a.rows[rid.i].stacks.clone() {
+            pot_w += stack_width_for_fixed_height(mut a, mut g, st, a.blocks[next_bid.i].min_height) + spacing
+        }
+        target_w_next = bounding_width - pot_w
+    }
+    if target_w_next < a.blocks[next_bid.i].min_width { return false }
+    let last_row_opt = next_row_idx + 1 == rows.len() && target_w_next >= a.rows[rows[next_row_idx].i].width
+    if !reeval && next_h > a.rows[rid.i].height && !last_row_opt { return false }
+    if last_row_opt && next_h > a.rows[rid.i].height {
+        a.blocks[bid.i].height = next_h
+        let tw = block_width_for_target_height(mut a, mut g, bid, next_h)
+        let _ = block_place_rects_in(mut a, mut g, bid, tw, true)
+    } else {
+        stack_place_rects_in(mut a, mut g, sid, cur_min_w)
+        a.blocks[bid.i].fixed = true
+    }
+    let _ = block_place_rects_in(mut a, mut g, next_bid, bounding_width - (a.blocks[bid.i].x + a.blocks[bid.i].width), true)
+    block_set_location(mut a, mut g, next_bid, a.stacks[sid.i].x + a.stacks[sid.i].width, a.rows[rid.i].y)
+    row_add_block(mut a, rid, next_bid)
+    a.blocks[next_bid.i].parent_row = rid
+    if rows.len() > next_row_idx {
+        let nrid = rows[next_row_idx]
+        row_remove_block(mut a, nrid, next_bid)
+        if a.rows[nrid.i].children.is_empty() {
+            let _ = rows.remove(next_row_idx) catch { std.NotFound { .. } => nrid }
+        }
+    }
+    true
+}
+
+priv fn use_row_height(mut a: PackArena, mut g: elk.graph.Graph, rid: RowId, bid: BlockId) -> bool {
+    let .Some(sid) = a.blocks[bid.i].stack else { return false }
+    let prev_w = a.stacks[sid.i].width
+    if a.blocks[bid.i].height < a.rows[rid.i].height {
+        let tw = stack_width_for_fixed_height(mut a, mut g, sid, a.rows[rid.i].height)
+        if a.stacks[sid.i].width > tw {
+            stack_place_rects_in(mut a, mut g, sid, tw)
+            return prev_w != a.stacks[sid.i].width
+        }
+    }
+    false
+}
+
+/// `BlockCompaction.compact`. Returns `(changed, compact_row_again)`.
+priv fn compact_row(
+    mut a: PackArena,
+    mut g: elk.graph.Graph,
+    row_idx: u64,
+    mut rows: Vec<RowId>,
+    bounding_width: f64,
+    spacing: f64,
+    row_height_reeval: bool,
+) -> (bool, bool) {
+    let changed = false
+    let compact_again = false
+    let next_row_idx = row_idx + 1
+    let rid = rows[row_idx]
+    let cur_stack: Option<StackId> = .None
+    let block_id = 0i64
+    while block_id < a.rows[rid.i].children.len().to_i64() {
+        let bid = a.rows[rid.i].children[block_id.to_u64()]
+        if a.blocks[bid.i].fixed {
+            block_id += 1
+            continue
+        }
+        if a.blocks[bid.i].children.is_empty() {
+            row_remove_block(mut a, rid, bid)
+            changed = true
+            continue
+        }
+        if !a.blocks[bid.i].position_fixed {
+            let new_x = 0.0
+            if cur_stack is .Some(cs) {
+                stack_update_dimension(mut a, cs)
+                new_x = a.stacks[cs.i].x + a.stacks[cs.i].width + spacing
+            }
+            let ns = add_stack(mut a, new_x, a.rows[rid.i].y, spacing)
+            cur_stack = .Some(ns)
+            block_set_location(mut a, mut g, bid, a.stacks[ns.i].x + a.stacks[ns.i].width, a.rows[rid.i].y)
+            a.rows[rid.i].stacks.push(ns)
+            stack_add_block(mut a, ns, bid)
+            a.blocks[bid.i].position_fixed = true
+        }
+        let next_bid: Option<BlockId> = if block_id.to_u64() + 1 < a.rows[rid.i].children.len() {
+            .Some(a.rows[rid.i].children[block_id.to_u64() + 1])
+        } else if next_row_idx < rows.len() && !a.rows[rows[next_row_idx].i].children.is_empty() {
+            .Some(a.rows[rows[next_row_idx].i].children[0])
+        } else {
+            .None
+        }
+        if next_bid is .Some(nb) {
+            let was_from_next_row = a.blocks[nb.i].parent_row != rid
+            if !a.blocks[nb.i].children.is_empty() && !in_new_row(g, a.blocks[nb.i].children[0]) {
+                let _ = block_place_rects_in(mut a, mut g, bid, bounding_width - a.blocks[bid.i].x, true)
+                if a.blocks[bid.i].stack is .Some(sid) { stack_update_dimension(mut a, sid) }
+                if absorb_blocks(mut a, mut g, rid, bid, nb, bounding_width, spacing) { changed = true }
+            } else {
+                row_remove_block(mut a, rid, nb)
+                break
+            }
+            if a.blocks[nb.i].children.is_empty() {
+                if rows.len() > next_row_idx {
+                    row_remove_block(mut a, rows[next_row_idx], nb)
+                }
+                while rows.len() > next_row_idx && a.rows[rows[next_row_idx].i].children.is_empty() {
+                    let empty_r = rows[next_row_idx]
+                    let _ = rows.remove(next_row_idx) catch { std.NotFound { .. } => empty_r }
+                }
+                continue
+            }
+            if !in_new_row(g, a.blocks[nb.i].children[0]) && place_below(mut a, mut g, mut rows, rid, bid, nb, was_from_next_row, bounding_width, next_row_idx, spacing) {
+                changed = true
+                block_id += 1
+                continue
+            }
+            if was_from_next_row {
+                let old_row_h = a.rows[rid.i].height
+                let nb_min_h = a.blocks[nb.i].min_height
+                if !in_new_row(g, a.blocks[nb.i].children[0]) && place_beside(mut a, mut g, mut rows, rid, bid, nb, bounding_width, next_row_idx, spacing, row_height_reeval) {
+                    changed = true
+                    if old_row_h < nb_min_h {
+                        compact_again = true
+                        a.blocks[nb.i].parent_row = rid
+                        break
+                    }
+                    block_id += 1
+                    continue
+                } else if use_row_height(mut a, mut g, rid, bid) {
+                    a.blocks[bid.i].fixed = true
+                    changed = true
+                    block_id += 1
+                    continue
+                }
+            } else if use_row_height(mut a, mut g, rid, bid) {
+                a.blocks[bid.i].fixed = true
+                changed = true
+                block_id += 1
+                continue
+            }
+            if changed {
+                block_id += 1
+                continue
+            }
+        }
+        if use_row_height(mut a, mut g, rid, bid) {
+            a.blocks[bid.i].fixed = true
+            changed = true
+            if next_bid is .Some(nb) { a.blocks[nb.i].position_fixed = false }
+            block_id += 1
+            continue
+        } else {
+            if a.blocks[bid.i].stack is .Some(sid) { stack_update_dimension(mut a, sid) }
+        }
+        block_id += 1
+    }
+    (changed, compact_again)
+}
+
+priv fn adjust_row_width_and_height(mut a: PackArena, rid: RowId, spacing: f64) {
+    let max_h = 0.0
+    let max_w = 0.0
+    for idx in 0..a.rows[rid.i].stacks.len() {
+        let sid = a.rows[rid.i].stacks[idx]
+        stack_update_dimension(mut a, sid)
+        max_h = elk.util.java_max(max_h, a.stacks[sid.i].height)
+        max_w += a.stacks[sid.i].width + (if idx > 0 { spacing } else { 0.0 })
+    }
+    a.rows[rid.i].height = max_h
+    a.rows[rid.i].width = max_w
+}
+
+/// `RowFillingAndCompaction.start`.
+priv fn run_row_filling_and_compaction(
+    mut g: elk.graph.Graph,
+    parent: elk.graph.NodeId,
+    target_width: f64,
+    min_width: f64,
+    min_height: f64,
+    settings: Settings,
+) -> PackResult {
+    let arena = new_pack_arena()
+    let rects = g.nodes[parent.i].children.clone()
+    reset_coordinates(mut g, rects)
+    let rows = initial_place(mut arena, mut g, rects, target_width, settings.spacing, settings.row_height_reevaluation)
+    let inc_max = 0.0
+    let inc_min = std.f64.INFINITY
+    let dec_max = 0.0
+    let dec_min = std.f64.INFINITY
+    let row_idx = 0i64
+    while row_idx < rows.len().to_i64() {
+        let rid = rows[row_idx.to_u64()]
+        if row_idx != 0 {
+            let prev = rows[(row_idx - 1).to_u64()]
+            row_set_y(mut arena, mut g, rid, arena.rows[prev.i].y + arena.rows[prev.i].height + settings.spacing)
+        }
+        let (_, again) = compact_row(mut arena, mut g, row_idx.to_u64(), mut rows, target_width, settings.spacing, settings.row_height_reevaluation)
+        if again {
+            for bid in arena.rows[rid.i].children.clone() {
+                arena.blocks[bid.i].fixed = false
+                arena.blocks[bid.i].position_fixed = false
+                block_adjust_size_after_remove(mut arena, g, bid)
+            }
+            arena.rows[rid.i].stacks = []
+            arena.rows[rid.i].width = target_width
+            continue
+        }
+        adjust_row_width_and_height(mut arena, rid, settings.spacing)
+        if row_idx.to_u64() + 1 < rows.len() {
+            let next_first_w = arena.blocks[arena.rows[rows[row_idx.to_u64() + 1].i].children[0].i].width
+            // Faithful to ELK's `RowFillingAndCompaction.$start` formulas.
+            inc_max = elk.util.java_max(arena.rows[rid.i].width + settings.spacing + next_first_w - target_width, dec_max)
+            inc_min = elk.util.java_min(arena.rows[rid.i].width + settings.spacing + next_first_w - target_width, dec_min)
+            if !arena.rows[rid.i].stacks.is_empty() {
+                let nst = arena.rows[rid.i].stacks.len()
+                let last_st_w = arena.stacks[arena.rows[rid.i].stacks[nst - 1].i].width + (if nst <= 1 { 0.0 } else { settings.spacing })
+                dec_max = elk.util.java_max(dec_max, last_st_w)
+                dec_min = elk.util.java_min(dec_max, last_st_w)
+            }
+        }
+        if rows.len() == 1 && !arena.rows[rid.i].stacks.is_empty() {
+            let last_st = arena.rows[rid.i].stacks[arena.rows[rid.i].stacks.len() - 1]
+            let last_blk = arena.stacks[last_st.i].blocks[arena.stacks[last_st.i].blocks.len() - 1]
+            let lb_w = arena.blocks[last_blk.i].width
+            for brid in arena.blocks[last_blk.i].rows {
+                let br_w = arena.block_rows[brid.i].width
+                dec_max = elk.util.java_max(dec_max, lb_w - br_w)
+                dec_min = elk.util.java_min(dec_min, lb_w - br_w)
+                inc_max = elk.util.java_max(inc_max, br_w + settings.spacing)
+                inc_min = elk.util.java_min(inc_min, br_w + settings.spacing)
+            }
+        }
+        row_idx += 1
+    }
+    let sz = calculate_dimensions_rows(arena, rows, settings.spacing)
+    let pad = settings.padding
+    let total_w = elk.util.java_max(sz.x, min_width - (pad.left + pad.right))
+    let height = elk.util.java_max(sz.y, min_height - (pad.top + pad.bottom))
+    let add_h = height - sz.y
+    PackResult {
+        arena: move arena, rows: move rows, has_rows: true
+        drawing_width: total_w, drawing_height: sz.y + add_h, additional_height: add_h
+        inc_min, inc_max, dec_min, dec_max
+    }
+}
+
+/// P2: `Compactor`, `SimplePlacement`, or `NoPlacement`.
+priv fn pack_nodes(
+    mut g: elk.graph.Graph,
+    parent: elk.graph.NodeId,
+    target_width: f64,
+    min_width: f64,
+    min_height: f64,
+    settings: Settings,
+) -> PackResult {
+    let pad = settings.padding
+    if settings.packing_strategy == PACK_NONE {
+        let rects = g.nodes[parent.i].children.clone()
+        let sz = calculate_dimensions_nodes(g, rects)
+        let w = elk.util.java_max(sz.x, min_width - (pad.left + pad.right))
+        let h = elk.util.java_max(sz.y, min_height - (pad.top + pad.bottom))
+        let add_h = h - sz.y
+        return PackResult {
+            arena: new_pack_arena(), rows: [], has_rows: false
+            drawing_width: w, drawing_height: h + add_h, additional_height: add_h
+            inc_min: std.f64.INFINITY, inc_max: 0.0, dec_min: std.f64.INFINITY, dec_max: 0.0
+        }
+    }
+    if settings.packing_strategy == PACK_SIMPLE {
+        let arena = new_pack_arena()
+        let rects = g.nodes[parent.i].children.clone()
+        reset_coordinates(mut g, rects)
+        let rows = initial_place(mut arena, mut g, rects, target_width, settings.spacing, settings.row_height_reevaluation)
+        for rid in rows {
+            for bid in arena.rows[rid.i].children.clone() {
+                let sid = add_stack(mut arena, arena.blocks[bid.i].x, arena.blocks[bid.i].y, settings.spacing)
+                stack_add_block(mut arena, sid, bid)
+                arena.rows[rid.i].stacks.push(sid)
+            }
+        }
+        let sz = calculate_dimensions_rows(arena, rows, settings.spacing)
+        let w = elk.util.java_max(sz.x, min_width - (pad.left + pad.right))
+        let h = elk.util.java_max(sz.y, min_height - (pad.top + pad.bottom))
+        let add_h = h - sz.y
+        return PackResult {
+            arena: move arena, rows: move rows, has_rows: true
+            drawing_width: w, drawing_height: h + add_h, additional_height: add_h
+            inc_min: std.f64.INFINITY, inc_max: 0.0, dec_min: std.f64.INFINITY, dec_max: 0.0
+        }
+    }
+    // PACK_COMPACTION
+    let best = run_row_filling_and_compaction(mut g, parent, target_width, min_width, min_height, settings)
+    let best_sm = if best.drawing_width > 0.0 && best.drawing_height > 0.0 {
+        compute_scale_measure(best.drawing_width, best.drawing_height, settings.aspect_ratio)
+    } else {
+        0.0
+    }
+    let children = g.nodes[parent.i].children.clone()
+    let best_rects: Vec<elk.graph.Rect> = [g.nodes[c.i].rect for c in children]
+    let iters = settings.compaction_iterations
+    let px = pad.left + pad.right
+    let py = pad.top + pad.bottom
+    while iters > 1 {
+        let next_tw = target_width
+        let cur_ar = (best.drawing_width + px) / (best.drawing_height + py)
+        if children.len() > 1 && best.inc_min != std.f64.INFINITY && cur_ar < settings.aspect_ratio {
+            next_tw = target_width + best.inc_min
+        } else if children.len() > 1 && best.dec_min != std.f64.INFINITY && cur_ar > settings.aspect_ratio {
+            next_tw = elk.util.java_max(min_width, target_width - best.dec_min)
+        }
+        let cand = run_row_filling_and_compaction(mut g, parent, next_tw, min_width, min_height, settings)
+        let new_sm = if cand.drawing_width > 0.0 && cand.drawing_height > 0.0 {
+            compute_scale_measure(cand.drawing_width, cand.drawing_height, settings.aspect_ratio)
+        } else {
+            0.0
+        }
+        if new_sm >= best_sm && !new_sm.is_nan() {
+            // ELK's Compactor copies only positions/sizes, row-width change bounds, and drawing width/height;
+            // it leaves iteration-1's ROWS and ADDITIONAL_HEIGHT on the graph untouched.
+            best.drawing_width = cand.drawing_width
+            best.drawing_height = cand.drawing_height
+            best.inc_min = cand.inc_min
+            best.inc_max = cand.inc_max
+            best.dec_min = cand.dec_min
+            best.dec_max = cand.dec_max
+            best_sm = new_sm
+            best_rects = [g.nodes[c.i].rect for c in children]
+        } else {
+            for k in 0..children.len() { g.nodes[children[k].i].rect = best_rects[k] }
+        }
+        iters -= 1
+    }
+    best
+}
+
+/// P3: `EqualWhitespaceEliminator` or `ToAspectratioNodeExpander`.
+priv fn eliminate_whitespace(mut g: elk.graph.Graph, mut res: PackResult, settings: Settings) fails { elk.Error } {
+    if settings.whitespace_strategy == WS_NONE { return }
+    if settings.whitespace_strategy == WS_TO_ASPECT_RATIO {
+        let w = res.drawing_width
+        let h = res.drawing_height
+        let ar = w / h
+        if ar < settings.aspect_ratio {
+            res.drawing_width = h * settings.aspect_ratio
+        } else {
+            res.additional_height = res.additional_height + (w / settings.aspect_ratio - h)
+            res.drawing_height = h + res.additional_height
+        }
+    }
+    if !res.has_rows {
+        fail elk.Error.InvalidGraph("The graph does not contain rows.")
+    }
+    let nrows = res.rows.len()
+    let h_per_row = res.additional_height / nrows.to_f64()
+    for idx in 0..nrows {
+        let rid = res.rows[idx]
+        let ry = res.arena.rows[rid.i].y
+        row_set_y(mut res.arena, mut g, rid, ry + h_per_row * idx.to_f64())
+        row_expand(mut res.arena, mut g, rid, res.drawing_width, h_per_row)
+    }
+}

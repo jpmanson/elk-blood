@@ -1,0 +1,81 @@
+/// Entry point for `org.eclipse.elk.rectpacking` (`RectPackingLayoutProvider`).
+namespace elk.rectpacking
+
+/// `RectPackingLayoutProvider.layout`: packs unconnected boxes preserving order.
+pub fn layout(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Error } {
+    let settings = read_settings(g.nodes[parent.i].props)
+    if !settings.omit_micro_layout {
+        elk.core.node_micro_layout(mut g, parent)?
+    }
+    let children = g.nodes[parent.i].children.clone()
+    let stackable = false
+    if settings.trybox && children.len() >= 3 {
+        let r2 = children[0]
+        let r3 = children[1]
+        let counter = 0u64
+        while counter + 2 < children.len() {
+            let r1 = r2
+            r2 = r3
+            r3 = children[counter + 2]
+            let h1 = g.nodes[r1.i].rect.height
+            let h2 = g.nodes[r2.i].rect.height
+            let h3 = g.nodes[r3.i].rect.height
+            if h1 >= h2 + h3 + settings.spacing || h3 >= h1 + h2 + settings.spacing {
+                stackable = true
+                break
+            }
+            counter += 1
+        }
+    } else {
+        stackable = true
+    }
+    if !stackable {
+        let prio = children.len().to_i64()
+        for c in children {
+            g.nodes[c.i].props.set(elk.options.PRIORITY, elk.options.Value.Int(prio))
+            prio -= 1
+        }
+        elk.core.layout_box(mut g, parent)
+        return
+    }
+    // Before P1: NODE_SIZE_REORDERER (0), INTERACTIVE_NODE_REORDERER (1), MIN_SIZE_PRE_PROCESSOR (2)
+    let orig_children = g.nodes[parent.i].children.clone()
+    if settings.order_by_size { reorder_by_size(mut g, parent) }
+    if settings.interactive { reorder_interactive(mut g, parent) }
+    let min_size = elk.core.minimum_size(g.nodes[parent.i].props)
+    if g.nodes[parent.i].parent.is_some() {
+        let ms2 = elk.core.node_min_size_estimate(g, parent)?
+        min_size.x = elk.util.java_max(min_size.x, ms2.x)
+        min_size.y = elk.util.java_max(min_size.y, ms2.y)
+    }
+    // P1: Width approximation
+    let target_width = approximate_width(mut g, parent, settings)?
+    // Before P2: MIN_SIZE_POST_PROCESSOR (3)
+    target_width = elk.util.java_max(target_width, min_size.x)
+    // P2: Packing
+    let res = pack_nodes(mut g, parent, target_width, min_size.x, min_size.y, settings)
+    // P3: Whitespace elimination
+    eliminate_whitespace(mut g, mut res, settings)?
+    // Restore original JSON child order so export matches raw JSON nodes.
+    g.nodes[parent.i].children = move orig_children
+    // Content alignment + padding + resize + second micro-layout
+    let real_w = 0.0
+    let real_h = 0.0
+    for c in g.nodes[parent.i].children {
+        let r = g.nodes[c.i].rect
+        real_w = elk.util.java_max(real_w, r.x + r.width)
+        real_h = elk.util.java_max(real_h, r.y + r.height)
+    }
+    elk.core.align_contents(mut g, parent, elk.graph.Point { x: res.drawing_width, y: res.drawing_height }, elk.graph.Point { x: real_w, y: real_h })
+    let pad = settings.padding
+    for c in g.nodes[parent.i].children.clone() {
+        g.nodes[c.i].rect.x = g.nodes[c.i].rect.x + pad.left
+        g.nodes[c.i].rect.y = g.nodes[c.i].rect.y + pad.top
+    }
+    if !settings.fixed_graph_size {
+        elk.core.resize_node(mut g, parent, res.drawing_width + pad.left + pad.right, res.drawing_height + pad.top + pad.bottom, false, true)
+    }
+    if !settings.omit_micro_layout {
+        elk.core.node_micro_layout(mut g, parent)?
+    }
+}
