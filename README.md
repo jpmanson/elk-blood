@@ -45,7 +45,7 @@ Every picture here was laid out by elk-blood from a file in [`examples`](example
 ### As a library
 
 ```sh
-blood pkg add https://github.com/jpmanson/elk-blood --branch main --name elk
+blood pkg add github:jpmanson/elk-blood@v0.1.0 --name elk
 ```
 
 It needs no capabilities: the library only computes.
@@ -196,9 +196,9 @@ are in [docs/differences.md](docs/differences.md).
 ## Status
 
 elk-blood follows ELK 0.12.2 and needs Blood 0.0.28. It is tested on Linux (x86-64) and macOS (Apple silicon).
-There is no release yet, so the API may still change. From `0.1.0` on, the public API is what is directly in the
-`elk` namespace, such as `elk.Graph`. Namespaces inside it, such as `elk.layered`, are internal and can change at any time.
-The JSON format is ELK's and will stay as it is.
+The public API is what is directly in the `elk` namespace, such as `elk.Graph`. Until `1.0.0` it can change in a new minor
+version, such as `0.2.0`; the [changelog](CHANGELOG.md) will say how. Namespaces inside it, such as `elk.layered`, are internal
+and can change at any time. The JSON format is ELK's and will stay as it is.
 
 Bug reports are welcome, above all graphs that elkjs lays out differently. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
