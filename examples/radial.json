@@ -1,0 +1,507 @@
+{
+  "id": "root",
+  "layoutOptions": {
+    "algorithm": "radial",
+    "elk.spacing.nodeNode": "14",
+    "elk.radial.radius": "105"
+  },
+  "children": [
+    {
+      "id": "core",
+      "width": 54,
+      "height": 30,
+      "labels": [
+        {
+          "text": "core",
+          "width": 29,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "net",
+      "width": 54,
+      "height": 30,
+      "labels": [
+        {
+          "text": "net",
+          "width": 22,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "ui",
+      "width": 54,
+      "height": 30,
+      "labels": [
+        {
+          "text": "ui",
+          "width": 14,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "data",
+      "width": 54,
+      "height": 30,
+      "labels": [
+        {
+          "text": "data",
+          "width": 29,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "auth",
+      "width": 54,
+      "height": 30,
+      "labels": [
+        {
+          "text": "auth",
+          "width": 29,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "jobs",
+      "width": 54,
+      "height": 30,
+      "labels": [
+        {
+          "text": "jobs",
+          "width": 29,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "net1",
+      "width": 54,
+      "height": 30,
+      "labels": [
+        {
+          "text": "net1",
+          "width": 29,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "net2",
+      "width": 54,
+      "height": 30,
+      "labels": [
+        {
+          "text": "net2",
+          "width": 29,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "net3",
+      "width": 54,
+      "height": 30,
+      "labels": [
+        {
+          "text": "net3",
+          "width": 29,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "ui1",
+      "width": 54,
+      "height": 30,
+      "labels": [
+        {
+          "text": "ui1",
+          "width": 22,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "ui2",
+      "width": 54,
+      "height": 30,
+      "labels": [
+        {
+          "text": "ui2",
+          "width": 22,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "ui3",
+      "width": 54,
+      "height": 30,
+      "labels": [
+        {
+          "text": "ui3",
+          "width": 22,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "data1",
+      "width": 54,
+      "height": 30,
+      "labels": [
+        {
+          "text": "data1",
+          "width": 36,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "data2",
+      "width": 54,
+      "height": 30,
+      "labels": [
+        {
+          "text": "data2",
+          "width": 36,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "data3",
+      "width": 54,
+      "height": 30,
+      "labels": [
+        {
+          "text": "data3",
+          "width": 36,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "auth1",
+      "width": 54,
+      "height": 30,
+      "labels": [
+        {
+          "text": "auth1",
+          "width": 36,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "auth2",
+      "width": 54,
+      "height": 30,
+      "labels": [
+        {
+          "text": "auth2",
+          "width": 36,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "auth3",
+      "width": 54,
+      "height": 30,
+      "labels": [
+        {
+          "text": "auth3",
+          "width": 36,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "jobs1",
+      "width": 54,
+      "height": 30,
+      "labels": [
+        {
+          "text": "jobs1",
+          "width": 36,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "jobs2",
+      "width": 54,
+      "height": 30,
+      "labels": [
+        {
+          "text": "jobs2",
+          "width": 36,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "jobs3",
+      "width": 54,
+      "height": 30,
+      "labels": [
+        {
+          "text": "jobs3",
+          "width": 36,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "sources": [
+        "core"
+      ],
+      "targets": [
+        "net"
+      ]
+    },
+    {
+      "id": "e2",
+      "sources": [
+        "core"
+      ],
+      "targets": [
+        "ui"
+      ]
+    },
+    {
+      "id": "e3",
+      "sources": [
+        "core"
+      ],
+      "targets": [
+        "data"
+      ]
+    },
+    {
+      "id": "e4",
+      "sources": [
+        "core"
+      ],
+      "targets": [
+        "auth"
+      ]
+    },
+    {
+      "id": "e5",
+      "sources": [
+        "core"
+      ],
+      "targets": [
+        "jobs"
+      ]
+    },
+    {
+      "id": "e6",
+      "sources": [
+        "net"
+      ],
+      "targets": [
+        "net1"
+      ]
+    },
+    {
+      "id": "e7",
+      "sources": [
+        "net"
+      ],
+      "targets": [
+        "net2"
+      ]
+    },
+    {
+      "id": "e8",
+      "sources": [
+        "net"
+      ],
+      "targets": [
+        "net3"
+      ]
+    },
+    {
+      "id": "e9",
+      "sources": [
+        "ui"
+      ],
+      "targets": [
+        "ui1"
+      ]
+    },
+    {
+      "id": "e10",
+      "sources": [
+        "ui"
+      ],
+      "targets": [
+        "ui2"
+      ]
+    },
+    {
+      "id": "e11",
+      "sources": [
+        "ui"
+      ],
+      "targets": [
+        "ui3"
+      ]
+    },
+    {
+      "id": "e12",
+      "sources": [
+        "data"
+      ],
+      "targets": [
+        "data1"
+      ]
+    },
+    {
+      "id": "e13",
+      "sources": [
+        "data"
+      ],
+      "targets": [
+        "data2"
+      ]
+    },
+    {
+      "id": "e14",
+      "sources": [
+        "data"
+      ],
+      "targets": [
+        "data3"
+      ]
+    },
+    {
+      "id": "e15",
+      "sources": [
+        "auth"
+      ],
+      "targets": [
+        "auth1"
+      ]
+    },
+    {
+      "id": "e16",
+      "sources": [
+        "auth"
+      ],
+      "targets": [
+        "auth2"
+      ]
+    },
+    {
+      "id": "e17",
+      "sources": [
+        "auth"
+      ],
+      "targets": [
+        "auth3"
+      ]
+    },
+    {
+      "id": "e18",
+      "sources": [
+        "jobs"
+      ],
+      "targets": [
+        "jobs1"
+      ]
+    },
+    {
+      "id": "e19",
+      "sources": [
+        "jobs"
+      ],
+      "targets": [
+        "jobs2"
+      ]
+    },
+    {
+      "id": "e20",
+      "sources": [
+        "jobs"
+      ],
+      "targets": [
+        "jobs3"
+      ]
+    }
+  ]
+}

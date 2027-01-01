@@ -1,0 +1,389 @@
+{
+  "id": "root",
+  "layoutOptions": {
+    "algorithm": "layered",
+    "elk.direction": "RIGHT",
+    "elk.hierarchyHandling": "INCLUDE_CHILDREN",
+    "elk.spacing.nodeNode": "26",
+    "elk.layered.spacing.nodeNodeBetweenLayers": "44",
+    "elk.spacing.edgeNode": "18",
+    "elk.layered.spacing.edgeNodeBetweenLayers": "18"
+  },
+  "children": [
+    {
+      "id": "clients",
+      "labels": [
+        {
+          "text": "Clients",
+          "width": 50,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_LEFT V_TOP",
+        "elk.padding": "[top=34,left=18,bottom=18,right=18]"
+      },
+      "children": [
+        {
+          "id": "web",
+          "width": 78,
+          "height": 36,
+          "labels": [
+            {
+              "text": "Web app",
+              "width": 50,
+              "height": 16
+            }
+          ],
+          "layoutOptions": {
+            "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+          }
+        },
+        {
+          "id": "mobile",
+          "width": 100,
+          "height": 36,
+          "labels": [
+            {
+              "text": "Mobile app",
+              "width": 72,
+              "height": 16
+            }
+          ],
+          "layoutOptions": {
+            "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+          }
+        }
+      ]
+    },
+    {
+      "id": "gateway",
+      "width": 107,
+      "height": 36,
+      "labels": [
+        {
+          "text": "API gateway",
+          "width": 79,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "services",
+      "labels": [
+        {
+          "text": "Services",
+          "width": 58,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_LEFT V_TOP",
+        "elk.padding": "[top=34,left=18,bottom=18,right=18]"
+      },
+      "children": [
+        {
+          "id": "auth",
+          "width": 64,
+          "height": 36,
+          "labels": [
+            {
+              "text": "Auth",
+              "width": 29,
+              "height": 16
+            }
+          ],
+          "layoutOptions": {
+            "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+          }
+        },
+        {
+          "id": "orders",
+          "width": 70,
+          "height": 36,
+          "labels": [
+            {
+              "text": "Orders",
+              "width": 43,
+              "height": 16
+            }
+          ],
+          "layoutOptions": {
+            "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+          }
+        },
+        {
+          "id": "catalog",
+          "width": 78,
+          "height": 36,
+          "labels": [
+            {
+              "text": "Catalog",
+              "width": 50,
+              "height": 16
+            }
+          ],
+          "layoutOptions": {
+            "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+          }
+        },
+        {
+          "id": "payments",
+          "width": 85,
+          "height": 36,
+          "labels": [
+            {
+              "text": "Payments",
+              "width": 58,
+              "height": 16
+            }
+          ],
+          "layoutOptions": {
+            "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+          }
+        },
+        {
+          "id": "queue",
+          "width": 107,
+          "height": 36,
+          "labels": [
+            {
+              "text": "Event queue",
+              "width": 79,
+              "height": 16
+            }
+          ],
+          "layoutOptions": {
+            "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+          }
+        },
+        {
+          "id": "mailer",
+          "width": 70,
+          "height": 36,
+          "labels": [
+            {
+              "text": "Mailer",
+              "width": 43,
+              "height": 16
+            }
+          ],
+          "layoutOptions": {
+            "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+          }
+        }
+      ]
+    },
+    {
+      "id": "data",
+      "labels": [
+        {
+          "text": "Data",
+          "width": 29,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_LEFT V_TOP",
+        "elk.padding": "[top=34,left=18,bottom=18,right=18]"
+      },
+      "children": [
+        {
+          "id": "users",
+          "width": 85,
+          "height": 36,
+          "labels": [
+            {
+              "text": "Users DB",
+              "width": 58,
+              "height": 16
+            }
+          ],
+          "layoutOptions": {
+            "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+          }
+        },
+        {
+          "id": "ordersdb",
+          "width": 93,
+          "height": 36,
+          "labels": [
+            {
+              "text": "Orders DB",
+              "width": 65,
+              "height": 16
+            }
+          ],
+          "layoutOptions": {
+            "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+          }
+        },
+        {
+          "id": "search",
+          "width": 115,
+          "height": 36,
+          "labels": [
+            {
+              "text": "Search index",
+              "width": 86,
+              "height": 16
+            }
+          ],
+          "layoutOptions": {
+            "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+          }
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "sources": [
+        "web"
+      ],
+      "targets": [
+        "gateway"
+      ],
+      "labels": [
+        {
+          "text": "HTTPS",
+          "width": 32,
+          "height": 16
+        }
+      ]
+    },
+    {
+      "id": "e2",
+      "sources": [
+        "mobile"
+      ],
+      "targets": [
+        "gateway"
+      ],
+      "labels": [
+        {
+          "text": "HTTPS",
+          "width": 32,
+          "height": 16
+        }
+      ]
+    },
+    {
+      "id": "e3",
+      "sources": [
+        "gateway"
+      ],
+      "targets": [
+        "auth"
+      ]
+    },
+    {
+      "id": "e4",
+      "sources": [
+        "gateway"
+      ],
+      "targets": [
+        "orders"
+      ]
+    },
+    {
+      "id": "e5",
+      "sources": [
+        "gateway"
+      ],
+      "targets": [
+        "catalog"
+      ]
+    },
+    {
+      "id": "e6",
+      "sources": [
+        "orders"
+      ],
+      "targets": [
+        "payments"
+      ]
+    },
+    {
+      "id": "e7",
+      "sources": [
+        "orders"
+      ],
+      "targets": [
+        "queue"
+      ],
+      "labels": [
+        {
+          "text": "events",
+          "width": 38,
+          "height": 16
+        }
+      ]
+    },
+    {
+      "id": "e8",
+      "sources": [
+        "queue"
+      ],
+      "targets": [
+        "mailer"
+      ]
+    },
+    {
+      "id": "e9",
+      "sources": [
+        "auth"
+      ],
+      "targets": [
+        "users"
+      ]
+    },
+    {
+      "id": "e10",
+      "sources": [
+        "orders"
+      ],
+      "targets": [
+        "ordersdb"
+      ]
+    },
+    {
+      "id": "e11",
+      "sources": [
+        "payments"
+      ],
+      "targets": [
+        "ordersdb"
+      ]
+    },
+    {
+      "id": "e12",
+      "sources": [
+        "catalog"
+      ],
+      "targets": [
+        "search"
+      ]
+    },
+    {
+      "id": "e13",
+      "sources": [
+        "queue"
+      ],
+      "targets": [
+        "search"
+      ],
+      "labels": [
+        {
+          "text": "sync",
+          "width": 26,
+          "height": 16
+        }
+      ]
+    }
+  ]
+}

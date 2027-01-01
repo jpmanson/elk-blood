@@ -1,0 +1,376 @@
+{
+  "id": "root",
+  "layoutOptions": {
+    "algorithm": "layered",
+    "elk.direction": "RIGHT",
+    "elk.edgeRouting": "SPLINES",
+    "elk.layered.spacing.nodeNodeBetweenLayers": "40"
+  },
+  "children": [
+    {
+      "id": "source",
+      "width": 70,
+      "height": 36,
+      "labels": [
+        {
+          "text": "source",
+          "width": 43,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "parse",
+      "width": 64,
+      "height": 36,
+      "labels": [
+        {
+          "text": "parse",
+          "width": 36,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "resolve",
+      "width": 78,
+      "height": 36,
+      "labels": [
+        {
+          "text": "resolve",
+          "width": 50,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "typecheck",
+      "width": 93,
+      "height": 36,
+      "labels": [
+        {
+          "text": "typecheck",
+          "width": 65,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "lower",
+      "width": 64,
+      "height": 36,
+      "labels": [
+        {
+          "text": "lower",
+          "width": 36,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "optimize",
+      "width": 85,
+      "height": 36,
+      "labels": [
+        {
+          "text": "optimize",
+          "width": 58,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "codegen",
+      "width": 78,
+      "height": 36,
+      "labels": [
+        {
+          "text": "codegen",
+          "width": 50,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "link",
+      "width": 64,
+      "height": 36,
+      "labels": [
+        {
+          "text": "link",
+          "width": 29,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "format",
+      "width": 70,
+      "height": 36,
+      "labels": [
+        {
+          "text": "format",
+          "width": 43,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "lint",
+      "width": 64,
+      "height": 36,
+      "labels": [
+        {
+          "text": "lint",
+          "width": 29,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "index",
+      "width": 64,
+      "height": 36,
+      "labels": [
+        {
+          "text": "index",
+          "width": 36,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "editor",
+      "width": 70,
+      "height": 36,
+      "labels": [
+        {
+          "text": "editor",
+          "width": 43,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "profile",
+      "width": 78,
+      "height": 36,
+      "labels": [
+        {
+          "text": "profile",
+          "width": 50,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "runtime",
+      "width": 78,
+      "height": 36,
+      "labels": [
+        {
+          "text": "runtime",
+          "width": 50,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "sources": [
+        "source"
+      ],
+      "targets": [
+        "parse"
+      ]
+    },
+    {
+      "id": "e2",
+      "sources": [
+        "parse"
+      ],
+      "targets": [
+        "resolve"
+      ]
+    },
+    {
+      "id": "e3",
+      "sources": [
+        "resolve"
+      ],
+      "targets": [
+        "typecheck"
+      ]
+    },
+    {
+      "id": "e4",
+      "sources": [
+        "typecheck"
+      ],
+      "targets": [
+        "lower"
+      ]
+    },
+    {
+      "id": "e5",
+      "sources": [
+        "lower"
+      ],
+      "targets": [
+        "optimize"
+      ]
+    },
+    {
+      "id": "e6",
+      "sources": [
+        "optimize"
+      ],
+      "targets": [
+        "codegen"
+      ]
+    },
+    {
+      "id": "e7",
+      "sources": [
+        "codegen"
+      ],
+      "targets": [
+        "link"
+      ]
+    },
+    {
+      "id": "e8",
+      "sources": [
+        "parse"
+      ],
+      "targets": [
+        "format"
+      ]
+    },
+    {
+      "id": "e9",
+      "sources": [
+        "parse"
+      ],
+      "targets": [
+        "lint"
+      ]
+    },
+    {
+      "id": "e10",
+      "sources": [
+        "typecheck"
+      ],
+      "targets": [
+        "lint"
+      ]
+    },
+    {
+      "id": "e11",
+      "sources": [
+        "resolve"
+      ],
+      "targets": [
+        "index"
+      ]
+    },
+    {
+      "id": "e12",
+      "sources": [
+        "index"
+      ],
+      "targets": [
+        "editor"
+      ]
+    },
+    {
+      "id": "e13",
+      "sources": [
+        "typecheck"
+      ],
+      "targets": [
+        "editor"
+      ]
+    },
+    {
+      "id": "e14",
+      "sources": [
+        "optimize"
+      ],
+      "targets": [
+        "profile"
+      ]
+    },
+    {
+      "id": "e15",
+      "sources": [
+        "profile"
+      ],
+      "targets": [
+        "optimize"
+      ]
+    },
+    {
+      "id": "e16",
+      "sources": [
+        "source"
+      ],
+      "targets": [
+        "format"
+      ]
+    },
+    {
+      "id": "e17",
+      "sources": [
+        "runtime"
+      ],
+      "targets": [
+        "link"
+      ]
+    }
+  ]
+}

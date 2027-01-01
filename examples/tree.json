@@ -1,0 +1,386 @@
+{
+  "id": "root",
+  "layoutOptions": {
+    "algorithm": "mrtree",
+    "elk.spacing.nodeNode": "22"
+  },
+  "children": [
+    {
+      "id": "Animal",
+      "width": 70,
+      "height": 36,
+      "labels": [
+        {
+          "text": "Animal",
+          "width": 43,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "Mammal",
+      "width": 70,
+      "height": 36,
+      "labels": [
+        {
+          "text": "Mammal",
+          "width": 43,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "Bird",
+      "width": 64,
+      "height": 36,
+      "labels": [
+        {
+          "text": "Bird",
+          "width": 29,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "Reptile",
+      "width": 78,
+      "height": 36,
+      "labels": [
+        {
+          "text": "Reptile",
+          "width": 50,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "Cat",
+      "width": 64,
+      "height": 36,
+      "labels": [
+        {
+          "text": "Cat",
+          "width": 22,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "Whale",
+      "width": 64,
+      "height": 36,
+      "labels": [
+        {
+          "text": "Whale",
+          "width": 36,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "Bat",
+      "width": 64,
+      "height": 36,
+      "labels": [
+        {
+          "text": "Bat",
+          "width": 22,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "Owl",
+      "width": 64,
+      "height": 36,
+      "labels": [
+        {
+          "text": "Owl",
+          "width": 22,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "Penguin",
+      "width": 78,
+      "height": 36,
+      "labels": [
+        {
+          "text": "Penguin",
+          "width": 50,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "Gecko",
+      "width": 64,
+      "height": 36,
+      "labels": [
+        {
+          "text": "Gecko",
+          "width": 36,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "Turtle",
+      "width": 70,
+      "height": 36,
+      "labels": [
+        {
+          "text": "Turtle",
+          "width": 43,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "Snake",
+      "width": 64,
+      "height": 36,
+      "labels": [
+        {
+          "text": "Snake",
+          "width": 36,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "Lion",
+      "width": 64,
+      "height": 36,
+      "labels": [
+        {
+          "text": "Lion",
+          "width": 29,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "Lynx",
+      "width": 64,
+      "height": 36,
+      "labels": [
+        {
+          "text": "Lynx",
+          "width": 29,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "Cobra",
+      "width": 64,
+      "height": 36,
+      "labels": [
+        {
+          "text": "Cobra",
+          "width": 36,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    },
+    {
+      "id": "Python",
+      "width": 70,
+      "height": 36,
+      "labels": [
+        {
+          "text": "Python",
+          "width": 43,
+          "height": 16
+        }
+      ],
+      "layoutOptions": {
+        "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e1",
+      "sources": [
+        "Animal"
+      ],
+      "targets": [
+        "Mammal"
+      ]
+    },
+    {
+      "id": "e2",
+      "sources": [
+        "Animal"
+      ],
+      "targets": [
+        "Bird"
+      ]
+    },
+    {
+      "id": "e3",
+      "sources": [
+        "Animal"
+      ],
+      "targets": [
+        "Reptile"
+      ]
+    },
+    {
+      "id": "e4",
+      "sources": [
+        "Mammal"
+      ],
+      "targets": [
+        "Cat"
+      ]
+    },
+    {
+      "id": "e5",
+      "sources": [
+        "Mammal"
+      ],
+      "targets": [
+        "Whale"
+      ]
+    },
+    {
+      "id": "e6",
+      "sources": [
+        "Mammal"
+      ],
+      "targets": [
+        "Bat"
+      ]
+    },
+    {
+      "id": "e7",
+      "sources": [
+        "Bird"
+      ],
+      "targets": [
+        "Owl"
+      ]
+    },
+    {
+      "id": "e8",
+      "sources": [
+        "Bird"
+      ],
+      "targets": [
+        "Penguin"
+      ]
+    },
+    {
+      "id": "e9",
+      "sources": [
+        "Reptile"
+      ],
+      "targets": [
+        "Gecko"
+      ]
+    },
+    {
+      "id": "e10",
+      "sources": [
+        "Reptile"
+      ],
+      "targets": [
+        "Turtle"
+      ]
+    },
+    {
+      "id": "e11",
+      "sources": [
+        "Reptile"
+      ],
+      "targets": [
+        "Snake"
+      ]
+    },
+    {
+      "id": "e12",
+      "sources": [
+        "Cat"
+      ],
+      "targets": [
+        "Lion"
+      ]
+    },
+    {
+      "id": "e13",
+      "sources": [
+        "Cat"
+      ],
+      "targets": [
+        "Lynx"
+      ]
+    },
+    {
+      "id": "e14",
+      "sources": [
+        "Snake"
+      ],
+      "targets": [
+        "Cobra"
+      ]
+    },
+    {
+      "id": "e15",
+      "sources": [
+        "Snake"
+      ],
+      "targets": [
+        "Python"
+      ]
+    }
+  ]
+}

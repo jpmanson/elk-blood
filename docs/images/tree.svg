@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="838" height="274" viewBox="-12 -12 838 274">
+<defs><marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#64748b"/></marker></defs>
+<rect x="-12" y="-12" width="838" height="274" rx="14" fill="#ffffff"/>
+<g><rect x="370" y="20" width="70" height="36" rx="6" fill="#dbeafe" stroke="#3b82f6"/>
+<rect x="146" y="78" width="70" height="36" rx="6" fill="#dcfce7" stroke="#22c55e"/>
+<rect x="368" y="78" width="64" height="36" rx="6" fill="#fef3c7" stroke="#f59e0b"/>
+<rect x="589" y="78" width="78" height="36" rx="6" fill="#fce7f3" stroke="#ec4899"/>
+<rect x="63" y="136" width="64" height="36" rx="6" fill="#ede9fe" stroke="#8b5cf6"/>
+<rect x="149" y="136" width="64" height="36" rx="6" fill="#cffafe" stroke="#06b6d4"/>
+<rect x="235" y="136" width="64" height="36" rx="6" fill="#dbeafe" stroke="#3b82f6"/>
+<rect x="321" y="136" width="64" height="36" rx="6" fill="#dcfce7" stroke="#22c55e"/>
+<rect x="407" y="136" width="78" height="36" rx="6" fill="#fef3c7" stroke="#f59e0b"/>
+<rect x="507" y="136" width="64" height="36" rx="6" fill="#fce7f3" stroke="#ec4899"/>
+<rect x="593" y="136" width="70" height="36" rx="6" fill="#ede9fe" stroke="#8b5cf6"/>
+<rect x="685" y="136" width="64" height="36" rx="6" fill="#cffafe" stroke="#06b6d4"/>
+<rect x="20" y="194" width="64" height="36" rx="6" fill="#dbeafe" stroke="#3b82f6"/>
+<rect x="106" y="194" width="64" height="36" rx="6" fill="#dcfce7" stroke="#22c55e"/>
+<rect x="641" y="194" width="64" height="36" rx="6" fill="#fef3c7" stroke="#f59e0b"/>
+<rect x="727" y="194" width="70" height="36" rx="6" fill="#fce7f3" stroke="#ec4899"/></g>
+<g fill="none" stroke="#64748b" stroke-width="1.4"><path d="M387.5 56L387.5 57.5Q387.5 59 381.52 59.52L190.48 76.16Q184.5 76.68 182.75 77.34L181 78" marker-end="url(#arrow)"/>
+<path d="M405 56L405 57.5Q405 59 403.47 64.8L400 78" marker-end="url(#arrow)"/>
+<path d="M422.5 56L422.5 57.5Q422.5 59 428.48 59.52L618.52 76.16Q624.5 76.68 626.25 77.34L628 78" marker-end="url(#arrow)"/>
+<path d="M163.5 114L163.5 115.5Q163.5 117 157.71 118.57L104.29 133.1Q98.5 134.68 96.75 135.34L95 136" marker-end="url(#arrow)"/>
+<path d="M181 114L181 115.5Q181 117 181 123L181 136" marker-end="url(#arrow)"/>
+<path d="M198.5 114L198.5 115.5Q198.5 117 204.29 118.57L257.71 133.1Q263.5 134.68 265.25 135.34L267 136" marker-end="url(#arrow)"/>
+<path d="M389.33 114L389.33 115.5Q389.33 117 384.02 119.78L353 136" marker-end="url(#arrow)"/>
+<path d="M410.67 114L410.67 115.5Q410.67 117 415.95 119.84L446 136" marker-end="url(#arrow)"/>
+<path d="M608.5 114L608.5 115.5Q608.5 117 602.7 118.55L548.3 133.13Q542.5 134.68 540.75 135.34L539 136" marker-end="url(#arrow)"/>
+<path d="M628 114L628 115.5Q628 117 628 123L628 136" marker-end="url(#arrow)"/>
+<path d="M647.5 114L647.5 115.5Q647.5 117 653.3 118.55L707.7 133.13Q713.5 134.68 715.25 135.34L717 136" marker-end="url(#arrow)"/>
+<path d="M84.33 172L84.33 173.5Q84.33 175 79.16 178.04L52 194" marker-end="url(#arrow)"/>
+<path d="M105.67 172L105.67 173.5Q105.67 175 110.84 178.04L138 194" marker-end="url(#arrow)"/>
+<path d="M706.33 172L706.33 173.5Q706.33 175 701.12 177.97L673 194" marker-end="url(#arrow)"/>
+<path d="M727.67 172L727.67 173.5Q727.67 175 732.92 177.91L762 194" marker-end="url(#arrow)"/></g>
+<g font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" text-anchor="middle" dominant-baseline="central"><text x="405" y="38" fill="#0f172a" font-weight="500">Animal</text>
+<text x="181" y="96" fill="#0f172a" font-weight="500">Mammal</text>
+<text x="400" y="96" fill="#0f172a" font-weight="500">Bird</text>
+<text x="628" y="96" fill="#0f172a" font-weight="500">Reptile</text>
+<text x="95" y="154" fill="#0f172a" font-weight="500">Cat</text>
+<text x="181" y="154" fill="#0f172a" font-weight="500">Whale</text>
+<text x="267" y="154" fill="#0f172a" font-weight="500">Bat</text>
+<text x="353" y="154" fill="#0f172a" font-weight="500">Owl</text>
+<text x="446" y="154" fill="#0f172a" font-weight="500">Penguin</text>
+<text x="539" y="154" fill="#0f172a" font-weight="500">Gecko</text>
+<text x="628" y="154" fill="#0f172a" font-weight="500">Turtle</text>
+<text x="717" y="154" fill="#0f172a" font-weight="500">Snake</text>
+<text x="52" y="212" fill="#0f172a" font-weight="500">Lion</text>
+<text x="138" y="212" fill="#0f172a" font-weight="500">Lynx</text>
+<text x="673" y="212" fill="#0f172a" font-weight="500">Cobra</text>
+<text x="762" y="212" fill="#0f172a" font-weight="500">Python</text></g>
+</svg>
