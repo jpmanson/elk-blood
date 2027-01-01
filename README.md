@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="web/site/icon.svg" alt="" width="88" height="88">
+
 # elk-blood
 
 **Automatic graph layout for [Blood](https://blood-lang.org): a native port of the [Eclipse Layout Kernel](https://eclipse.dev/elk/).**
