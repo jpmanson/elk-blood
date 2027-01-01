@@ -122,6 +122,7 @@ const at = ([x, y]) => `${x.toFixed(2)} ${y.toFixed(2)}`;
 
 /** Extracts on-curve anchors from ELK's piecewise spline and fits a C1-smooth monotone cubic Bézier curve. */
 function smoothSpline(points) {
+  if (points.length <= 4) return points;
   const raw = [points[0]];
   for (let i = 3; i < points.length; i += 3) raw.push(points[i]);
   const last = points[points.length - 1];
@@ -140,10 +141,12 @@ function smoothSpline(points) {
     if (!span || cross / span > 0.5) anchors.push(b);
   }
   anchors.push(dedup[dedup.length - 1]);
+  const endVec = [points[points.length - 1][0] - points[points.length - 2][0], points[points.length - 1][1] - points[points.length - 2][1]];
+  const preferX = Math.abs(endVec[0]) >= Math.abs(endVec[1]);
   if (anchors.length === 2) {
     const [a, b] = anchors;
     const dx = b[0] - a[0], dy = b[1] - a[1];
-    if (Math.abs(dx) >= Math.abs(dy)) return [a, [a[0] + dx / 3, a[1]], [b[0] - dx / 3, b[1]], b];
+    if (preferX) return [a, [a[0] + dx / 3, a[1]], [b[0] - dx / 3, b[1]], b];
     return [a, [a[0], a[1] + dy / 3], [b[0], b[1] - dy / 3], b];
   }
   const monotonic = axis => {

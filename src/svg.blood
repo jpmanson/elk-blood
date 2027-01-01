@@ -197,6 +197,7 @@ priv fn edge_path(points: Vec<Point>, splines: bool, bend_radius: f64, smooth_sp
 
 /// Extracts on-curve anchors from ELK's piecewise spline and fits a C1-smooth monotone cubic Bézier curve.
 priv fn smooth_spline_points(points: Vec<Point>) -> Vec<Point> {
+    if points.len() <= 4 { return points.clone() }
     let raw: Vec<Point> = [points[0]]
     let i = 3u64
     while i < points.len() {
@@ -225,12 +226,14 @@ priv fn smooth_spline_points(points: Vec<Point>) -> Vec<Point> {
         if span == 0.0 || cross / span > 0.5 { anchors.push(b) }
     }
     anchors.push(dedup[dedup.len() - 1])
+    let prev_end = points[points.len() - 2]
+    let prefer_x = (last.x - prev_end.x).abs() >= (last.y - prev_end.y).abs()
     if anchors.len() == 2 {
         let a = anchors[0]
         let b = anchors[1]
         let dx = b.x - a.x
         let dy = b.y - a.y
-        if dx.abs() >= dy.abs() {
+        if prefer_x {
             return [a, Point { x: a.x + dx / 3.0, y: a.y }, Point { x: b.x - dx / 3.0, y: b.y }, b]
         }
         return [a, Point { x: a.x, y: a.y + dy / 3.0 }, Point { x: b.x, y: b.y - dy / 3.0 }, b]
