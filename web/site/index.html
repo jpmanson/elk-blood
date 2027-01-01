@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>elk-blood: automatic graph layout for Blood</title>
+<meta name="description" content="A native Blood port of the Eclipse Layout Kernel (ELK). Edit a graph and watch it being laid out in your browser.">
+<meta property="og:title" content="elk-blood: automatic graph layout for Blood">
+<meta property="og:description" content="Edit a graph and watch it being laid out in your browser.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://jpmanson.github.io/elk-blood/">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="demo.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="top">
+  <a class="name" href="./"><img src="icon.svg" alt="" width="24" height="24">elk-blood</a>
+  <nav aria-label="Main">
+    <a href="#use">Use it</a>
+    <a href="#algorithms">Algorithms</a>
+    <a href="https://github.com/jpmanson/elk-blood">GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+  <section class="intro">
+    <h1>Automatic graph layout for Blood</h1>
+    <p>Give elk-blood nodes and edges. It gives back positions, sizes and routed edges. Try it: change this graph, and it is laid out again in your browser.</p>
+  </section>
+
+  <section class="demo" aria-label="Demo">
+    <form class="controls" id="controls">
+      <label>Graph
+        <select name="sample">
+          <option value="architecture">Services</option>
+          <option value="splines">Compiler</option>
+          <option value="tree">Animals</option>
+          <option value="radial">Modules</option>
+          <option value="stress">Mesh</option>
+          <option value="packing">Dashboard</option>
+        </select>
+      </label>
+      <label>Algorithm
+        <select name="algorithm">
+          <option>layered</option>
+          <option>mrtree</option>
+          <option>radial</option>
+          <option>stress</option>
+          <option>force</option>
+          <option>rectpacking</option>
+          <option>box</option>
+        </select>
+      </label>
+      <label data-only="layered mrtree">Direction
+        <select name="direction">
+          <option value="RIGHT">Right</option>
+          <option value="DOWN">Down</option>
+          <option value="LEFT">Left</option>
+          <option value="UP">Up</option>
+        </select>
+      </label>
+      <label data-only="layered">Edges
+        <select name="routing">
+          <option value="ORTHOGONAL">Orthogonal</option>
+          <option value="POLYLINE">Polyline</option>
+          <option value="SPLINES">Splines</option>
+        </select>
+      </label>
+      <label data-only="layered mrtree radial rectpacking box">Spacing
+        <input type="range" name="spacing" min="6" max="70" value="26">
+      </label>
+    </form>
+
+    <div class="stage" id="stage">
+      <svg id="graph" role="group" aria-label="The graph"></svg>
+      <p class="message" id="message" role="alert" hidden></p>
+    </div>
+
+    <div class="below">
+      <div class="actions">
+        <button type="button" id="add">Add node</button>
+        <button type="button" id="connect" disabled>Connect</button>
+        <button type="button" id="remove" disabled>Remove</button>
+        <button type="button" id="reset">Reset</button>
+      </div>
+      <p class="status" id="status" role="status">Loading the layout engine…</p>
+    </div>
+
+    <details class="json" id="json">
+      <summary>Edit the JSON</summary>
+      <p>This is what elk-blood receives. It is the format of elkjs, so you can paste a graph that you already have.</p>
+      <textarea id="source" spellcheck="false" aria-label="Graph as JSON" autocapitalize="off" autocomplete="off"></textarea>
+    </details>
+  </section>
+
+  <section class="use" id="use">
+    <div>
+      <h2>Use it in your program</h2>
+      <p>Add the library to your package. It only computes, so it asks for no capabilities.</p>
+      <div class="install">
+        <code id="install">blood pkg add github:jpmanson/elk-blood@v0.1.1 <span>--name elk</span></code>
+        <button type="button" id="copy">Copy</button>
+      </div>
+      <p>Build a graph, call <code>layout</code>, and read where everything goes. Positions are measured from the corner of the whole graph, ready to draw.</p>
+      <p>If you already have JSON for elkjs, <code>elk.layout_json</code> takes its text and returns the same document with coordinates.</p>
+      <p><a href="https://github.com/jpmanson/elk-blood#quick-start">Read the quick start</a></p>
+    </div>
+    <pre tabindex="0" aria-label="Example in Blood"><code><b>let</b> g = elk.Graph.new()
+g.set_option(.Graph, <i>"elk.direction"</i>, <i>"DOWN"</i>)?
+
+<b>let</b> cart = g.add_node(<i>"cart"</i>, 80.0, 40.0)
+<b>let</b> pay = g.add_node(<i>"pay"</i>, 80.0, 40.0)
+<b>let</b> charge = g.add_edge(<i>"charge"</i>, .Node(cart), .Node(pay))
+
+<b>let</b> layout = g.layout()?
+layout.node_rect(pay)       <em>// x, y, width, height</em>
+layout.edge_points(charge)  <em>// start, bends, end</em></code></pre>
+  </section>
+
+  <section id="algorithms">
+    <h2>An algorithm for each kind of graph</h2>
+    <p class="lead">Each picture is laid out here, in your browser. Choose one to open it in the demo.</p>
+    <div class="gallery" id="gallery"></div>
+    <p>There are also <code>box</code>, <code>disco</code>, <code>sporeOverlap</code>, <code>sporeCompaction</code>, <code>fixed</code> and <code>random</code>. See <a href="https://github.com/jpmanson/elk-blood#algorithms">what each one is for</a>.</p>
+  </section>
+
+  <section class="facts">
+    <div>
+      <h2>The same results as elkjs</h2>
+      <p>elk-blood is a port of the <a href="https://eclipse.dev/elk/">Eclipse Layout Kernel</a> 0.12.2. On every push, the tests lay out 4,050 random graphs with elk-blood and with elkjs, and compare all the numbers.</p>
+      <p>The <a href="https://github.com/jpmanson/elk-blood/blob/main/docs/differences.md">known differences</a> are listed, most of them graphs that make ELK itself fail.</p>
+    </div>
+    <div>
+      <h2>In less time</h2>
+      <table>
+        <thead><tr><th scope="col">Random graph</th><th scope="col">elkjs</th><th scope="col">elk-blood</th></tr></thead>
+        <tbody>
+          <tr><td><code>layered</code>, 100 nodes</td><td>49.9 ms</td><td>7.8 ms</td></tr>
+          <tr><td><code>layered</code>, 1000 nodes</td><td>747 ms</td><td>93.5 ms</td></tr>
+          <tr><td><code>mrtree</code>, 1000 nodes</td><td>281 ms</td><td>24.6 ms</td></tr>
+          <tr><td><code>stress</code>, 100 nodes</td><td>1387 ms</td><td>43.2 ms</td></tr>
+        </tbody>
+      </table>
+      <p class="note">Median for one layout on an Apple M4, with the native program and elkjs 0.12.2 on Node 22. This page runs the WebAssembly build, which is slower than the native one.</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <p>Free for commercial use under the <a href="https://github.com/jpmanson/elk-blood/blob/main/LICENSE">EPL-2.0</a>. Based on the work of the <a href="https://github.com/eclipse-elk/elk">authors of ELK</a>; not an Eclipse Foundation project.</p>
+</footer>
+</body>
+</html>

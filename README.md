@@ -6,6 +6,8 @@
 
 Give it nodes and edges. Get back positions, sizes and routed edges.
 
+**[Try it in your browser](https://jpmanson.github.io/elk-blood/)**
+
 [![CI](https://github.com/jpmanson/elk-blood/actions/workflows/ci.yml/badge.svg)](https://github.com/jpmanson/elk-blood/actions/workflows/ci.yml)
 [![License: EPL-2.0](https://img.shields.io/badge/license-EPL--2.0-blue)](#license)
 [![Blood 0.0.28](https://img.shields.io/badge/Blood-0.0.28-b91c1c)](https://blood-lang.org)

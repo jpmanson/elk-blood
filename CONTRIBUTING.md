@@ -79,8 +79,8 @@ build/elk < examples/tree.json | node examples/render.js > docs/images/tree.svg
 
 ## How the code is organized
 
-There are three packages: the library (`src`), the command-line program (`cli`) and a program for the tests (`tests/api`). They
-are apart so that whoever installs the library does not have to grant it capabilities.
+There are four packages: the library (`src`), the command-line program (`cli`), a program for the tests (`tests/api`) and the
+WebAssembly module of the [demo page](https://jpmanson.github.io/elk-blood/) (`web`). They are apart so that whoever installs the library does not have to grant it capabilities.
 
 `src/graph.blood` is the public API, with its own types, and `src/layout.blood` has `layout_json`. Everything else is internal.
 
@@ -106,3 +106,15 @@ edge labels in `labels`, and self loops in `loops`. The ports of the graph itsel
 from ports and labels.
 
 `HANDLED`, in `settings.blood`, lists the options that `layered` supports. Any other that would change the result is rejected.
+
+## The demo page
+
+`web/site` is the page, without dependencies or a build step of its own. It runs elk-blood compiled to WebAssembly:
+
+```sh
+sh web/build.sh        # needs clang for wasm32: see the comment in the script
+node web/check.mjs     # the module and build/elk give the same results
+python3 -m http.server --directory web/site
+```
+
+Every push to `main` publishes it.

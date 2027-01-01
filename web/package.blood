@@ -1,0 +1,6 @@
+Package {
+    name: "elk.web"
+    caps: []
+    ffi: Ffi { symbols: ["elk_layout"] }
+    deps: [Dep { name: "elk" }]
+}

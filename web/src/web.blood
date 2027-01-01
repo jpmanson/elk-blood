@@ -1,0 +1,23 @@
+/// The WebAssembly module of the demo page.
+namespace elk.web
+
+/// Lays out the JSON graph in `input` and writes the result, or `{"error": ".."}`, to `out`. Returns
+/// the length of the result. If that is more than `out` holds, nothing is written.
+@export("elk_layout")
+pub fn layout(input: [u8], mut out: [u8]) -> u64 {
+    let bytes = std.bytes.of_str(lay_out(input))
+    if bytes.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, bytes) }
+    bytes.len()
+}
+
+priv fn lay_out(input: [u8]) -> str {
+    let text = input.to_str() catch { std.Malformed { .. } => return failure("The input is not UTF-8") }
+    elk.layout_json(text) catch {
+        elk.Error.InvalidJson { message } => failure("Invalid JSON: $message")
+        elk.Error.InvalidGraph { message } => failure(message)
+        elk.Error.InvalidOption { message, .. } => failure(message)
+        elk.Error.Unsupported { message } => failure(message)
+    }
+}
+
+priv fn failure(message: str) -> str { "{\"error\":${std.json.encode(message)}}" }
