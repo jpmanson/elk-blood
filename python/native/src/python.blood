@@ -1,0 +1,42 @@
+/// The native library of the Python package.
+///
+/// Each function writes one byte with the outcome, then the result or the message of the error:
+/// `0` a result, `1` invalid JSON, `2` invalid graph, `3` unsupported. It returns the length of all
+/// that. If that is more than `out` holds, nothing is written.
+namespace elk.python
+
+/// Lays out the JSON graph in `input`.
+@export("elk_python_layout")
+pub fn layout(input: [u8], mut out: [u8]) -> u64 { write(lay_out(input, false), mut out) }
+
+/// Lays out the JSON graph in `input` and draws it as an SVG document.
+@export("elk_python_layout_svg")
+pub fn layout_svg(input: [u8], mut out: [u8]) -> u64 { write(lay_out(input, true), mut out) }
+
+priv struct Outcome {
+    code: u8
+    text: str
+}
+
+priv fn write(outcome: Outcome, mut out: [u8]) -> u64 {
+    let bytes = std.bytes.of_str(outcome.text)
+    let length = bytes.len() + 1
+    if length <= out.len() {
+        out[0] = outcome.code
+        let _ = std.slice.copy_bytes(mut out[1..length], bytes)
+    }
+    length
+}
+
+priv fn lay_out(input: [u8], svg: bool) -> Outcome {
+    let text = input.to_str() catch { std.Malformed { .. } => return Outcome { code: 1, text: "The input is not UTF-8" } }
+    try {
+        let result = if svg { elk.layout_svg(text)? } else { elk.layout_json(text)? }
+        Outcome { code: 0, text: result }
+    } catch {
+        elk.Error.InvalidJson { message } => Outcome { code: 1, text: message }
+        elk.Error.InvalidGraph { message } => Outcome { code: 2, text: message }
+        elk.Error.InvalidOption { message, .. } => Outcome { code: 2, text: message }
+        elk.Error.Unsupported { message } => Outcome { code: 3, text: message }
+    }
+}

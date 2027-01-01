@@ -135,6 +135,22 @@ build/elk --lines < graphs.jsonl                                    # one graph 
 
 `examples/render.js` is a small script without dependencies, and a good start for drawing your own graphs.
 
+### From Python
+
+```sh
+pip install elk-blood
+```
+
+```python
+import elk_blood
+
+result = elk_blood.layout(graph)   # a dictionary in the format of elkjs
+svg = elk_blood.layout_svg(graph)
+```
+
+It needs neither Blood nor Node.js. There are wheels for Linux (x86-64 and ARM) and macOS 15 or later (Apple silicon). See
+[its README](python/README.md).
+
 ## Algorithms
 
 Choose one with the `algorithm` option. Without it, ELK uses `layered`.

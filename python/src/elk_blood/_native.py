@@ -1,0 +1,58 @@
+"""Calls to the native library, which python/native/src/python.blood describes."""
+
+from __future__ import annotations
+
+import ctypes
+import sys
+from pathlib import Path
+from typing import Any
+
+from ._errors import ElkError, InvalidGraphError, InvalidJsonError, UnsupportedError
+
+_ERRORS = {1: InvalidJsonError, 2: InvalidGraphError, 3: UnsupportedError}
+
+_NAME = "_elk.dylib" if sys.platform == "darwin" else "_elk.so"
+# CDLL releases the GIL during each call, so several threads can lay out at once.
+_library = ctypes.CDLL(str(Path(__file__).with_name(_NAME)))
+
+for _function in (_library.elk_python_layout, _library.elk_python_layout_svg):
+    _function.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+    ]
+    _function.restype = ctypes.c_uint64
+_library.blood_last_trap_msg.argtypes = []
+_library.blood_last_trap_msg.restype = ctypes.c_char_p
+
+
+def layout(graph: bytes) -> bytes:
+    return _call(_library.elk_python_layout, graph)
+
+
+def layout_svg(graph: bytes) -> bytes:
+    return _call(_library.elk_python_layout_svg, graph)
+
+
+def _call(function: Any, graph: bytes) -> bytes:
+    size = _first_size(graph)
+    while True:
+        out = ctypes.create_string_buffer(size)
+        length = function(graph, len(graph), out, size)
+        if length == 0:
+            message = _library.blood_last_trap_msg() or b"unknown"
+            raise ElkError(f"Internal error: {message.decode(errors='replace')}")
+        if length <= size:
+            break
+        size = length
+    result = ctypes.string_at(ctypes.addressof(out) + 1, length - 1)
+    code = out[0][0]
+    if code:
+        raise _ERRORS[code](result.decode())
+    return result
+
+
+def _first_size(graph: bytes) -> int:
+    """Enough for nearly every result. If not, the library says how much it needs."""
+    return 16384 + 8 * len(graph)

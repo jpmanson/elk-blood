@@ -79,8 +79,9 @@ build/elk < examples/tree.json | node examples/render.js > docs/images/tree.svg
 
 ## How the code is organized
 
-There are four packages: the library (`src`), the command-line program (`cli`), a program for the tests (`tests/api`) and the
-WebAssembly module of the [demo page](https://jpmanson.github.io/elk-blood/) (`web`). They are apart so that whoever installs the library does not have to grant it capabilities.
+There are five packages: the library (`src`), the command-line program (`cli`), a program for the tests (`tests/api`), the
+WebAssembly module of the [demo page](https://jpmanson.github.io/elk-blood/) (`web`) and the native library of the Python
+package (`python/native`). They are apart so that whoever installs the library does not have to grant it capabilities.
 
 `src/graph.blood` is the public API, with its own types, and `src/layout.blood` has `layout_json`. Everything else is internal.
 
@@ -118,3 +119,18 @@ python3 -m http.server --directory web/site
 ```
 
 Every push to `main` publishes it.
+
+## The Python package
+
+`python/src` is the package, and `python/native` the library that it loads with `ctypes`. Installing it compiles that
+library with Blood, which takes several minutes the first time:
+
+```sh
+cd python
+python3 -m venv .venv && .venv/bin/pip install -e '.[dev]'
+ELK_CLI=../build/elk .venv/bin/pytest     # without ELK_CLI, it does not compare with build/elk
+.venv/bin/ruff check . && .venv/bin/ruff format --check .
+```
+
+After a change in Blood, install it again. The version is that of `package.blood`. Publishing a release on GitHub builds the
+wheels, tests them and uploads them to PyPI.

@@ -1,0 +1,68 @@
+# elk-blood
+
+**Automatic graph layout for Python: the [Eclipse Layout Kernel](https://eclipse.dev/elk/) (ELK) as a native library.**
+
+Give it nodes and edges. Get back positions, sizes and routed edges. It needs neither Java nor Node.js, and has no dependencies.
+
+**[Try it in your browser](https://jpmanson.github.io/elk-blood/)**
+
+```sh
+pip install elk-blood
+```
+
+There are wheels for Linux (x86-64 and ARM) and macOS 15 or later (Apple silicon).
+
+```python
+import elk_blood
+
+graph = {
+    "id": "root",
+    "layoutOptions": {"elk.algorithm": "layered", "elk.direction": "RIGHT"},
+    "children": [
+        {"id": "a", "width": 60, "height": 30},
+        {"id": "b", "width": 60, "height": 30},
+    ],
+    "edges": [{"id": "a-b", "sources": ["a"], "targets": ["b"]}],
+}
+
+result = elk_blood.layout(graph)
+for node in result["children"]:
+    print(node["id"], node["x"], node["y"])
+```
+
+```text
+a 12 12
+b 92 12
+```
+
+- **Same JSON as [elkjs](https://github.com/kieler/elkjs).** Graphs and options that work there work here.
+- **Same results as elkjs**, which the tests of the project compare on thousands of random graphs.
+- **Twelve algorithms**, among them `layered`, `mrtree`, `radial`, `force`, `stress` and `rectpacking`.
+
+## Functions
+
+| Function | Takes | Returns |
+|---|---|---|
+| `layout(graph)` | a dictionary | a new dictionary, with the coordinates |
+| `layout_json(text)` | JSON text | JSON text, with the coordinates |
+| `layout_svg(graph)` | a dictionary or JSON text | an SVG document |
+
+As in ELK, coordinates are relative: those of a node to its parent, and those of an edge to its `container`.
+
+If a graph cannot be laid out, they raise an `ElkError`: `InvalidJsonError`, `InvalidGraphError` or `UnsupportedError`. Unknown
+options are ignored, as in elkjs, so watch out for typos there.
+
+Layouts run without the GIL, so several threads can lay out graphs at the same time.
+
+## More
+
+The options are those of the [ELK reference](https://eclipse.dev/elk/reference.html). The algorithms, the known differences
+from ELK and the source code are in the [repository](https://github.com/jpmanson/elk-blood), where you can also report
+problems.
+
+## License
+
+EPL-2.0, the license of ELK, from which this code is derived. You can use it commercially, also inside closed-source
+products. As in ELK, the GPL-3.0 or later is allowed as a secondary license.
+
+elk-blood is an independent project. It is not affiliated with or endorsed by the Eclipse Foundation or the ELK project.

@@ -1,0 +1,101 @@
+name: Python
+
+on:
+  push:
+    paths: [python/**, src/**, package.blood, workspace.blood, .github/workflows/python.yml]
+  pull_request:
+    paths: [python/**, src/**, package.blood, workspace.blood, .github/workflows/python.yml]
+  workflow_dispatch:
+  # python-publish.yml builds the wheels with this workflow.
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  wheel:
+    # Branches of this repository are already tested when they are pushed.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    strategy:
+      fail-fast: false
+      matrix:
+        # The sums are those of SHA256SUMS.txt in the release of Blood. On Linux, the oldest Ubuntu gives the
+        # wheel that works with the oldest glibc.
+        include:
+          - os: ubuntu-22.04
+            blood: linux-x86_64
+            sha256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+          - os: ubuntu-22.04-arm
+            blood: linux-arm64
+            sha256: 657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce
+          - os: macos-15
+            blood: macos-arm64
+            sha256: 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      BLOOD_VERSION: 0.0.28
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The last one is the default.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: |
+            3.9
+            3.14
+
+      - name: Install Blood
+        run: |
+          archive="$RUNNER_TEMP/blood.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-${{ matrix.blood }}.tar.gz"
+          echo "${{ matrix.sha256 }}  $archive" | shasum -a 256 -c
+          home="$HOME/.blood/toolchains/v$BLOOD_VERSION"
+          mkdir -p "$home"
+          tar -xzf "$archive" -C "$home"
+          ln -s "toolchains/v$BLOOD_VERSION" "$HOME/.blood/default"
+          echo "$HOME/.blood/default" >> "$GITHUB_PATH"
+          "$home/blood" --version
+
+      - name: Build the wheel
+        working-directory: python
+        run: |
+          python3.14 -m pip install build
+          python3.14 -m build --wheel
+
+      - name: Make the wheel work on other distributions
+        if: runner.os == 'Linux'
+        working-directory: python
+        run: |
+          python3.14 -m pip install auditwheel patchelf
+          python3.14 -m auditwheel repair --wheel-dir dist/repaired dist/*.whl
+          rm dist/*.whl
+          mv dist/repaired/*.whl dist/
+          rmdir dist/repaired
+
+      - run: blood build elk.cli.main -o build/elk
+
+      # Outside python/src, so that the tests use the installed wheel.
+      - name: Test the wheel
+        run: |
+          for version in 3.9 3.14; do
+            "python$version" -m venv "$RUNNER_TEMP/$version"
+            "$RUNNER_TEMP/$version/bin/pip" install pytest python/dist/*.whl
+            ELK_CLI="$PWD/build/elk" "$RUNNER_TEMP/$version/bin/pytest" -q python/tests
+          done
+
+      - name: Lint
+        if: matrix.blood == 'linux-x86_64'
+        run: |
+          python3.14 -m pip install 'ruff~=0.17.8'
+          python3.14 -m ruff check python
+          python3.14 -m ruff format --check python
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-${{ matrix.blood }}
+          path: python/dist/*.whl
+          if-no-files-found: error

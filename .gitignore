@@ -4,3 +4,9 @@ node_modules/
 .DS_Store
 web/site/elk.wasm
 web/site/examples/
+python/src/elk_blood/_elk.*
+python/dist/
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/

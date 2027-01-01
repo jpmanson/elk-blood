@@ -4,6 +4,10 @@ Versions follow [Semantic Versioning](https://semver.org). Before `1.0.0`, a new
 public API, and a patch version, such as `0.1.1`, cannot. Each version says which ELK it follows, because a newer ELK can lay out
 the same graph differently.
 
+## Unreleased
+
+- **Python:** the `elk-blood` package, with wheels for Linux and macOS.
+
 ## 0.1.1 - 2027-01-01
 
 No changes in the code.

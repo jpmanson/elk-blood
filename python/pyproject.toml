@@ -1,0 +1,60 @@
+[project]
+name = "elk-blood"
+dynamic = ["version"]
+description = "Automatic graph layout: the Eclipse Layout Kernel (ELK) as a native library, without Java or Node.js"
+readme = "README.md"
+requires-python = ">=3.9"
+license = "EPL-2.0 OR GPL-3.0-or-later"
+keywords = ["elk", "elkjs", "graph", "layout", "diagram", "flowchart", "svg"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Visualization",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/jpmanson/elk-blood"
+Demo = "https://jpmanson.github.io/elk-blood/"
+Changelog = "https://github.com/jpmanson/elk-blood/blob/main/CHANGELOG.md"
+Issues = "https://github.com/jpmanson/elk-blood/issues"
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff~=0.17.8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# The version is that of the Blood library.
+[tool.hatch.version]
+path = "../package.blood"
+pattern = 'version: "(?P<version>[^"]+)"'
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/elk_blood"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"../LICENSE" = "elk_blood/LICENSE"
+"../NOTICE.md" = "elk_blood/NOTICE.md"
+
+[tool.hatch.build.targets.wheel.hooks.custom]
+
+[tool.ruff]
+target-version = "py39"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
