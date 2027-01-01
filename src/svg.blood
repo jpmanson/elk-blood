@@ -38,27 +38,27 @@ pub fn Layout.to_svg_with(l: Layout, style: SvgStyle) -> str {
     let vx = -pad
     let vy = -pad
 
-    let out = std.bytes.Bytes.new()
-    out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${n(vw)}\" height=\"${n(vh)}\" viewBox=\"${n(vx)} ${n(vy)} ${n(vw)} ${n(vh)}\">\n")
+    let out = ""
+    out.push("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${n(vw)}\" height=\"${n(vh)}\" viewBox=\"${n(vx)} ${n(vy)} ${n(vw)} ${n(vh)}\">\n")
     if style.arrows {
-        out.push_str("<defs><marker id=\"elk-arrow\" viewBox=\"0 0 8 8\" refX=\"7\" refY=\"4\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M0 0L8 4L0 8Z\" fill=\"${esc(style.edge_stroke)}\"/></marker></defs>\n")
+        out.push("<defs><marker id=\"elk-arrow\" viewBox=\"0 0 8 8\" refX=\"7\" refY=\"4\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M0 0L8 4L0 8Z\" fill=\"${esc(style.edge_stroke)}\"/></marker></defs>\n")
     }
     if !style.background.is_empty() {
-        out.push_str("<rect x=\"${n(vx)}\" y=\"${n(vy)}\" width=\"${n(vw)}\" height=\"${n(vh)}\" fill=\"${esc(style.background)}\"/>\n")
+        out.push("<rect x=\"${n(vx)}\" y=\"${n(vy)}\" width=\"${n(vw)}\" height=\"${n(vh)}\" fill=\"${esc(style.background)}\"/>\n")
     }
 
     // 1. Groups (pre-order so nested groups render on top of their parents)
-    out.push_str("<g class=\"elk-groups\">\n")
+    out.push("<g class=\"elk-groups\">\n")
     for i in 1..l.inner.nodes.len() {
         if l.inner.nodes[i].children.is_empty() { continue }
         let r = l.node_rect(NodeId { i })
-        out.push_str("<rect x=\"${n(r.x)}\" y=\"${n(r.y)}\" width=\"${n(nn(r.width))}\" height=\"${n(nn(r.height))}\" rx=\"${n(style.group_radius)}\" fill=\"${esc(style.group_fill)}\" stroke=\"${esc(style.group_stroke)}\" stroke-width=\"1.25\"/>\n")
+        out.push("<rect x=\"${n(r.x)}\" y=\"${n(r.y)}\" width=\"${n(nn(r.width))}\" height=\"${n(nn(r.height))}\" rx=\"${n(style.group_radius)}\" fill=\"${esc(style.group_fill)}\" stroke=\"${esc(style.group_stroke)}\" stroke-width=\"1.25\"/>\n")
     }
-    out.push_str("</g>\n")
+    out.push("</g>\n")
 
     // 2. Edges + junction points
     let root_splines = l.inner.nodes[0].props.ordinal(elk.options.EDGE_ROUTING) == elk.options.EDGE_ROUTING_SPLINES
-    out.push_str("<g class=\"elk-edges\" fill=\"none\" stroke=\"${esc(style.edge_stroke)}\" stroke-width=\"${n(style.edge_width)}\">\n")
+    out.push("<g class=\"elk-edges\" fill=\"none\" stroke=\"${esc(style.edge_stroke)}\" stroke-width=\"${n(style.edge_width)}\">\n")
     for i in 0..l.inner.edges.len() {
         let eid = EdgeId { i }
         let container = l.inner.edges[i].container
@@ -67,36 +67,36 @@ pub fn Layout.to_svg_with(l: Layout, style: SvgStyle) -> str {
             if pts.len() < 2 { continue }
             let d = edge_path(pts, is_spline, style.bend_radius, style.smooth_splines)
             let marker = if style.arrows { " marker-end=\"url(#elk-arrow)\"" } else { "" }
-            out.push_str("<path d=\"$d\"$marker/>\n")
+            out.push("<path d=\"$d\"$marker/>\n")
         }
         for jp in l.edge_junction_points(eid) {
-            out.push_str("<circle cx=\"${n(jp.x)}\" cy=\"${n(jp.y)}\" r=\"2.5\" fill=\"${esc(style.edge_stroke)}\" stroke=\"none\"/>\n")
+            out.push("<circle cx=\"${n(jp.x)}\" cy=\"${n(jp.y)}\" r=\"2.5\" fill=\"${esc(style.edge_stroke)}\" stroke=\"none\"/>\n")
         }
     }
-    out.push_str("</g>\n")
+    out.push("</g>\n")
 
     // 3. Leaf nodes
-    out.push_str("<g class=\"elk-nodes\">\n")
+    out.push("<g class=\"elk-nodes\">\n")
     for i in 1..l.inner.nodes.len() {
         if !l.inner.nodes[i].children.is_empty() { continue }
         let r = l.node_rect(NodeId { i })
-        out.push_str("<rect x=\"${n(r.x)}\" y=\"${n(r.y)}\" width=\"${n(nn(r.width))}\" height=\"${n(nn(r.height))}\" rx=\"${n(style.node_radius)}\" fill=\"${esc(style.node_fill)}\" stroke=\"${esc(style.node_stroke)}\" stroke-width=\"1.25\"/>\n")
+        out.push("<rect x=\"${n(r.x)}\" y=\"${n(r.y)}\" width=\"${n(nn(r.width))}\" height=\"${n(nn(r.height))}\" rx=\"${n(style.node_radius)}\" fill=\"${esc(style.node_fill)}\" stroke=\"${esc(style.node_stroke)}\" stroke-width=\"1.25\"/>\n")
     }
-    out.push_str("</g>\n")
+    out.push("</g>\n")
 
     // 4. Ports
     if !l.inner.ports.is_empty() {
-        out.push_str("<g class=\"elk-ports\">\n")
+        out.push("<g class=\"elk-ports\">\n")
         for i in 0..l.inner.ports.len() {
             let r = l.port_rect(PortId { i })
-            out.push_str("<rect x=\"${n(r.x)}\" y=\"${n(r.y)}\" width=\"${n(nn(r.width))}\" height=\"${n(nn(r.height))}\" rx=\"1.5\" fill=\"${esc(style.port_fill)}\" stroke=\"${esc(style.port_stroke)}\" stroke-width=\"1.25\"/>\n")
+            out.push("<rect x=\"${n(r.x)}\" y=\"${n(r.y)}\" width=\"${n(nn(r.width))}\" height=\"${n(nn(r.height))}\" rx=\"1.5\" fill=\"${esc(style.port_fill)}\" stroke=\"${esc(style.port_stroke)}\" stroke-width=\"1.25\"/>\n")
         }
-        out.push_str("</g>\n")
+        out.push("</g>\n")
     }
 
     // 5. Labels
     if !l.inner.labels.is_empty() {
-        out.push_str("<g class=\"elk-labels\" font-family=\"${esc(style.font_family)}\" font-size=\"${n(style.font_size)}\" text-anchor=\"middle\" dominant-baseline=\"central\">\n")
+        out.push("<g class=\"elk-labels\" font-family=\"${esc(style.font_family)}\" font-size=\"${n(style.font_size)}\" text-anchor=\"middle\" dominant-baseline=\"central\">\n")
         for i in 0..l.inner.labels.len() {
             let lbl = l.inner.labels[i]
             if lbl.text.is_empty() { continue }
@@ -124,13 +124,13 @@ pub fn Layout.to_svg_with(l: Layout, style: SvgStyle) -> str {
                 }
                 _ => {}
             }
-            out.push_str("<text x=\"${n(cx)}\" y=\"${n(cy)}\" fill=\"${esc(fill)}\" font-weight=\"$weight\">${esc(lbl.text)}</text>\n")
+            out.push("<text x=\"${n(cx)}\" y=\"${n(cy)}\" fill=\"${esc(fill)}\" font-weight=\"$weight\">${esc(lbl.text)}</text>\n")
         }
-        out.push_str("</g>\n")
+        out.push("</g>\n")
     }
 
-    out.push_str("</svg>\n")
-    out.to_str() catch { std.Malformed { .. } => "" }
+    out.push("</svg>\n")
+    out
 }
 
 priv fn finite(v: f64) -> f64 { if v.is_finite() { v } else { 0.0 } }
@@ -161,23 +161,23 @@ priv fn n(v: f64) -> str {
 priv fn pt(p: Point) -> str { "${n(p.x)} ${n(p.y)}" }
 
 priv fn edge_path(points: Vec<Point>, splines: bool, bend_radius: f64, smooth_splines: bool) -> str {
-    let out = std.bytes.Bytes.new()
+    let out = ""
     if splines && points.len() >= 4 {
         let curve = if smooth_splines { smooth_spline_points(points) } else { points.clone() }
-        out.push_str("M${pt(curve[0])}")
+        out.push("M${pt(curve[0])}")
         let i = 1u64
         while i + 2 < curve.len() {
-            out.push_str("C${pt(curve[i])} ${pt(curve[i + 1])} ${pt(curve[i + 2])}")
+            out.push("C${pt(curve[i])} ${pt(curve[i + 1])} ${pt(curve[i + 2])}")
             i += 3
         }
         if i + 1 < curve.len() {
-            out.push_str("Q${pt(curve[i])} ${pt(curve[i + 1])}")
+            out.push("Q${pt(curve[i])} ${pt(curve[i + 1])}")
         } else if i < curve.len() {
-            out.push_str("L${pt(curve[i])}")
+            out.push("L${pt(curve[i])}")
         }
-        return out.to_str() catch { std.Malformed { .. } => "" }
+        return out
     }
-    out.push_str("M${pt(points[0])}")
+    out.push("M${pt(points[0])}")
     let rad = nn(bend_radius)
     for i in 1..(points.len() - 1) {
         let corner = points[i]
@@ -186,13 +186,13 @@ priv fn edge_path(points: Vec<Point>, splines: bool, bend_radius: f64, smooth_sp
         if rad > 0.0 {
             let p1 = step_toward(corner, prev, rad)
             let p2 = step_toward(corner, next, rad)
-            out.push_str("L${pt(p1)}Q${pt(corner)} ${pt(p2)}")
+            out.push("L${pt(p1)}Q${pt(corner)} ${pt(p2)}")
         } else {
-            out.push_str("L${pt(corner)}")
+            out.push("L${pt(corner)}")
         }
     }
-    out.push_str("L${pt(points[points.len() - 1])}")
-    out.to_str() catch { std.Malformed { .. } => "" }
+    out.push("L${pt(points[points.len() - 1])}")
+    out
 }
 
 /// Extracts on-curve anchors from ELK's piecewise spline and fits a C1-smooth monotone cubic Bézier curve.
@@ -315,15 +315,23 @@ priv fn step_toward(corner: Point, other: Point, max_r: f64) -> Point {
 }
 
 priv fn esc(text: str) -> str {
-    let out = std.bytes.Bytes.new()
+    let out = ""
+    let start = 0u64
     for i in 0..text.len() {
         let b = text.byte(i)
-        if b == '&' { out.push_str("&amp;") }
-        else if b == '<' { out.push_str("&lt;") }
-        else if b == '>' { out.push_str("&gt;") }
-        else if b == '"' { out.push_str("&quot;") }
-        else if b == '\'' { out.push_str("&#39;") }
-        else { out.push_byte(b) }
+        let rep = if b == '&' { "&amp;" }
+            else if b == '<' { "&lt;" }
+            else if b == '>' { "&gt;" }
+            else if b == '"' { "&quot;" }
+            else if b == '\'' { "&#39;" }
+            else { "" }
+        if !rep.is_empty() {
+            if i > start { out.push(text[start..i]) }
+            out.push(rep)
+            start = i + 1
+        }
     }
-    out.to_str() catch { std.Malformed { .. } => "" }
+    if start == 0 { return text.clone() }
+    if start < text.len() { out.push(text[start..text.len()]) }
+    out
 }
