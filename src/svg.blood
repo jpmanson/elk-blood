@@ -22,6 +22,8 @@ pub struct SvgStyle {
     pub group_radius: f64 = 10.0
     pub bend_radius: f64 = 6.0
     pub arrows: bool = true
+    /// Replaces ELK's piecewise spline kinks with a C1-smooth monotone cubic curve.
+    pub smooth_splines: bool = true
 }
 
 /// Renders the layout as a standalone SVG document using the default style.
@@ -63,7 +65,7 @@ pub fn Layout.to_svg_with(l: Layout, style: SvgStyle) -> str {
         let is_spline = root_splines || l.inner.nodes[container.i].props.ordinal(elk.options.EDGE_ROUTING) == elk.options.EDGE_ROUTING_SPLINES
         for pts in l.edge_sections(eid) {
             if pts.len() < 2 { continue }
-            let d = edge_path(pts, is_spline, style.bend_radius)
+            let d = edge_path(pts, is_spline, style.bend_radius, style.smooth_splines)
             let marker = if style.arrows { " marker-end=\"url(#elk-arrow)\"" } else { "" }
             out.push_str("<path d=\"$d\"$marker/>\n")
         }
@@ -158,22 +160,24 @@ priv fn n(v: f64) -> str {
 
 priv fn pt(p: Point) -> str { "${n(p.x)} ${n(p.y)}" }
 
-priv fn edge_path(points: Vec<Point>, splines: bool, bend_radius: f64) -> str {
+priv fn edge_path(points: Vec<Point>, splines: bool, bend_radius: f64, smooth_splines: bool) -> str {
     let out = std.bytes.Bytes.new()
-    out.push_str("M${pt(points[0])}")
     if splines && points.len() >= 4 {
+        let curve = if smooth_splines { smooth_spline_points(points) } else { points.clone() }
+        out.push_str("M${pt(curve[0])}")
         let i = 1u64
-        while i + 2 < points.len() {
-            out.push_str("C${pt(points[i])} ${pt(points[i + 1])} ${pt(points[i + 2])}")
+        while i + 2 < curve.len() {
+            out.push_str("C${pt(curve[i])} ${pt(curve[i + 1])} ${pt(curve[i + 2])}")
             i += 3
         }
-        if i + 1 < points.len() {
-            out.push_str("Q${pt(points[i])} ${pt(points[i + 1])}")
-        } else if i < points.len() {
-            out.push_str("L${pt(points[i])}")
+        if i + 1 < curve.len() {
+            out.push_str("Q${pt(curve[i])} ${pt(curve[i + 1])}")
+        } else if i < curve.len() {
+            out.push_str("L${pt(curve[i])}")
         }
         return out.to_str() catch { std.Malformed { .. } => "" }
     }
+    out.push_str("M${pt(points[0])}")
     let rad = nn(bend_radius)
     for i in 1..(points.len() - 1) {
         let corner = points[i]
@@ -189,6 +193,116 @@ priv fn edge_path(points: Vec<Point>, splines: bool, bend_radius: f64) -> str {
     }
     out.push_str("L${pt(points[points.len() - 1])}")
     out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+/// Extracts on-curve anchors from ELK's piecewise spline and fits a C1-smooth monotone cubic Bézier curve.
+priv fn smooth_spline_points(points: Vec<Point>) -> Vec<Point> {
+    let raw: Vec<Point> = [points[0]]
+    let i = 3u64
+    while i < points.len() {
+        raw.push(points[i])
+        i += 3
+    }
+    let last = points[points.len() - 1]
+    if (raw[raw.len() - 1].x - last.x).abs() > 0.5 || (raw[raw.len() - 1].y - last.y).abs() > 0.5 {
+        raw.push(last)
+    }
+    // Deduplicate near-identical anchors and collapse interior collinear points.
+    let dedup: Vec<Point> = [raw[0]]
+    for k in 1..raw.len() {
+        let p = raw[k]
+        let prev = dedup[dedup.len() - 1]
+        if (p.x - prev.x).abs() > 0.5 || (p.y - prev.y).abs() > 0.5 { dedup.push(p) }
+    }
+    if dedup.len() < 2 { return points.clone() }
+    let anchors: Vec<Point> = [dedup[0]]
+    for k in 1..(dedup.len() - 1) {
+        let a = anchors[anchors.len() - 1]
+        let b = dedup[k]
+        let c = dedup[k + 1]
+        let cross = ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs()
+        let span = ((c.x - a.x) * (c.x - a.x) + (c.y - a.y) * (c.y - a.y)).sqrt()
+        if span == 0.0 || cross / span > 0.5 { anchors.push(b) }
+    }
+    anchors.push(dedup[dedup.len() - 1])
+    if anchors.len() == 2 {
+        let a = anchors[0]
+        let b = anchors[1]
+        let dx = b.x - a.x
+        let dy = b.y - a.y
+        if dx.abs() >= dy.abs() {
+            return [a, Point { x: a.x + dx / 3.0, y: a.y }, Point { x: b.x - dx / 3.0, y: b.y }, b]
+        }
+        return [a, Point { x: a.x, y: a.y + dy / 3.0 }, Point { x: b.x, y: b.y - dy / 3.0 }, b]
+    }
+    let mono_x = is_monotonic(anchors, true)
+    let mono_y = is_monotonic(anchors, false)
+    if mono_x { return monotone_hermite(anchors, true) }
+    if mono_y { return monotone_hermite(anchors, false) }
+    catmull_rom(anchors)
+}
+
+priv fn is_monotonic(pts: Vec<Point>, along_x: bool) -> bool {
+    let inc = true
+    let dec = true
+    for i in 0..(pts.len() - 1) {
+        let d = if along_x { pts[i + 1].x - pts[i].x } else { pts[i + 1].y - pts[i].y }
+        if d <= 0.5 { inc = false }
+        if d >= -0.5 { dec = false }
+    }
+    inc || dec
+}
+
+/// Fritsch-Carlson monotone cubic Hermite spline with zero endpoint slopes (perpendicular node entry/exit).
+priv fn monotone_hermite(anchors: Vec<Point>, along_x: bool) -> Vec<Point> {
+    let k = anchors.len()
+    let h: Vec<f64> = []
+    let d: Vec<f64> = []
+    for i in 0..(k - 1) {
+        let dt = if along_x { anchors[i + 1].x - anchors[i].x } else { anchors[i + 1].y - anchors[i].y }
+        let dv = if along_x { anchors[i + 1].y - anchors[i].y } else { anchors[i + 1].x - anchors[i].x }
+        h.push(dt)
+        d.push(dv / dt)
+    }
+    let m = Vec.filled(k, 0.0f64)
+    for i in 1..(k - 1) {
+        if d[i - 1] * d[i] > 0.0 {
+            let h0 = h[i - 1].abs()
+            let h1 = h[i].abs()
+            let w1 = 2.0 * h1 + h0
+            let w2 = h1 + 2.0 * h0
+            m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i])
+        }
+    }
+    let out: Vec<Point> = [anchors[0]]
+    for i in 0..(k - 1) {
+        let dt = h[i] / 3.0
+        if along_x {
+            out.push(Point { x: anchors[i].x + dt, y: anchors[i].y + m[i] * dt })
+            out.push(Point { x: anchors[i + 1].x - dt, y: anchors[i + 1].y - m[i + 1] * dt })
+        } else {
+            out.push(Point { x: anchors[i].x + m[i] * dt, y: anchors[i].y + dt })
+            out.push(Point { x: anchors[i + 1].x - m[i + 1] * dt, y: anchors[i + 1].y - dt })
+        }
+        out.push(anchors[i + 1])
+    }
+    out
+}
+
+/// Smooth C1 cubic Bézier spline for non-monotonic paths (e.g. feedback edges and self-loops).
+priv fn catmull_rom(anchors: Vec<Point>) -> Vec<Point> {
+    let k = anchors.len()
+    let out: Vec<Point> = [anchors[0]]
+    for i in 0..(k - 1) {
+        let p0 = if i == 0 { anchors[0] } else { anchors[i - 1] }
+        let p1 = anchors[i]
+        let p2 = anchors[i + 1]
+        let p3 = if i + 2 < k { anchors[i + 2] } else { anchors[k - 1] }
+        out.push(Point { x: p1.x + (p2.x - p0.x) / 6.0, y: p1.y + (p2.y - p0.y) / 6.0 })
+        out.push(Point { x: p2.x - (p3.x - p1.x) / 6.0, y: p2.y - (p3.y - p1.y) / 6.0 })
+        out.push(p2)
+    }
+    out
 }
 
 priv fn step_toward(corner: Point, other: Point, max_r: f64) -> Point {

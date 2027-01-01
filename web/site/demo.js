@@ -120,16 +120,90 @@ function scene(graph) {
 
 const at = ([x, y]) => `${x.toFixed(2)} ${y.toFixed(2)}`;
 
+/** Extracts on-curve anchors from ELK's piecewise spline and fits a C1-smooth monotone cubic Bézier curve. */
+function smoothSpline(points) {
+  const raw = [points[0]];
+  for (let i = 3; i < points.length; i += 3) raw.push(points[i]);
+  const last = points[points.length - 1];
+  if (Math.hypot(raw[raw.length - 1][0] - last[0], raw[raw.length - 1][1] - last[1]) > 0.5) raw.push(last);
+  const dedup = [raw[0]];
+  for (let i = 1; i < raw.length; i++) {
+    const prev = dedup[dedup.length - 1];
+    if (Math.hypot(raw[i][0] - prev[0], raw[i][1] - prev[1]) > 0.5) dedup.push(raw[i]);
+  }
+  if (dedup.length < 2) return points;
+  const anchors = [dedup[0]];
+  for (let i = 1; i < dedup.length - 1; i++) {
+    const a = anchors[anchors.length - 1], b = dedup[i], c = dedup[i + 1];
+    const span = Math.hypot(c[0] - a[0], c[1] - a[1]);
+    const cross = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]));
+    if (!span || cross / span > 0.5) anchors.push(b);
+  }
+  anchors.push(dedup[dedup.length - 1]);
+  if (anchors.length === 2) {
+    const [a, b] = anchors;
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    if (Math.abs(dx) >= Math.abs(dy)) return [a, [a[0] + dx / 3, a[1]], [b[0] - dx / 3, b[1]], b];
+    return [a, [a[0], a[1] + dy / 3], [b[0], b[1] - dy / 3], b];
+  }
+  const monotonic = axis => {
+    let inc = true, dec = true;
+    for (let i = 0; i < anchors.length - 1; i++) {
+      const d = anchors[i + 1][axis] - anchors[i][axis];
+      if (d <= 0.5) inc = false;
+      if (d >= -0.5) dec = false;
+    }
+    return inc || dec;
+  };
+  const hermite = axis => {
+    const other = 1 - axis, k = anchors.length;
+    const h = [], d = [];
+    for (let i = 0; i < k - 1; i++) {
+      const dt = anchors[i + 1][axis] - anchors[i][axis];
+      h.push(dt);
+      d.push((anchors[i + 1][other] - anchors[i][other]) / dt);
+    }
+    const m = Array(k).fill(0);
+    for (let i = 1; i < k - 1; i++) {
+      if (d[i - 1] * d[i] > 0) {
+        const h0 = Math.abs(h[i - 1]), h1 = Math.abs(h[i]);
+        const w1 = 2 * h1 + h0, w2 = h1 + 2 * h0;
+        m[i] = (w1 + w2) / (w1 / d[i - 1] + w2 / d[i]);
+      }
+    }
+    const out = [anchors[0]];
+    for (let i = 0; i < k - 1; i++) {
+      const dt = h[i] / 3;
+      const c1 = [0, 0], c2 = [0, 0];
+      c1[axis] = anchors[i][axis] + dt;
+      c1[other] = anchors[i][other] + m[i] * dt;
+      c2[axis] = anchors[i + 1][axis] - dt;
+      c2[other] = anchors[i + 1][other] - m[i + 1] * dt;
+      out.push(c1, c2, anchors[i + 1]);
+    }
+    return out;
+  };
+  if (monotonic(0)) return hermite(0);
+  if (monotonic(1)) return hermite(1);
+  const out = [anchors[0]];
+  for (let i = 0; i < anchors.length - 1; i++) {
+    const p0 = anchors[Math.max(0, i - 1)], p1 = anchors[i], p2 = anchors[i + 1], p3 = anchors[Math.min(anchors.length - 1, i + 2)];
+    out.push([p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6], [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6], p2);
+  }
+  return out;
+}
+
 function path(points, splines) {
   if (splines && points.length >= 4) {
-    let d = `M${at(points[0])}`;
+    const curve = smoothSpline(points);
+    let d = `M${at(curve[0])}`;
     let i = 1;
-    while (i + 2 < points.length) {
-      d += `C${at(points[i])} ${at(points[i + 1])} ${at(points[i + 2])}`;
+    while (i + 2 < curve.length) {
+      d += `C${at(curve[i])} ${at(curve[i + 1])} ${at(curve[i + 2])}`;
       i += 3;
     }
-    if (i + 1 < points.length) d += `Q${at(points[i])} ${at(points[i + 1])}`;
-    else if (i < points.length) d += `L${at(points[i])}`;
+    if (i + 1 < curve.length) d += `Q${at(curve[i])} ${at(curve[i + 1])}`;
+    else if (i < curve.length) d += `L${at(curve[i])}`;
     return d;
   }
   let d = `M${at(points[0])}`;
@@ -267,8 +341,16 @@ function draw(drawing, animate = true) {
     const element = before?.element ?? make('g');
     edgeLayer.append(element);
     const isSpline = edge.splines ?? drawing.splines;
-    const exact = edge.routes.map(points => path(points, isSpline));
-    const ends = edge.routes.map(points => points.length > 1 && head(isSpline || points.length === 2 ? points : points.slice(-2)));
+    const routed = edge.routes.map(points => (isSpline && points.length >= 4 ? smoothSpline(points) : points));
+    const exact = routed.map(points => {
+      if (isSpline && points.length >= 4) {
+        let d = `M${at(points[0])}`;
+        for (let i = 1; i + 2 < points.length; i += 3) d += `C${at(points[i])} ${at(points[i + 1])} ${at(points[i + 2])}`;
+        return d;
+      }
+      return path(points, false);
+    });
+    const ends = routed.map(points => points.length > 1 && head(isSpline || points.length === 2 ? points : points.slice(-2)));
     const item = { element, routes: exact.map(sample), ends: edge.ends };
     const put = (lines, heads) => element.replaceChildren(...lines.flatMap((d, i) => [make('path', { class: 'edge', d }), make('path', { class: 'head', d: heads[i] || '' })]));
     const settle = () => { put(exact, ends); mark(); };
