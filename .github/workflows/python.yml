@@ -14,24 +14,31 @@ permissions:
 
 jobs:
   wheel:
+    name: wheel ${{ matrix.blood }}
     # Branches of this repository are already tested when they are pushed.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     strategy:
       fail-fast: false
       matrix:
-        # The sums are those of SHA256SUMS.txt in the release of Blood. On Linux, the oldest Ubuntu gives the
-        # wheel that works with the oldest glibc.
+        # The sums are those of SHA256SUMS.txt in the release of Blood. The images, of 2027.01.01-2, have an old
+        # glibc, so that the wheels work on most distributions.
         include:
-          - os: ubuntu-22.04
-            blood: linux-x86_64
+          - blood: linux-x86_64
+            os: ubuntu-24.04
+            container: quay.io/pypa/manylinux_2_28_x86_64@sha256:8b07e7e2192a5b19e30453e93b3e7298989f8f8170a1b067a4c997d94a721851
             sha256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
-          - os: ubuntu-22.04-arm
-            blood: linux-arm64
+          - blood: linux-arm64
+            os: ubuntu-24.04-arm
+            container: quay.io/pypa/manylinux_2_28_aarch64@sha256:b646bdac16619cbb3eb9aa48439b707942ec821a51803d12df3478cb1c2739cb
             sha256: 657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce
-          - os: macos-15
-            blood: macos-arm64
+          - blood: macos-arm64
+            os: macos-15
             sha256: 67037f4b13d6e8eacfd9f320dac2a02f9f6fe393263bed06d02ba281db2d9ee1
     runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 45
     env:
       BLOOD_VERSION: 0.0.28
@@ -40,19 +47,26 @@ jobs:
         with:
           persist-credentials: false
 
-      # The last one is the default.
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      # The images already have every Python.
+      - if: runner.os == 'macOS'
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: |
             3.9
             3.14
+
+      - name: Install Clang
+        if: runner.os == 'Linux'
+        run: |
+          dnf install -y clang lld
+          clang --version
 
       - name: Install Blood
         run: |
           archive="$RUNNER_TEMP/blood.tar.gz"
           curl -fsSL --retry 3 -o "$archive" \
             "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-${{ matrix.blood }}.tar.gz"
-          echo "${{ matrix.sha256 }}  $archive" | shasum -a 256 -c
+          echo "${{ matrix.sha256 }}  $archive" | ${{ runner.os == 'macOS' && 'shasum -a 256' || 'sha256sum' }} -c
           home="$HOME/.blood/toolchains/v$BLOOD_VERSION"
           mkdir -p "$home"
           tar -xzf "$archive" -C "$home"
@@ -70,8 +84,7 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: python
         run: |
-          python3.14 -m pip install auditwheel patchelf
-          python3.14 -m auditwheel repair --wheel-dir dist/repaired dist/*.whl
+          auditwheel repair --wheel-dir dist/repaired dist/*.whl
           rm dist/*.whl
           mv dist/repaired/*.whl dist/
           rmdir dist/repaired
