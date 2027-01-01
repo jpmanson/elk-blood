@@ -127,7 +127,7 @@ priv fn balance_layouts(a: Arena, part: Part, layouts: Vec<Alignment>) -> Alignm
 
 priv fn survey(a: Arena, part: Part) -> Surroundings {
     let around = Surroundings {
-        position: Vec.filled(a.nodes.len(), 0u64), left: Vec.filled(a.nodes.len(), [])
+        position: Vec.filled(a.nodes.len(), std.u64.MAX), left: Vec.filled(a.nodes.len(), [])
         right: Vec.filled(a.nodes.len(), []), marked: Set.new()
     }
     for layer in part.layers {
@@ -148,7 +148,8 @@ priv fn straightest(a: Arena, position: Vec<u64>, edges: Vec<EdgeId>, node: Node
     let found: Vec<Neighbour> = []
     let highest = 0i64
     for edge in edges {
-        if a.is_in_layer(edge) { continue }
+        // `drop_inner_ports` may have left one end without a layer.
+        if a.is_in_layer(edge) || position[a.opposite(edge, node).i] == std.u64.MAX { continue }
         let priority = a.edges[edge.i].priority_straightness
         if priority > highest {
             highest = priority

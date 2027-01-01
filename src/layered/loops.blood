@@ -304,9 +304,10 @@ priv fn split_by_flow(flow: Vec<i64>) -> u64 {
 priv fn route_loops(mut a: Arena, part: Part, mut nodes: Vec<LoopNode>, settings: Settings, mut random: elk.util.Random) {
     for k in in_layer_order(part, nodes) {
         nodes[k].find_routes(a)
-        nodes[k].place_labels(mut a, settings)
+        let own = settings.for_node(a.nodes[nodes[k].node.i])
+        nodes[k].place_labels(mut a, own)
         nodes[k].assign_slots(a, mut random)
-        nodes[k].bend_loops(mut a, settings)
+        nodes[k].bend_loops(mut a, own)
     }
 }
 
@@ -519,11 +520,13 @@ pub fn LoopNode.assign_slots(mut n: LoopNode, a: Arena, mut random: elk.util.Ran
         }
     }
     for k in 0..count { for side in 0..4u64 { if n.loops[k].along[side] { n.set_slot(k, side, slots[k]) } } }
-    for side in 0..4u64 { n.move_inwards(a, side, passes) }
+    let free = Vec.filled(ports.len(), 0u64)
+    for side in 0..4u64 { n.move_inwards(a, side, passes, mut free) }
 }
 
-/// `shiftTowardsNodeOnSide`: moves the loops on one side as close to the node as possible.
-pub fn LoopNode.move_inwards(mut n: LoopNode, a: Arena, side: u64, passes: Vec<Vec<bool>>) {
+/// `shiftTowardsNodeOnSide`: moves the loops on one side as close to the node as possible. `free` is
+/// the next slot at each port, which counts for all sides: a port that switched sides can lie between those of another.
+pub fn LoopNode.move_inwards(mut n: LoopNode, a: Arena, side: u64, passes: Vec<Vec<bool>>, mut free: Vec<u64>) {
     let loops = [k for k in 0..n.loops.len() if n.loops[k].along[side]]
     let old = [l.slots[side] for l in n.loops]
     loops.sort_by({ i, j => old[i].cmp(old[j]) })
@@ -533,7 +536,6 @@ pub fn LoopNode.move_inwards(mut n: LoopNode, a: Arena, side: u64, passes: Vec<V
         for i in 0..loops.len() { n.set_slot(loops[i], side, i) }
         return
     }
-    let free = Vec.filled(ports.len(), 0u64)
     let done: Vec<u64> = []
     for k in loops {
         let slot = 0u64
@@ -680,6 +682,7 @@ pub fn LoopNode.over_port(n: LoopNode, a: Arena, l: Loop, port: u64, levels: Vec
 priv fn restore_loops(mut a: Arena, nodes: Vec<LoopNode>, settings: Settings) {
     for n in nodes {
         let origin = a.nodes[n.node.i].at
+        let own = settings.for_node(a.nodes[n.node.i])
         for l in n.loops {
             for e in l.edges {
                 a.ports[a.edges[e.edge.i].source.i].outgoing.push(e.edge)
@@ -692,7 +695,7 @@ priv fn restore_loops(mut a: Arena, nodes: Vec<LoopNode>, settings: Settings) {
                 let place = at
                 if is_vertical(settings.direction) {
                     if l.label_side == NORTH { place.y = at.y + l.label_size.y - size.y }
-                    at.x += size.x + settings.label_label
+                    at.x += size.x + own.label_label
                 } else {
                     if l.label_align == .Left || l.label_side == EAST {
                     } else if l.label_align == .Right || l.label_side == WEST {
@@ -700,7 +703,7 @@ priv fn restore_loops(mut a: Arena, nodes: Vec<LoopNode>, settings: Settings) {
                     } else {
                         place.x = at.x + (l.label_size.x - size.x) / 2.0
                     }
-                    at.y += size.y + settings.label_label
+                    at.y += size.y + own.label_label
                 }
                 a.labels[label.i].at = shifted(place, origin)
             }

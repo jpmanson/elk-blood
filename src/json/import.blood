@@ -79,6 +79,18 @@ priv fn read_options(mut registry: elk.options.Registry, mut props: elk.options.
     }
 }
 
+/// `transformIndividualSpacings`: another way to give a node gaps of its own. A mistake only spoils one of them.
+priv fn read_own_spacings(mut registry: elk.options.Registry, mut props: elk.options.Props, json: std.json.Value) {
+    let .Some(options) = json.get_view("individualSpacings") else { return }
+    if options is .Object { keys, values } {
+        let own = props.own_spacings() ?? elk.options.Props.new()
+        for i in 0..keys.len() {
+            if scalar_text(values[i]) is .Some(text) { registry.apply(mut own, keys[i], text) }
+        }
+        props.set(elk.options.SPACING_INDIVIDUAL, elk.options.Value.Own(move own))
+    }
+}
+
 /// Parses ELK JSON and builds its graph.
 pub fn import(json: std.json.Value) -> Import fails { elk.Error } {
     if !json.is_object() { fail invalid("The graph must be a JSON object.") }
@@ -100,6 +112,7 @@ priv fn read_node(mut s: Import, json: std.json.Value, parent: Option<elk.graph.
     if s.ends.contains_str(key) { fail invalid("Duplicate id: $key.") }
     s.ends.insert(move key, elk.graph.End.Node(node))
     read_options(mut s.registry, mut s.graph.nodes[node.i].props, json)
+    read_own_spacings(mut s.registry, mut s.graph.nodes[node.i].props, json)
     s.graph.nodes[node.i].rect = read_rect(json)
     if json.get_view("ports") is .Some(ports) {
         for i in 0..ports.len() {

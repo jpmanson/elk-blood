@@ -83,10 +83,16 @@ priv fn move_part(mut a: Arena, part: Part, by: elk.graph.Point, mut whole: Part
     for node in part.nodes { whole.nodes.push(node) }
 }
 
-/// `ElkLayered.resizeGraph`. `minimum` is zero unless the MINIMUM_SIZE constraint is set.
-priv fn grow_to_minimum(mut a: Arena, mut whole: Part, pad: elk.options.Spacing, minimum: elk.graph.Point) {
+/// `ElkLayered.resizeGraph`. `minimum` is zero unless the MINIMUM_SIZE constraint is set, and `content` is `ContentAlignment`.
+priv fn grow_to_minimum(mut a: Arena, mut whole: Part, pad: elk.options.Spacing, minimum: elk.graph.Point, content: u64) {
     let old = padded_size(whole, pad)
     let size = elk.graph.Point { x: elk.util.java_max(old.x, minimum.x), y: elk.util.java_max(old.y, minimum.y) }
+    if size.x > old.x {
+        if content & CONTENT_H_CENTER != 0 { whole.offset.x += (size.x - old.x) / 2.0 } else if content & CONTENT_RIGHT != 0 { whole.offset.x += size.x - old.x }
+    }
+    if size.y > old.y {
+        if content & CONTENT_V_CENTER != 0 { whole.offset.y += (size.y - old.y) / 2.0 } else if content & CONTENT_BOTTOM != 0 { whole.offset.y += size.y - old.y }
+    }
     if size.x > old.x || size.y > old.y {
         for node in whole.nodes {
             if a.nodes[node.i].kind != .External { continue }

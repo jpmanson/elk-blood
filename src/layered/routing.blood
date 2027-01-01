@@ -3,7 +3,7 @@
 namespace elk.layered
 
 /// `LayerSizeAndGraphHeightCalculator`.
-priv fn measure_layers(a: Arena, mut part: Part) {
+priv fn measure_layers(a: Arena, mut part: Part, around_ports: elk.options.Spacing) {
     let top = std.f64.INFINITY
     let bottom = std.f64.NEG_INFINITY
     part.layer_sizes = []
@@ -21,6 +21,8 @@ priv fn measure_layers(a: Arena, mut part: Part) {
         let last = a.nodes[part.layers[k][part.layers[k].len() - 1].i]
         let start = first.at.y - first.margin.top
         let end = last.at.y + last.size.y + last.margin.bottom
+        if first.kind == .External { start -= around_ports.top }
+        if last.kind == .External { end += around_ports.bottom }
         part.layer_sizes.push(elk.graph.Point { x: width, y: end - start })
         top = elk.util.java_min(top, start)
         bottom = elk.util.java_max(bottom, end)
@@ -48,7 +50,12 @@ priv fn place_layer(mut a: Arena, layer: Vec<NodeId>, width: f64, x: f64) {
             if !a.ports[port.i].incoming.is_empty() { into += 1 }
             if !a.ports[port.i].outgoing.is_empty() { out += 1 }
         }
-        let ratio = a.nodes[node.i].alignment ?? if into + out == 0 { 0.5 } else { out.to_f64() / (into + out).to_f64() }
+        let ratio = match a.nodes[node.i].alignment {
+            .Left => 0.0
+            .Right => 1.0
+            .Center => 0.5
+            _ => if into + out == 0 { 0.5 } else { out.to_f64() / (into + out).to_f64() }
+        }
         let size = a.nodes[node.i].size.x
         let margin = a.nodes[node.i].margin
         let at = (width - size) * ratio

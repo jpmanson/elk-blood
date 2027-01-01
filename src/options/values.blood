@@ -25,6 +25,8 @@ pub enum Value {
     /// One bit per ordinal.
     EnumSet { bits: u64 }
     Raw { text: str }
+    /// `IndividualSpacings`: options within an option.
+    Own { props: Props }
 }
 
 /// The constants of an enumeration option, in ordinal order, or `None` if it is not interpreted yet.
@@ -39,6 +41,10 @@ priv fn enum_names(id: str) -> Option<Vec<str>> {
         "org.eclipse.elk.direction" => .Some("UNDEFINED RIGHT LEFT DOWN UP".split(" "))
         "org.eclipse.elk.hierarchyHandling" => .Some("INHERIT INCLUDE_CHILDREN SEPARATE_CHILDREN".split(" "))
         "org.eclipse.elk.edgeRouting" => .Some("UNDEFINED POLYLINE ORTHOGONAL SPLINES".split(" "))
+        "org.eclipse.elk.alignment" => .Some("AUTOMATIC LEFT RIGHT TOP BOTTOM CENTER".split(" "))
+        "org.eclipse.elk.contentAlignment" => .Some("V_TOP V_CENTER V_BOTTOM H_LEFT H_CENTER H_RIGHT".split(" "))
+        "org.eclipse.elk.layered.directionCongruency" => .Some("READING_DIRECTION ROTATION".split(" "))
+        "org.eclipse.elk.layered.portSortingStrategy" => .Some("INPUT_ORDER PORT_DEGREE".split(" "))
         "org.eclipse.elk.layered.wrapping.strategy" => .Some("OFF SINGLE_EDGE MULTI_EDGE".split(" "))
         "org.eclipse.elk.layered.wrapping.cutting.strategy" => .Some("ARD MSD MANUAL".split(" "))
         "org.eclipse.elk.layered.wrapping.validify.strategy" => .Some("NO GREEDY LOOK_BACK".split(" "))
@@ -209,7 +215,7 @@ priv fn parse_value(kind: str, id: str, text: str) -> Option<Value> {
                 let .Some(c) = parse_chain(text) else { return .None }
                 .Some(Value.Chain(move c))
             }
-            "org.eclipse.elk.padding" | "org.eclipse.elk.nodeLabels.padding" => {
+            "org.eclipse.elk.padding" | "org.eclipse.elk.nodeLabels.padding" | "org.eclipse.elk.spacing.portsSurrounding" => {
                 let .Some(s) = parse_spacing(text) else { return .None }
                 .Some(Value.Spacing(s))
             }

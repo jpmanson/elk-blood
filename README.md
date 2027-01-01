@@ -19,7 +19,8 @@ Lee y escribe el mismo JSON que `elkjs`.
 | `layered`: todas las estrategias de cruces (`crossingMinimization`), `greedySwitch` y `greedySwitchHierarchical`, y el orden de entrada (`considerModelOrder`) | hecho |
 | `layered`: cortar en filas los grafos largos (`wrapping`), repartir capas (`layerUnzipping`) e hipernodos (`hypernode`) | hecho |
 | `layered`: ids de capa y posición, y `interactiveLayout` | se aceptan sin efecto, igual que en `elkjs` |
-| `layered`: `compaction`, comentarios y opciones menores | pendiente: devuelven `Error.Unsupported` |
+| `layered`: comentarios (`commentBox`), alineación (`alignment`, `contentAlignment`), `directionCongruency`, puertos que cambian de lado, `portSortingStrategy` y espacios propios de un nodo (`spacing.individual`, `individualSpacings`, `spacing.baseValue`, `portsSurrounding`) | hecho |
+| `layered`: `compaction`, `insideSelfLoops` y opciones `topdown` | pendiente: devuelven `Error.Unsupported` |
 | Resto de algoritmos | pendiente: devuelven `Error.Unsupported` |
 
 ## Uso
@@ -55,7 +56,8 @@ puertos, etiquetas de aristas y self loops. `NESTED=ports` anida grafos con puer
 capas, y `STRATEGIES=order`, las que dependen del orden de los nodos o de sus posiciones. `STRATEGIES=place` elige otras formas de colocar los nodos dentro de su
 capa. `ROUTING=polyline` y `ROUTING=splines` trazan así la mayoría de las aristas. `EXTRAS=1` añade `mergeEdges`,
 `feedbackEdges`, particiones, `nodePromotion` y `highDegreeNodes`. `ORDERING=1` elige otras formas de reducir los cruces
-y de seguir el orden de entrada. `SHAPING=1` corta grafos en filas, reparte capas y añade hipernodos. Las opciones se pueden combinar, salvo los
+y de seguir el orden de entrada. `SHAPING=1` corta grafos en filas, reparte capas y añade hipernodos.
+`DETAILS=1` añade comentarios, alineaciones, rotación y espacios propios de los nodos. Las opciones se pueden combinar, salvo los
 valores de una misma.
 
 `TOLERANCE=0` exige igualdad exacta; `REASONS=1` muestra los errores en que coinciden ambos.
@@ -102,6 +104,14 @@ valores de una misma.
   pero no se ha podido comparar. Lo mismo ocurre con `wrapping.cutting.cuts` y `wrapping.validify.forbiddenIndices`.
 - **`wrapping` y `layerUnzipping`:** en algunos grafos ELK falla con una excepción interna. Este port devuelve
   `Error.InvalidGraph` si una arista fuera a quedar cortada o un nodo sin sitio, y en los demás casos calcula el layout.
+- **Comentarios de un nodo interior con `INCLUDE_CHILDREN`:** ELK saca de las capas el puerto auxiliar del comentario, pero
+  no su arista, y al colocar los nodos lo confunde con otro. Falla o descoloca nodos; este port coloca los nodos sin esa
+  confusión, así que el resultado puede no coincidir.
+- **Comentarios de un puerto con `INCLUDE_CHILDREN`:** ELK puede guardar dos veces el mismo puerto y dibujar codos de más en
+  la arista del comentario. Este port no lo hace.
+- **Comentarios de un puerto del propio grafo:** ELK le quita el puerto a su nodo auxiliar y luego falla en los del norte y
+  del sur. Este port lo conserva.
+- **`directionCongruency`:** `elkjs` aplica cada modo con el nombre del otro. Este port hace lo mismo.
 - **`validify.strategy: LOOK_BACK`:** en Java, una resta desborda y se pierde el corte. Este port hace lo mismo que `elkjs`.
 
 ## Diseño
@@ -114,7 +124,7 @@ ciclos (`cycles`), capas (`layering`, y `layerers`, `model_order` e `interactive
 `placement`, `linear_segments` y `simplex_placement`) y trazado (`routing`, `segments` y `splitting` para
 aristas ortogonales; `polyline` y `splines` para las demás). `partitions`,
 `promotion` y `high_degree` cambian las capas antes o después de calcularlas. `cuts` y `wrapping` cortan el
-grafo en filas, `unzipping` reparte los nodos de una capa entre varias, e `hypernodes` mueve los hipernodos. `network_simplex` sirve
+grafo en filas, `unzipping` reparte los nodos de una capa entre varias, `hypernodes` mueve los hipernodos y `comments` aparta los comentarios y los vuelve a poner junto a su nodo. `network_simplex` sirve
 tanto para las capas como para las posiciones.
 Los puertos se tratan en `ports`, `constraints` y `lateral` (los del norte y del sur); las etiquetas de aristas, en
 `labels`; los self loops, en `loops`. Los puertos del propio grafo se representan con nodos auxiliares (`external`, `layer_rules`);

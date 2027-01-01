@@ -88,7 +88,7 @@ priv fn lead_through_layers(mut a: Arena, mut part: Part, edge: EdgeId, offset: 
             a.nodes[dummy.i].line_source = .Some(a.edges[part_of_edge.i].source)
             a.nodes[dummy.i].line_target = .Some(a.edges[rest.i].target)
         }
-        a.nodes[dummy.i].edge_node = .Some(settings.edge_node + settings.wrap_spacing)
+        a.nodes[dummy.i].spacings = .Some(elk.options.Props.with_double(SPACING_EDGE_NODE, settings.edge_node + settings.wrap_spacing))
         a.nodes[dummy.i].layer = layer
         let place = part.layers[layer].len()
         if layer == from { place -= std.num.min(offset, place) }

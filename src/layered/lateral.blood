@@ -19,17 +19,21 @@ priv fn detach_lateral_ports(mut a: Arena, mut part: Part, ordered: bool) {
             // The first dummy ends up next to the node.
             for k in 0..above.len() {
                 let dummy = above[above.len() - 1 - k]
-                a.nodes[dummy.i].before.push(node)
+                if !may_switch(a, dummy) { a.nodes[dummy.i].before.push(node) }
                 all.push(dummy)
             }
             all.push(node)
             for dummy in detach_side(mut a, node, .South, layer, ordered) {
-                a.nodes[node.i].before.push(dummy)
+                if !may_switch(a, dummy) { a.nodes[node.i].before.push(dummy) }
                 all.push(dummy)
             }
         }
         part.layers[layer] = move all
     }
+}
+
+priv fn may_switch(a: Arena, dummy: NodeId) -> bool {
+    if a.ports[a.nodes[dummy.i].ports[0].i].stands_for is .Some(port) { a.ports[port.i].switches } else { false }
 }
 
 /// `sortPortList`: from left to right, ports with incoming edges, with both kinds, with outgoing edges.

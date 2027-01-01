@@ -30,6 +30,9 @@ pub fn PortFreedom.fixes_order(f: PortFreedom) -> bool { f != .Free && f != .Sid
 /// `INPUT_COLLECT` and `OUTPUT_COLLECT`.
 @derive(Copy, Eq) pub enum Collects { Nothing, Incoming, Outgoing }
 
+/// `Alignment`.
+@derive(Copy, Eq) pub enum Align { Automatic, Left, Right, Top, Bottom, Center }
+
 /// `InLayerConstraint`.
 @derive(Copy, Eq) pub enum EndOfLayer { Neither, Top, Bottom }
 
@@ -78,8 +81,8 @@ pub struct Node {
     pub before: Vec<NodeId>
     /// `BARYCENTER_ASSOCIATES`: the dummy nodes of its northern and southern ports.
     pub companions: Vec<NodeId>
-    /// How far right the node goes in its layer, from 0 to 1. If not set, that depends on its ports.
-    pub alignment: Option<f64>
+    /// Where the node goes in its layer. If that is not given, it depends on the node's ports.
+    pub alignment: Align
     /// `LONG_EDGE_SOURCE` and `LONG_EDGE_TARGET`: the ends of the edge that a dummy node is part of.
     pub line_source: Option<PortId>
     pub line_target: Option<PortId>
@@ -114,8 +117,14 @@ pub struct Node {
     pub hypernode: bool
     /// For a `BreakingPoint` node, the index of what broke there.
     pub broken: Option<u64>
-    /// `SPACING_INDIVIDUAL`: the least gap between an edge and a node, for dummy nodes that need a wider one.
-    pub edge_node: Option<f64>
+    /// `SPACING_INDIVIDUAL`: gaps that the node has instead of those of its graph.
+    pub spacings: Option<elk.options.Props>
+    /// `SPACING_PORTS_SURROUNDING` above and below, as set for the inside of this node.
+    pub port_room: f64
+    /// `COMMENT_BOX`, and for other nodes `TOP_COMMENTS` and `BOTTOM_COMMENTS`: comments that move along with the node.
+    pub comment: bool
+    pub above: Vec<NodeId>
+    pub below: Vec<NodeId>
 }
 
 pub struct Port {
@@ -143,6 +152,8 @@ pub struct Port {
     pub outgoing: Vec<EdgeId>
     /// `PORT_DUMMY`: the node that has the edges of this northern or southern port.
     pub dummy: Option<NodeId>
+    /// `ALLOW_NON_FLOW_PORTS_TO_SWITCH_SIDES`: whether this northern or southern port may go to the other side.
+    pub switches: bool
     /// The other direction: the northern or southern port whose edges this port of a dummy node has.
     pub stands_for: Option<PortId>
     /// `SPLINE_NS_PORT_Y_COORD`: the height at which splines turn to this northern or southern port.
@@ -230,7 +241,7 @@ pub fn Arena.new() -> Arena { Arena { nodes: [], ports: [], edges: [], labels: [
 
 pub fn Arena.add_node(mut a: Arena, kind: Kind, origin: Option<elk.graph.NodeId>, size: elk.graph.Point) -> NodeId {
     let node = NodeId { i: a.nodes.len() }
-    a.nodes.push(Node { kind, origin, at: elk.graph.Point {}, size, margin: elk.options.Spacing {}, labels: [], label_placement: 0, minimum: elk.graph.Point {}, ports: [], freedom: .Free, layer: 0, priority: 0, unit: .None, before: [], companions: [], alignment: .None, line_source: .None, line_target: .None, line_has_labels: false, before_label: false, carries: .None, label_side: .Below, external: External {}, rule: .None, level: 0, nested: .None, compound: false, order: .None, cycle_group: 0, sweep_group: 0, first_edges: .None, wanted: .None, cut: .None, old_height: .None, flexibility: .None, partition: .None, hypernode: false, broken: .None, edge_node: .None })
+    a.nodes.push(Node { kind, origin, at: elk.graph.Point {}, size, margin: elk.options.Spacing {}, labels: [], label_placement: 0, minimum: elk.graph.Point {}, ports: [], freedom: .Free, layer: 0, priority: 0, unit: .None, before: [], companions: [], alignment: .Automatic, line_source: .None, line_target: .None, line_has_labels: false, before_label: false, carries: .None, label_side: .Below, external: External {}, rule: .None, level: 0, nested: .None, compound: false, order: .None, cycle_group: 0, sweep_group: 0, first_edges: .None, wanted: .None, cut: .None, old_height: .None, flexibility: .None, partition: .None, hypernode: false, broken: .None, spacings: .None, port_room: 0.0, comment: false, above: [], below: [] })
     node
 }
 
@@ -252,7 +263,7 @@ pub fn Arena.add_port(mut a: Arena, node: NodeId, side: elk.options.PortSide) ->
     let port = PortId { i: a.ports.len() }
     let dot = elk.graph.Point {}
     a.ports.push(Port {
-        origin: .None, node, labels: [], at: dot, size: dot, side, anchor: dot, anchor_given: false, dummy: .None, stands_for: .None, turn: .None, collects: .Nothing, looped: false
+        origin: .None, node, labels: [], at: dot, size: dot, side, anchor: dot, anchor_given: false, switches: false, dummy: .None, stands_for: .None, turn: .None, collects: .Nothing, looped: false
         inside: false, inner: .None, leads_out: true
         offset: .None, ratio: 0.0, index: .None, order: .None, sweep_group: 0, far_node: .None, number: 0, incoming: [], outgoing: []
     })

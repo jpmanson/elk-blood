@@ -26,12 +26,14 @@ pub const PORT_SIDE: str = "org.eclipse.elk.port.side"
 pub const POSITION: str = "org.eclipse.elk.position"
 pub const RANDOM_SEED: str = "org.eclipse.elk.randomSeed"
 pub const SCALE_FACTOR: str = "org.eclipse.elk.scaleFactor"
+pub const SPACING_INDIVIDUAL: str = "org.eclipse.elk.spacing.individual"
 pub const SPACING_LABEL_LABEL: str = "org.eclipse.elk.spacing.labelLabel"
 pub const SPACING_LABEL_NODE: str = "org.eclipse.elk.spacing.labelNode"
 pub const SPACING_LABEL_PORT_HORIZONTAL: str = "org.eclipse.elk.spacing.labelPortHorizontal"
 pub const SPACING_LABEL_PORT_VERTICAL: str = "org.eclipse.elk.spacing.labelPortVertical"
 pub const SPACING_NODE_NODE: str = "org.eclipse.elk.spacing.nodeNode"
 pub const SPACING_PORT_PORT: str = "org.eclipse.elk.spacing.portPort"
+pub const SPACING_PORTS_SURROUNDING: str = "org.eclipse.elk.spacing.portsSurrounding"
 pub const TOPDOWN_LAYOUT: str = "org.eclipse.elk.topdownLayout"
 
 pub const EDGE_ROUTING_POLYLINE: u64 = 1
@@ -44,13 +46,27 @@ pub const SIZE_CONSTRAINT_MINIMUM_SIZE: u64 = 8
 pub const SIZE_OPTION_DEFAULT_MINIMUM_SIZE: u64 = 1
 
 /// Option values by full option id. Each getter takes the default its caller's algorithm declares.
-pub struct Props { priv values: Map<str, Value> }
+pub struct Props {
+    priv values: Map<str, Value>
+    /// How many times an option was set.
+    priv set_count: u64
+}
 
-pub fn Props.new() -> Props { Props { values: Map.new() } }
+pub fn Props.new() -> Props { Props { values: Map.new(), set_count: 0 } }
+
+/// Options with nothing but one number.
+pub fn Props.with_double(id: str, value: f64) -> Props {
+    let props = Props.new()
+    props.set(id, Value.Double(value))
+    props
+}
 
 pub fn Props.has(p: Props, id: str) -> bool { p.values.contains_str(id) }
 
-pub fn Props.set(mut p: Props, id: str, move value: Value) { p.values.insert(id.clone(), move value) }
+pub fn Props.set(mut p: Props, id: str, move value: Value) {
+    p.values.insert(id.clone(), move value)
+    p.set_count += 1
+}
 
 pub fn Props.unset(mut p: Props, id: str) { let _ = p.values.shift_remove(id) }
 
@@ -80,6 +96,12 @@ pub fn Props.int(p: Props, id: str, fallback: i64) -> i64 {
 pub fn Props.double(p: Props, id: str, fallback: f64) -> f64 {
     if p.values.get_view_str(id) is .Some(v) { if v is .Double(n) { return n } }
     fallback
+}
+
+/// `SPACING_INDIVIDUAL`: the gaps that a node has instead of those of its graph.
+pub fn Props.own_spacings(p: Props) -> Option<Props> {
+    if p.values.get_view_str(SPACING_INDIVIDUAL) is .Some(v) { if v is .Own(own) { return .Some(own.clone()) } }
+    .None
 }
 
 pub fn Props.text(p: Props, id: str) -> str {
@@ -181,6 +203,20 @@ pub fn Registry.apply(mut r: Registry, mut props: Props, name: str, text: str) {
         r.resolved.insert(name.clone(), index)
     }
     let .Some(i) = index else { return }
+    if r.options[i].id == SPACING_INDIVIDUAL {
+        // One mistake spoils all of it.
+        let own = Props.new()
+        for part in text.split(";,;") {
+            let pair = part.split(":")
+            if part.is_empty() { continue }
+            if pair.len() < 2 { return }
+            let before = own.set_count
+            r.apply(mut own, pair[0], pair[1])
+            if own.set_count == before { return }
+        }
+        if !text.is_empty() { props.set(SPACING_INDIVIDUAL, Value.Own(move own)) }
+        return
+    }
     let .Some(value) = parse_value(r.options[i].kind, r.options[i].id, text) else { return }
     props.set(r.options[i].id, move value)
 }

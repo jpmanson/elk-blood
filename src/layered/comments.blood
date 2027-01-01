@@ -1,0 +1,152 @@
+/// Comment boxes, `CommentPreprocessor`, `CommentNodeMarginCalculator` and `CommentPostprocessor`: a comment with
+/// nothing but one edge to a node is left out of the layout, and put above or below that node afterwards.
+namespace elk.layered
+
+/// Takes comments out of the graph, along with the ports of the nodes that they are for. Returns what stands for
+/// those ports in the graphs inside the nodes, if ELK takes that out as well.
+priv fn attach_comments(mut a: Arena, mut part: Part) -> Vec<NodeId> {
+    let kept: Vec<NodeId> = []
+    let dropped: Vec<NodeId> = []
+    for node in part.nodes {
+        if !a.nodes[node.i].comment {
+            kept.push(node)
+            continue
+        }
+        let only: Option<EdgeId> = .None
+        for port in a.nodes[node.i].ports {
+            if a.ports[port.i].incoming.len() == 1 { only = .Some(a.ports[port.i].incoming[0]) }
+            if a.ports[port.i].outgoing.len() == 1 { only = .Some(a.ports[port.i].outgoing[0]) }
+        }
+        if only is .Some(edge) {
+            let leaves = a.source_node(edge) == node
+            let far = if leaves { a.edges[edge.i].target } else { a.edges[edge.i].source }
+            if a.connected(node).len() == 1 && a.port_edges(far).len() == 1 && !a.nodes[a.ports[far.i].node.i].comment {
+                attach_comment(mut a, node, edge, far, leaves)
+                if leaves { if a.ports[far.i].inner is .Some(inner) { dropped.push(inner) } }
+                continue
+            }
+        }
+        kept.push(node)
+        // Comments on several nodes should not hold those apart.
+        let turned: Vec<EdgeId> = []
+        for port in a.nodes[node.i].ports {
+            for edge in a.ports[port.i].outgoing { if !a.ports[a.edges[edge.i].target.i].outgoing.is_empty() { turned.push(edge) } }
+            for edge in a.ports[port.i].incoming { if !a.ports[a.edges[edge.i].source.i].incoming.is_empty() { turned.push(edge) } }
+        }
+        for edge in turned { a.reverse(edge) }
+    }
+    part.nodes = move kept
+    dropped
+}
+
+/// `removeHierarchicalPortDummyNode`. An edge may still lead to what is left out. ELK then takes it for another
+/// node with the same number in `BKNodePlacer`, and fails or puts nodes elsewhere than this port does.
+priv fn drop_inner_ports(mut a: Arena, mut levels: Vec<Level>, level: u64) {
+    for inner in levels[level].dropped.clone() {
+        let at = a.nodes[inner.i].level
+        levels[at].part.layers = [[n for n in layer if n != inner] for layer in levels[at].part.layers]
+        levels[at].part.layers = [layer.clone() for layer in levels[at].part.layers if !layer.is_empty()]
+        for k in 0..levels[at].part.layers.len() { for node in levels[at].part.layers[k] { a.nodes[node.i].layer = k } }
+    }
+}
+
+/// `processBox`: chooses between the space above the node and that below it.
+priv fn attach_comment(mut a: Arena, box: NodeId, edge: EdgeId, far: PortId, leaves: bool) {
+    let node = a.ports[far.i].node
+    let only: Option<bool> = .None
+    if a.nodes[node.i].freedom.fixes_side() {
+        // Comments stay away from the first northern or southern port in use.
+        for port in a.nodes[node.i].ports {
+            let side = a.ports[port.i].side
+            if side != .North && side != .South { continue }
+            if a.port_edges(port).any({ e => !a.nodes[a.ports[a.opposite_port(e, port).i].node.i].comment }) {
+                only = .Some(side == .South)
+                break
+            }
+        }
+    }
+    let above_first = only ?? true
+    let labels = a.nodes[node.i].labels.clone()
+    if only.is_none() && !labels.is_empty() {
+        let middle = 0.0
+        for label in labels { middle += a.labels[label.i].at.y + a.labels[label.i].size.y / 2.0 }
+        above_first = middle / labels.len().to_f64() >= a.nodes[node.i].size.y / 2.0
+    }
+    a.edges[edge.i].bends = []
+    let above = a.nodes[node.i].above.len()
+    let below = a.nodes[node.i].below.len()
+    let on_top = above_first
+    if only.is_none() { on_top = if above_first { above <= below } else { above < below } }
+    if on_top { a.nodes[node.i].above.push(box) } else { a.nodes[node.i].below.push(box) }
+    if leaves { detach(mut a.ports[far.i].incoming, edge) } else { detach(mut a.ports[far.i].outgoing, edge) }
+    // ELK takes the port of an external port's node as well, and crashes later on.
+    if a.nodes[node.i].kind == .External { return }
+    if a.nodes[node.i].ports.find_index({ p => p == far }) is .Some(k) { let _ = a.nodes[node.i].ports.try_remove(k) }
+}
+
+/// The width of a row of comments, and the height of its highest.
+priv fn comment_row(a: Arena, boxes: Vec<NodeId>, gap: f64) -> elk.graph.Point {
+    let row = elk.graph.Point { x: gap * (boxes.len().to_f64() - 1.0), y: 0.0 }
+    for box in boxes {
+        row.x += a.nodes[box.i].size.x
+        row.y = elk.util.java_max(row.y, a.nodes[box.i].size.y)
+    }
+    row
+}
+
+/// Makes the margins of nodes wide enough for their comments.
+priv fn widen_for_comments(mut a: Arena, part: Part, settings: Settings) {
+    for layer in part.layers {
+        for node in layer {
+            let n = a.nodes[node.i].clone()
+            if n.above.is_empty() && n.below.is_empty() { continue }
+            let own = settings.for_node(n)
+            let widest = 0.0
+            for (boxes, on_top) in [(n.above.clone(), true), (n.below.clone(), false)] {
+                if boxes.is_empty() { continue }
+                let row = comment_row(a, boxes, own.comment_comment)
+                widest = elk.util.java_max(widest, row.x)
+                if on_top { n.margin.top += row.y + own.comment_node } else { n.margin.bottom += row.y + own.comment_node }
+            }
+            if widest > n.size.x {
+                let out = (widest - n.size.x) / 2.0
+                n.margin.left = elk.util.java_max(n.margin.left, out)
+                n.margin.right = elk.util.java_max(n.margin.right, out)
+            }
+            a.nodes[node.i].margin = n.margin
+        }
+    }
+}
+
+/// Puts comments next to their nodes, and their edges back.
+priv fn place_comments(mut a: Arena, mut part: Part, settings: Settings) {
+    for layer in 0..part.layers.len() {
+        for node in part.layers[layer].clone() {
+            let n = a.nodes[node.i].clone()
+            let gap = settings.for_node(n).comment_comment
+            for (boxes, on_top) in [(n.above.clone(), true), (n.below.clone(), false)] {
+                let row = comment_row(a, boxes, gap)
+                let x = n.at.x - (row.x - n.size.x) / 2.0
+                let line = if on_top { n.at.y - n.margin.top + row.y } else { n.at.y + n.size.y + n.margin.bottom - row.y }
+                let step = n.size.x / (boxes.len().to_f64() + 1.0)
+                let meets = step
+                for box in boxes {
+                    let size = a.nodes[box.i].size
+                    a.nodes[box.i].at = elk.graph.Point { x, y: if on_top { line - size.y } else { line } }
+                    a.nodes[box.i].layer = layer
+                    x += size.x + gap
+                    let edge = a.connected(box)[0]
+                    let leaves = a.source_node(edge) == box
+                    let near = if leaves { a.edges[edge.i].source } else { a.edges[edge.i].target }
+                    let far = if leaves { a.edges[edge.i].target } else { a.edges[edge.i].source }
+                    if leaves { a.ports[far.i].incoming.push(edge) } else { a.ports[far.i].outgoing.push(edge) }
+                    a.ports[near.i].at = elk.graph.Point { x: size.x / 2.0 - a.ports[near.i].anchor.x, y: if on_top { size.y } else { 0.0 } }
+                    a.ports[far.i].at = elk.graph.Point { x: meets - a.ports[far.i].anchor.x, y: if on_top { 0.0 } else { n.size.y } }
+                    a.nodes[node.i].ports.push(far)
+                    meets += step
+                    part.layers[layer].push(box)
+                }
+            }
+        }
+    }
+}

@@ -32,6 +32,7 @@ pub struct Imported {
 priv fn import_graph(mut g: elk.graph.Graph, parent: elk.graph.NodeId, nested: bool) -> Imported fails { elk.Error } {
     let all = Imported { arena: Arena.new(), levels: [], nodes: Map.new(), ports: Map.new(), allowed: Allowed.new(), frames: Map.new() }
     check_options(all.allowed, g.nodes[parent.i].props, g.nodes[parent.i].id)?
+    apply_base_spacing(mut g.nodes[parent.i].props)
     let top = open_level(g, parent, .None)?
     let direction = top.settings.direction
     settle_port_sides(mut g, parent, top.freedom, direction)
@@ -66,6 +67,7 @@ priv fn import_graph(mut g: elk.graph.Graph, parent: elk.graph.NodeId, nested: b
         if skipped { continue }
         let inner: Option<u64> = .None
         if nested && !g.nodes[child.i].children.is_empty() && joins_layout(g, child) {
+            apply_base_spacing(mut g.nodes[child.i].props)
             let level = open_level(g, child, .Some(direction))?
             refuse_nested_order(level.settings, g.nodes[child.i].id)?
             if elk.core.node_box(g, child).constraints != 0 { settle_port_sides(mut g, child, level.freedom, direction) }
@@ -148,6 +150,12 @@ priv fn import_node(mut all: Imported, g: elk.graph.Graph, child: elk.graph.Node
     if freedom != .Free { all.levels[level].fixed_ports = true }
     all.levels[level].part.nodes.push(node)
     all.nodes.insert(child, node)
+    all.arena.nodes[node.i].spacings = props.own_spacings()
+    let port_room = props.spacing(elk.options.SPACING_PORTS_SURROUNDING, elk.options.Spacing {})
+    all.arena.nodes[node.i].port_room = port_room.top + port_room.bottom
+    all.arena.nodes[node.i].alignment = match props.ordinal(ALIGNMENT) { 1 => .Left, 2 => .Right, 3 => .Top, 4 => .Bottom, 5 => .Center, _ => .Automatic }
+    all.arena.nodes[node.i].comment = props.flag(COMMENT_BOX)
+    if props.flag(COMMENT_BOX) { all.levels[level].comments = true }
     let hypernode = props.flag(HYPERNODE)
     all.arena.nodes[node.i].hypernode = hypernode
     let ordered = false
@@ -159,6 +167,7 @@ priv fn import_node(mut all: Imported, g: elk.graph.Graph, child: elk.graph.Node
         check_options(all.allowed, g.ports[port.i].props, g.ports[port.i].id)?
         let added = import_port(mut all.arena, g, node, port, direction)
         if ordered { all.arena.ports[added.i].order = .Some(place) }
+        all.arena.ports[added.i].switches = g.ports[port.i].props.flag(SWITCH_SIDES)
         all.arena.ports[added.i].sweep_group = g.ports[port.i].props.int(SWEEP_GROUP, 0)
         all.ports.insert(port, added)
         if is_lateral(all.arena.ports[added.i].side, direction) { all.levels[level].lateral_ports = true }

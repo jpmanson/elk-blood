@@ -13,6 +13,7 @@
 // EXTRAS=1 adds options that merge edges, keep feedback edges on their side, group nodes or change layers afterwards.
 // ORDERING=1 adds options for the order of nodes and ports within layers, many of which follow the order of the input.
 // SHAPING=1 adds options that split layers or cut the graph into rows, and nodes that only join edges.
+// DETAILS=1 adds comments, gaps of a node's own, and the options that align, rotate or sort.
 // DENSE=1 prints equally sized, densely connected rows of nodes instead. Their edges often need split segments.
 const count = +(process.argv[2] ?? 1000);
 let state = +(process.argv[3] ?? 1);
@@ -45,6 +46,7 @@ const routing = process.env.ROUTING;
 const withExtras = !!process.env.EXTRAS;
 const withOrdering = !!process.env.ORDERING;
 const withShaping = !!process.env.SHAPING;
+const withDetails = !!process.env.DETAILS;
 const withLoops = !!process.env.LOOPS;
 const withEdgeLabels = !!process.env.EDGE_LABELS;
 const strategies = ['MEDIAN_LAYER', 'TAIL_LAYER', 'HEAD_LAYER', 'SPACE_EFFICIENT_LAYER', 'WIDEST_LAYER', 'CENTER_LAYER'];
@@ -105,6 +107,7 @@ function addPorts(child, direction, newId) {
     if (chance(0.08)) po['elk.port.anchor'] = `(${int(-3, 12)}, ${int(-3, 12)})`;
     if (chance(0.08)) po['elk.port.borderOffset'] = int(-8, 8);
     if (chance(0.02)) po['elk.noLayout'] = true;
+    if (withDetails && chance(0.2)) po['elk.layered.allowNonFlowPortsToSwitchSides'] = true;
     if (Object.keys(po).length) p.layoutOptions = po;
     return p;
   });
@@ -155,6 +158,7 @@ function options() {
   }
   if (withExtras) extraOptions(o);
   if (withShaping) shapingOptions(o);
+  if (withDetails) detailOptions(o);
   if (withStrategies) {
     delete o['elk.nodeSize.fixedGraphSize'];
     if (byOrder) return orderOptions(o);
@@ -196,6 +200,30 @@ function shapingOptions(o) {
   if (chance(0.3)) o[wrap + 'multiEdge.improveCuts'] = chance(0.3);
   if (chance(0.3)) o[wrap + 'multiEdge.distancePenalty'] = pick([0, 0.5, 1, 3]);
   if (chance(0.3)) o[wrap + 'multiEdge.improveWrappedEdges'] = chance(0.3);
+}
+const margin = () => `[top=${int(0, 20)},left=${int(0, 20)},bottom=${int(0, 20)},right=${int(0, 20)}]`;
+/** Options for comments, gaps and the alignment of the whole graph. */
+function detailOptions(o) {
+  if (chance(0.4)) o['elk.layered.directionCongruency'] = pick(['READING_DIRECTION', 'ROTATION', 'ROTATION']);
+  if (chance(0.4)) o['elk.contentAlignment'] = `${pick(['V_TOP', 'V_CENTER', 'V_BOTTOM'])} ${pick(['H_LEFT', 'H_CENTER', 'H_RIGHT'])}`;
+  if (chance(0.3)) { o['elk.nodeSize.constraints'] = 'MINIMUM_SIZE'; o['elk.nodeSize.minimum'] = `(${int(0, 900)}, ${int(0, 900)})`; }
+  if (chance(0.3)) o['elk.layered.portSortingStrategy'] = 'PORT_DEGREE';
+  if (chance(0.3)) o['elk.layered.spacing.baseValue'] = pick([20, int(0, 60), next() * 40]);
+  if (chance(0.3)) o['elk.spacing.portsSurrounding'] = margin();
+  if (chance(0.3)) o['elk.spacing.commentComment'] = int(0, 30);
+  if (chance(0.3)) o['elk.spacing.commentNode'] = int(0, 30);
+}
+/** Options of single nodes: comments, alignment, and gaps of their own. */
+function addDetails(child, o) {
+  if (chance(0.2)) o['elk.alignment'] = pick(['AUTOMATIC', 'LEFT', 'RIGHT', 'TOP', 'BOTTOM', 'CENTER']);
+  if (chance(0.25)) o['elk.commentBox'] = chance(0.95);
+  if (chance(0.7)) return;
+  const own = { 'elk.nodeLabels.padding': margin(), 'elk.spacing.portsSurrounding': margin() };
+  for (const id of ['nodeNode', 'edgeNode', 'edgeEdge', 'edgeLabel', 'labelLabel', 'labelNode', 'labelPortHorizontal', 'labelPortVertical',
+    'portPort', 'nodeSelfLoop', 'commentComment', 'commentNode']) own[`elk.spacing.${id}`] = int(0, 40);
+  for (const id of Object.keys(own)) if (chance(0.6)) delete own[id];
+  if (chance(0.3)) child.individualSpacings = own;
+  else o['elk.spacing.individual'] = Object.entries(own).map(e => e.join(':')).join(';,;') + (chance(0.03) ? ';,;nonsense' : '');
 }
 /** Options for the order within layers. Graphs that are laid out together need the same `strategy`. */
 function orderingOptions(o, strategy, depth) {
@@ -281,6 +309,7 @@ function graph(n) {
         if (chance(0.1)) o['elk.layered.layerUnzipping.resetOnLongEdges'] = chance(0.2);
         if (chance(0.05)) o['elk.layered.layerUnzipping.minimizeEdgeLength'] = chance(0.9);
       }
+      if (withDetails) addDetails(child, o);
       if (withOrdering) {
         if (chance(0.4)) o['elk.position'] = `(${int(0, 300)}, ${int(0, 300)})`;
         if (grouped) o['elk.layered.considerModelOrder.groupModelOrder.crossingMinimizationId'] = int(0, 3);

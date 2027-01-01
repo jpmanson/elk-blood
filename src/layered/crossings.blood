@@ -286,7 +286,7 @@ priv fn connects_on(a: Arena, node: NodeId, side: elk.options.PortSide) -> bool 
     a.nodes[node.i].ports.any({ p => a.ports[p.i].side == side && degree(a, p) > 0 })
 }
 
-/// `assertCorrectPortSides`: medians and forced orders ignore which side of a node its dummy nodes belong to, so the ports move there instead.
+/// `assertCorrectPortSides`: some strategies, and ports that may switch sides, ignore which side of a node a dummy node belongs to, so the port moves there instead.
 priv fn correct_sides(mut a: Arena, layers: Vec<Vec<NodeId>>) {
     for layer in layers {
         let place: Map<NodeId, u64> = Map.new()

@@ -79,7 +79,12 @@ priv fn layout_nested(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { 
     order.reverse()
     // Without sweeps, there is nothing that the graphs would have to do together.
     let together = levels[0].settings.crossings == CROSSINGS_BY_SWEEPS || levels[0].settings.crossings == CROSSINGS_BY_MEDIANS
-    if together { for k in order { prepare(mut a, mut levels[k], g)? } }
+    if together {
+        for k in order {
+            prepare(mut a, mut levels[k], g)?
+            drop_inner_ports(mut a, mut levels, k)
+        }
+    }
     for level in levels {
         if level.settings.crossings != levels[0].settings.crossings {
             fail elk.Error.InvalidGraph("Graphs that are laid out together need the same strategy for crossing minimization.")
@@ -97,7 +102,7 @@ priv fn layout_nested(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { 
         }
         finish(mut a, mut levels[k], g)?
         fit_around(mut a, mut levels[k])
-        turn_layout(mut a, mut levels[k].part, levels[k].settings.direction)
+        turn_layout(mut a, mut levels[k].part, levels[k].settings.turn())
     }
     join_hierarchy_edges(mut a, levels, mut links)
     export_graph(mut g, mut a, levels, links)
@@ -106,7 +111,7 @@ priv fn layout_nested(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { 
 /// `HierarchicalNodeResizingProcessor`: makes the node around the graph fit, and puts its ports in place.
 priv fn fit_around(mut a: Arena, mut level: Level) {
     // ELK compares with the minimum size as it was before the graph was turned.
-    grow_to_minimum(mut a, mut level.part, level.pad, level.minimum)
+    grow_to_minimum(mut a, mut level.part, level.pad, level.minimum, level.settings.content)
     let .Some(node) = level.parent else { return }
     for inner in level.part.nodes {
         if a.nodes[inner.i].external.port is .Some(port) {

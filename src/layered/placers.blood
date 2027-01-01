@@ -19,7 +19,7 @@ priv fn place_nodes(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { 
             a.nodes[node.i].at.y = 0.0
         }
     }
-    size_nodes(mut a, level.part, g, level.settings.direction, true)?
+    size_nodes(mut a, level.part, g, level.settings, true)?
     for layer in level.part.layers {
         for node in layer { if a.nodes[node.i].kind == .Normal { measure_margin(mut a, node, end_label_space(a, level, g, node)) } }
     }

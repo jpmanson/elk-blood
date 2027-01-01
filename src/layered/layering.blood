@@ -250,7 +250,7 @@ priv fn side_rank(side: elk.options.PortSide) -> i64 {
 }
 
 /// `PortListSorter`: puts each node's ports in clockwise order, as far as their order is known.
-priv fn sort_ports(mut a: Arena, part: Part) {
+priv fn sort_ports(mut a: Arena, part: Part, by_degree: bool) {
     for layer in part.layers {
         for node in layer {
             let ports = a.nodes[node.i].ports.clone()
@@ -261,10 +261,30 @@ priv fn sort_ports(mut a: Arena, part: Part) {
                 ports.sort_by({ p, q => side_rank(a.ports[p.i].side).cmp(side_rank(a.ports[q.i].side)) })
                 turn_side_around(a, mut ports, .South)
                 turn_side_around(a, mut ports, .West)
+                if by_degree { sort_by_degree(a, mut ports) }
             }
             a.nodes[node.i].ports = move ports
         }
     }
+}
+
+/// `realDegree`.
+priv fn unreversed(a: Arena, edges: Vec<EdgeId>) -> u64 { [e for e in edges if !a.edges[e.i].reversed].len() }
+
+/// `CMP_PORT_DEGREE_EAST_WEST`: ports with more edges go further up on either side.
+priv fn sort_by_degree(a: Arena, mut ports: Vec<PortId>) {
+    let given = ports.clone()
+    let order = elk.util.java_order(given.len(), { p, q =>
+        let one = a.ports[given[p].i]
+        let other = a.ports[given[q].i]
+        if one.side != other.side { return .Equal }
+        match one.side {
+            .East => unreversed(a, other.outgoing).cmp(unreversed(a, one.outgoing))
+            .West => unreversed(a, one.incoming).cmp(unreversed(a, other.incoming))
+            _ => .Equal
+        }
+    })
+    ports = [given[k] for k in order]
 }
 
 /// Some ports can be ordered by index and others only by position, which can contradict each other.

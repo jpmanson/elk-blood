@@ -40,6 +40,9 @@ pub struct Level {
     priv first_try: bool
     /// `HYPERNODES`: nodes that only join edges.
     priv hypernodes: bool
+    /// `COMMENTS`: nodes that are comments on others.
+    priv comments: bool
+    priv dropped: Vec<NodeId>
     /// Where edges were broken to wrap the graph.
     priv breaks: Vec<Break>
 }
@@ -58,13 +61,13 @@ priv fn open_level(g: elk.graph.Graph, origin: elk.graph.NodeId, direction: Opti
         bottom: settings.padding.bottom + labels.bottom, left: settings.padding.left + labels.left
     }
     Level {
-        origin, parent: .None, pad: turned_padding(settings.padding, settings.direction)
+        origin, parent: .None, pad: turned_padding(settings.padding, settings.turn())
         freedom: port_freedom(g.nodes[origin.i].props), minimum: elk.graph.Point {}
         // Unlike ELK, a seed of 0 does not read the clock.
         random: elk.util.Random.new(settings.seed), settings: move settings, part: Part.new([])
         external: false, shared_ports: false, fixed_ports: false, lateral_ports: false, center_labels: false, end_labels: false
         self_loops: false, greedy: false, split: false, loops: [], ends: [], replaced: []
-        chained: false, first_try: false, hypernodes: false, breaks: []
+        chained: false, first_try: false, hypernodes: false, comments: false, dropped: [], breaks: []
     }
 }
 
@@ -93,7 +96,7 @@ pub fn layout(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Erro
         finish(mut a, mut levels[0], g)?
         // Each component has options of its own, which may have changed.
         if split { levels[0].settings.flexibility = settings.flexibility }
-        turn_layout(mut a, mut levels[0].part, settings.direction)
+        turn_layout(mut a, mut levels[0].part, settings.turn())
         parts.push(levels[0].part.clone())
     }
     // An unsplit graph keeps its offset until the export: adding it in one go with the padding rounds
@@ -106,7 +109,8 @@ pub fn layout(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Erro
         parts[0].clone()
     }
     if !g.nodes[parent.i].props.flag(elk.options.FIXED_GRAPH_SIZE) {
-        grow_to_minimum(mut a, mut levels[0].part, settings.padding, levels[0].minimum)
+        let least = levels[0].minimum
+        grow_to_minimum(mut a, mut levels[0].part, settings.padding, least, settings.content)
     }
     export_graph(mut g, mut a, levels, Links.new())
 }
@@ -140,7 +144,8 @@ priv fn least_graph_size(g: elk.graph.Graph, parent: elk.graph.NodeId) -> elk.gr
 /// The steps before nodes are put in order.
 priv fn prepare(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.Error } {
     let settings = level.settings.clone()
-    turn_input(mut a, mut level.part, settings.direction)
+    turn_input(mut a, mut level.part, settings.turn())
+    if level.comments { level.dropped = attach_comments(mut a, mut level.part) }
     // The interactive strategy for layers leaves this out.
     if settings.layering != LAYERS_INTERACTIVE { reverse_feedback_nodes(mut a, level.part) }
     if settings.partitioned { reverse_between_partitions(mut a, level.part) }
@@ -180,7 +185,7 @@ priv fn prepare(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.
     split_long_edges(mut a, mut level.part)
     if !settings.feedback { for layer in level.part.layers { assign_port_sides(mut a, layer) } }
     if level.shared_ports || level.fixed_ports || settings.feedback || !settings.is_orthogonal() { wrap_inverted_ports(mut a, mut level.part) }
-    if settings.crossings != CROSSINGS_INTERACTIVE || level.fixed_ports { sort_ports(mut a, level.part) }
+    if settings.crossings != CROSSINGS_INTERACTIVE || level.fixed_ports { sort_ports(mut a, level.part, settings.ports_by_degree) }
     let ordered = settings.ordering != ORDER_IGNORED
     if ordered {
         sort_by_input(mut a, mut level.part, settings, move numbers)?
@@ -206,10 +211,11 @@ priv fn finish(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.E
     if settings.unzips { unzip_layers(mut a, mut level.part, g, settings)? }
     if settings.wrapping == WRAP_ONE { wrap_path(mut a, mut level.part, settings) }
     if level.external { sort_to_layer_ends(a, mut level.part) }
-    size_nodes(mut a, level.part, g, settings.direction, false)?
+    size_nodes(mut a, level.part, g, settings, false)?
     if level.external { place_outer_port_labels(mut a, level.part, settings) }
     measure_margins(mut a, level.part)
     if level.self_loops { route_loops(mut a, level.part, mut level.loops, settings, mut level.random) }
+    if level.comments { widen_for_comments(mut a, level.part, settings) }
     level.ends = []
     if level.end_labels { level.ends = reserve_end_labels(mut a, level.part, settings) }
     if level.center_labels {
@@ -219,7 +225,7 @@ priv fn finish(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.E
     if level.shared_ports && settings.is_orthogonal() { merge_dummies(mut a, mut level.part) }
     if level.external && settings.is_orthogonal() { widen_stand_ins(mut a, level.part, settings) }
     place_nodes(mut a, mut level, g)?
-    measure_layers(a, mut level.part)
+    measure_layers(a, mut level.part, settings.around_ports)
     if level.external { fix_outer_ports(mut a, level.part, level.pad, level.freedom) }
     let curved = settings.routing == elk.options.EDGE_ROUTING_SPLINES
     let curves = Curves.new(a)
@@ -231,6 +237,7 @@ priv fn finish(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.E
     } else {
         route_edges(mut a, mut level.part, settings, mut level.random)
     }
+    if level.comments { place_comments(mut a, mut level.part, settings) }
     if level.hypernodes && settings.is_orthogonal() { move_hypernodes(mut a, level.part) }
     if level.external && settings.is_orthogonal() { route_outer_edges(mut a, mut level.part, settings, level.pad, level.freedom, level.replaced, mut level.random) }
     join_long_edges(mut a, mut level.part, settings.extra_bends)?

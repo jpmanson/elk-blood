@@ -130,7 +130,7 @@ priv fn choose_label_layers(mut a: Arena, mut part: Part, settings: Settings) fa
                 _ => if at_end { line.last_layer } else { line.first_layer }
             }
             let label = line.nodes[line.label]
-            if strategy == HEAD_LAYER || strategy == TAIL_LAYER { a.nodes[label.i].alignment = .Some(if at_end { 1.0 } else { 0.0 }) }
+            if strategy == HEAD_LAYER || strategy == TAIL_LAYER { a.nodes[label.i].alignment = if at_end { .Right } else { .Left } }
             move_label(mut a, mut part, line, to, mut widths)?
             let before = line_neighbour(a, label, a.incoming(label))?
             while a.nodes[before.i].kind == .LongEdge {

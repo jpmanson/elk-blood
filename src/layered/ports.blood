@@ -4,43 +4,51 @@ namespace elk.layered
 
 /// `LabelAndNodeSizeProcessor`: gives nodes their sizes, and ports and labels their places.
 /// `as_is` leaves the sizes alone and only places ports and labels.
-priv fn size_nodes(mut a: Arena, part: Part, g: elk.graph.Graph, direction: elk.options.Direction, as_is: bool) fails { elk.Error } {
+priv fn size_nodes(mut a: Arena, part: Part, g: elk.graph.Graph, settings: Settings, as_is: bool) fails { elk.Error } {
     for layer in part.layers {
         for node in layer {
-            let .Some(origin) = a.nodes[node.i].origin else { continue }
-            let filled = elk.core.node_box(g, origin)
-            filled.size = a.nodes[node.i].size
-            filled.minimum = a.nodes[node.i].minimum
-            filled.label_placement = a.nodes[node.i].label_placement
-            filled.spacing.node_labels = turned_padding(filled.spacing.node_labels, direction)
-            if as_is { filled.constraints = 0 }
-            if a.nodes[node.i].hypernode { filled.places = .Free }
-            if a.nodes[node.i].nested.is_some() {
-                // The graph inside has already decided the size, and the places of the ports if it uses them.
-                filled.constraints = 0
-                if a.nodes[node.i].freedom == .PositionFixed { filled.places = .Position }
-            }
-            filled.compound = a.nodes[node.i].compound
-            filled.sideways = is_vertical(direction)
-            filled.labels = label_boxes(a, a.nodes[node.i].labels)
-            for port in a.nodes[node.i].ports {
-                let p = a.ports[port.i]
-                filled.ports.push(elk.core.PortBox {
-                    side: p.side, at: p.at, size: p.size, offset: p.offset, ratio: p.ratio, before: 0.0, after: 0.0
-                    labels: label_boxes(a, p.labels)
-                    connected: !p.incoming.is_empty() || !p.outgoing.is_empty() || p.dummy.is_some() || p.looped || leads_to_edges(a, p.inner)
-                    inside: p.inside
-                })
-            }
-            elk.core.size_node(mut filled)?
-            a.nodes[node.i].size = filled.size
-            for k in 0..filled.labels.len() { a.labels[a.nodes[node.i].labels[k].i].at = filled.labels[k].at }
-            for k in 0..filled.ports.len() {
-                let port = a.nodes[node.i].ports[k]
-                a.ports[port.i].at = filled.ports[k].at
-                for j in 0..filled.ports[k].labels.len() { a.labels[a.ports[port.i].labels[j].i].at = filled.ports[k].labels[j].at }
-            }
+            size_layered_node(mut a, node, g, settings, as_is)?
+            for box in a.nodes[node.i].above.clone() { size_layered_node(mut a, box, g, settings, as_is)? }
+            for box in a.nodes[node.i].below.clone() { size_layered_node(mut a, box, g, settings, as_is)? }
         }
+    }
+}
+
+priv fn size_layered_node(mut a: Arena, node: NodeId, g: elk.graph.Graph, settings: Settings, as_is: bool) fails { elk.Error } {
+    let .Some(origin) = a.nodes[node.i].origin else { return }
+    let filled = elk.core.node_box(g, origin)
+    filled.size = a.nodes[node.i].size
+    filled.minimum = a.nodes[node.i].minimum
+    filled.label_placement = a.nodes[node.i].label_placement
+    let own_padding = if a.nodes[node.i].spacings is .Some(own) { own.has(elk.options.NODE_LABELS_PADDING) } else { false }
+    // Turning the graph leaves the node's own padding as it is.
+    if !own_padding { filled.spacing.node_labels = turned_padding(filled.spacing.node_labels, settings.turn()) }
+    if as_is { filled.constraints = 0 }
+    if a.nodes[node.i].hypernode { filled.places = .Free }
+    if a.nodes[node.i].nested.is_some() {
+        // The graph inside has already decided the size, and the places of the ports if it uses them.
+        filled.constraints = 0
+        if a.nodes[node.i].freedom == .PositionFixed { filled.places = .Position }
+    }
+    filled.compound = a.nodes[node.i].compound
+    filled.sideways = is_vertical(settings.direction)
+    filled.labels = label_boxes(a, a.nodes[node.i].labels)
+    for port in a.nodes[node.i].ports {
+        let p = a.ports[port.i]
+        filled.ports.push(elk.core.PortBox {
+            side: p.side, at: p.at, size: p.size, offset: p.offset, ratio: p.ratio, before: 0.0, after: 0.0
+            labels: label_boxes(a, p.labels)
+            connected: !p.incoming.is_empty() || !p.outgoing.is_empty() || p.dummy.is_some() || p.looped || leads_to_edges(a, p.inner)
+            inside: p.inside
+        })
+    }
+    elk.core.size_node(mut filled)?
+    a.nodes[node.i].size = filled.size
+    for k in 0..filled.labels.len() { a.labels[a.nodes[node.i].labels[k].i].at = filled.labels[k].at }
+    for k in 0..filled.ports.len() {
+        let port = a.nodes[node.i].ports[k]
+        a.ports[port.i].at = filled.ports[k].at
+        for j in 0..filled.ports[k].labels.len() { a.labels[a.ports[port.i].labels[j].i].at = filled.ports[k].labels[j].at }
     }
 }
 

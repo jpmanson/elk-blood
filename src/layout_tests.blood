@@ -1094,3 +1094,219 @@ test "layered refuses lists of numbers with something else in them" {
     assert failure(r#"{"id":"r","layoutOptions":{"elk.layered.wrapping.cutting.cuts":"1, x"},"children":[{"id":"a"}]}"#).contains("needs numbers")
     assert failure(r#"{"id":"r","layoutOptions":{"elk.layered.considerModelOrder.groupModelOrder.cmEnforcedGroupOrders":"x"},"children":[{"id":"a"}]}"#).contains("needs numbers")
 }
+
+test "layered puts comments above and below their node" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.spacing.commentComment":7,"elk.spacing.commentNode":12},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30,"layoutOptions":{"elk.commentBox":true}},{"id":"f","width":30,"height":40,"layoutOptions":{"elk.commentBox":true}},{"id":"g","width":30,"height":20,"layoutOptions":{"elk.commentBox":true}}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"bc","sources":["b"],"targets":["c"]},{"id":"cd","sources":["c"],"targets":["d"]},{"id":"eb","sources":["e"],"targets":["b"]},{"id":"bf","sources":["b"],"targets":["f"]},{"id":"gb","sources":["g"],"targets":["b"]}]}"#)?)?
+    assert at(out, "width")? == 241.0
+    assert at(out, "height")? == 148.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 59.0
+    assert at(out, "children/1/x")? == 80.5
+    assert at(out, "children/1/y")? == 54.0
+    assert at(out, "children/2/x")? == 149.0
+    assert at(out, "children/2/y")? == 49.0
+    assert at(out, "children/3/x")? == 199.0
+    assert at(out, "children/3/y")? == 59.0
+    assert at(out, "children/4/x")? == 62.0
+    assert at(out, "children/4/y")? == 12.0
+    assert at(out, "children/5/x")? == 80.5
+    assert at(out, "children/5/y")? == 96.0
+    assert at(out, "children/6/x")? == 99.0
+    assert at(out, "children/6/y")? == 22.0
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 69.0
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 69.0
+    assert at(out, "edges/5/sections/0/startPoint/y")? == 42.0
+    assert at(out, "edges/5/sections/0/endPoint/y")? == 54.0
+}
+
+test "layered centers a graph smaller than its minimum size" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.nodeSize.constraints":"MINIMUM_SIZE","elk.nodeSize.minimum":"(500,400)","elk.contentAlignment":"V_CENTER H_CENTER"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40},{"id":"g","width":30,"height":20}],"edges":[{"id":"ag","sources":["a"],"targets":["g"]},{"id":"bf","sources":["b"],"targets":["f"]},{"id":"ce","sources":["c"],"targets":["e"]},{"id":"bg","sources":["b"],"targets":["g"]},{"id":"ad","sources":["a"],"targets":["d"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"cf","sources":["c"],"targets":["f"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"ac","sources":["a"],"targets":["c"]}]}"#)?)?
+    assert at(out, "width")? == 500.0
+    assert at(out, "height")? == 400.0
+    assert at(out, "children/0/x")? == 155.0
+    assert at(out, "children/0/y")? == 138.33333333333334
+    assert at(out, "children/1/x")? == 155.0
+    assert at(out, "children/1/y")? == 236.66666666666669
+    assert at(out, "children/2/x")? == 215.0
+    assert at(out, "children/2/y")? == 173.33333333333334
+    assert at(out, "children/3/x")? == 215.0
+    assert at(out, "children/3/y")? == 133.33333333333334
+    assert at(out, "children/4/x")? == 265.0
+    assert at(out, "children/4/y")? == 133.33333333333334
+    assert at(out, "children/5/x")? == 315.0
+    assert at(out, "children/5/y")? == 180.0
+    assert at(out, "children/6/x")? == 215.0
+    assert at(out, "children/6/y")? == 233.33333333333334
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 153.33333333333334
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 240.0
+    assert at(out, "edges/8/sections/0/startPoint/y")? == 148.33333333333334
+    assert at(out, "edges/8/sections/0/endPoint/y")? == 193.33333333333334
+}
+
+test "layered aligns a node within its layer" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30,"layoutOptions":{"elk.alignment":"RIGHT"}},{"id":"c","width":90,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40},{"id":"g","width":30,"height":20}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"ac","sources":["a"],"targets":["c"]},{"id":"bd","sources":["b"],"targets":["d"]}]}"#)?)?
+    assert at(out, "width")? == 214.0
+    assert at(out, "height")? == 174.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 85.33333333333333
+    assert at(out, "children/1/x")? == 122.0
+    assert at(out, "children/1/y")? == 132.0
+    assert at(out, "children/2/x")? == 62.0
+    assert at(out, "children/2/y")? == 72.0
+    assert at(out, "children/3/x")? == 172.0
+    assert at(out, "children/3/y")? == 137.0
+    assert at(out, "children/4/x")? == 62.0
+    assert at(out, "children/4/y")? == 12.0
+    assert at(out, "children/5/x")? == 112.0
+    assert at(out, "children/5/y")? == 12.0
+    assert at(out, "children/6/x")? == 12.0
+    assert at(out, "children/6/y")? == 12.0
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 98.66666666666666
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 147.0
+    assert at(out, "edges/2/sections/0/startPoint/y")? == 147.0
+    assert at(out, "edges/2/sections/0/endPoint/y")? == 147.0
+}
+
+test "layered rotates the graph with directionCongruency" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.direction":"DOWN","elk.layered.directionCongruency":"ROTATION"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40},{"id":"g","width":30,"height":20}],"edges":[{"id":"ag","sources":["a"],"targets":["g"]},{"id":"bf","sources":["b"],"targets":["f"]},{"id":"ce","sources":["c"],"targets":["e"]},{"id":"bg","sources":["b"],"targets":["g"]},{"id":"ad","sources":["a"],"targets":["d"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"cf","sources":["c"],"targets":["f"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"ac","sources":["a"],"targets":["c"]}]}"#)?)?
+    assert at(out, "width")? == 165.0
+    assert at(out, "height")? == 234.0
+    assert at(out, "children/0/x")? == 115.5
+    assert at(out, "children/0/y")? == 22.0
+    assert at(out, "children/1/x")? == 13.0
+    assert at(out, "children/1/y")? == 12.0
+    assert at(out, "children/2/x")? == 73.0
+    assert at(out, "children/2/y")? == 72.0
+    assert at(out, "children/3/x")? == 123.0
+    assert at(out, "children/3/y")? == 82.0
+    assert at(out, "children/4/x")? == 118.0
+    assert at(out, "children/4/y")? == 132.0
+    assert at(out, "children/5/x")? == 68.0
+    assert at(out, "children/5/y")? == 182.0
+    assert at(out, "children/6/x")? == 23.0
+    assert at(out, "children/6/y")? == 72.0
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 42.0
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 72.0
+    assert at(out, "edges/8/sections/0/startPoint/y")? == 42.0
+    assert at(out, "edges/8/sections/0/endPoint/y")? == 72.0
+}
+
+test "layered derives gaps from baseValue" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.spacing.baseValue":40},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40},{"id":"g","width":30,"height":20}],"edges":[{"id":"ag","sources":["a"],"targets":["g"]},{"id":"bf","sources":["b"],"targets":["f"]},{"id":"ce","sources":["c"],"targets":["e"]},{"id":"bg","sources":["b"],"targets":["g"]},{"id":"ad","sources":["a"],"targets":["d"]},{"id":"de","sources":["d"],"targets":["e"]},{"id":"cf","sources":["c"],"targets":["f"]},{"id":"ef","sources":["e"],"targets":["f"]},{"id":"ac","sources":["a"],"targets":["c"]}]}"#)?)?
+    assert at(out, "width")? == 284.0
+    assert at(out, "height")? == 205.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 17.0
+    assert at(out, "children/1/x")? == 12.0
+    assert at(out, "children/1/y")? == 155.33333333333334
+    assert at(out, "children/2/x")? == 102.0
+    assert at(out, "children/2/y")? == 72.0
+    assert at(out, "children/3/x")? == 102.0
+    assert at(out, "children/3/y")? == 12.0
+    assert at(out, "children/4/x")? == 172.0
+    assert at(out, "children/4/y")? == 12.0
+    assert at(out, "children/5/x")? == 242.0
+    assert at(out, "children/5/y")? == 78.66666666666666
+    assert at(out, "children/6/x")? == 102.0
+    assert at(out, "children/6/y")? == 152.0
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 32.0
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 158.66666666666666
+    assert at(out, "edges/8/sections/0/startPoint/y")? == 27.0
+    assert at(out, "edges/8/sections/0/endPoint/y")? == 92.0
+}
+
+test "layered uses the gaps of single nodes" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30,"layoutOptions":{"elk.spacing.individual":"nodeNode:50;,;edgeNode:33"}},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20,"individualSpacings":{"elk.spacing.nodeNode":70}},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40},{"id":"g","width":30,"height":20}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"ac","sources":["a"],"targets":["c"]},{"id":"ad","sources":["a"],"targets":["d"]},{"id":"ae","sources":["a"],"targets":["e"]}]}"#)?)?
+    assert at(out, "width")? == 224.0
+    assert at(out, "height")? == 314.0
+    assert at(out, "children/0/x")? == 112.0
+    assert at(out, "children/0/y")? == 18.0
+    assert at(out, "children/1/x")? == 182.0
+    assert at(out, "children/1/y")? == 182.0
+    assert at(out, "children/2/x")? == 182.0
+    assert at(out, "children/2/y")? == 262.0
+    assert at(out, "children/3/x")? == 182.0
+    assert at(out, "children/3/y")? == 12.0
+    assert at(out, "children/4/x")? == 182.0
+    assert at(out, "children/4/y")? == 102.0
+    assert at(out, "children/5/x")? == 62.0
+    assert at(out, "children/5/y")? == 12.0
+    assert at(out, "children/6/x")? == 12.0
+    assert at(out, "children/6/y")? == 12.0
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 30.0
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 197.0
+    assert at(out, "edges/3/sections/0/startPoint/y")? == 26.0
+    assert at(out, "edges/3/sections/0/endPoint/y")? == 117.0
+}
+
+test "layered keeps room around ports" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.spacing.portsSurrounding":"[top=9,left=0,bottom=21,right=0]"},"children":[{"id":"a","width":30,"height":20,"layoutOptions":{"elk.nodeSize.constraints":"PORTS","elk.portConstraints":"FIXED_SIDE"},"ports":[{"id":"p","width":4,"height":4,"layoutOptions":{"elk.port.side":"EAST"}},{"id":"q","width":4,"height":4,"layoutOptions":{"elk.port.side":"EAST"}}]},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40},{"id":"g","width":30,"height":20}],"edges":[{"id":"pb","sources":["p"],"targets":["b"]},{"id":"qc","sources":["q"],"targets":["c"]},{"id":"bd","sources":["b"],"targets":["d"]},{"id":"cd","sources":["c"],"targets":["d"]}]}"#)?)?
+    assert at(out, "width")? == 154.0
+    assert at(out, "height")? == 180.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 72.0
+    assert at(out, "children/1/x")? == 36.0
+    assert at(out, "children/1/y")? == 138.0
+    assert at(out, "children/2/x")? == 36.0
+    assert at(out, "children/2/y")? == 78.0
+    assert at(out, "children/3/x")? == 86.0
+    assert at(out, "children/3/y")? == 86.66666666666667
+    assert at(out, "children/4/x")? == 62.0
+    assert at(out, "children/4/y")? == 12.0
+    assert at(out, "children/5/x")? == 112.0
+    assert at(out, "children/5/y")? == 12.0
+    assert at(out, "children/6/x")? == 12.0
+    assert at(out, "children/6/y")? == 12.0
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 106.0
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 147.0
+    assert at(out, "edges/3/sections/0/startPoint/y")? == 92.0
+    assert at(out, "edges/3/sections/0/endPoint/y")? == 92.0
+}
+
+test "layered lets ports switch sides" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":30,"layoutOptions":{"elk.portConstraints":"FIXED_SIDE"},"ports":[{"id":"p","width":4,"height":4,"layoutOptions":{"elk.port.side":"NORTH","elk.layered.allowNonFlowPortsToSwitchSides":true}},{"id":"q","width":4,"height":4,"layoutOptions":{"elk.port.side":"NORTH","elk.layered.allowNonFlowPortsToSwitchSides":true}}]},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40},{"id":"g","width":30,"height":20}],"edges":[{"id":"ap","sources":["a"],"targets":["p"]},{"id":"cq","sources":["c"],"targets":["q"]},{"id":"bd","sources":["b"],"targets":["d"]},{"id":"ef","sources":["e"],"targets":["f"]}]}"#)?)?
+    assert at(out, "width")? == 154.0
+    assert at(out, "height")? == 172.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 72.0
+    assert at(out, "children/1/x")? == 62.0
+    assert at(out, "children/1/y")? == 96.0
+    assert at(out, "children/2/x")? == 12.0
+    assert at(out, "children/2/y")? == 120.0
+    assert at(out, "children/3/x")? == 112.0
+    assert at(out, "children/3/y")? == 101.0
+    assert at(out, "children/4/x")? == 62.0
+    assert at(out, "children/4/y")? == 17.0
+    assert at(out, "children/5/x")? == 112.0
+    assert at(out, "children/5/y")? == 12.0
+    assert at(out, "children/6/x")? == 12.0
+    assert at(out, "children/6/y")? == 12.0
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 82.0
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 92.0
+    assert at(out, "edges/3/sections/0/startPoint/y")? == 32.0
+    assert at(out, "edges/3/sections/0/endPoint/y")? == 32.0
+}
+
+test "layered sorts ports by degree" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.portSortingStrategy":"PORT_DEGREE"},"children":[{"id":"a","width":30,"height":20,"layoutOptions":{"elk.portConstraints":"FIXED_SIDE"},"ports":[{"id":"p","width":4,"height":4,"layoutOptions":{"elk.port.side":"EAST"}},{"id":"q","width":4,"height":4,"layoutOptions":{"elk.port.side":"EAST"}}]},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":40},{"id":"d","width":30,"height":20},{"id":"e","width":30,"height":30},{"id":"f","width":30,"height":40},{"id":"g","width":30,"height":20}],"edges":[{"id":"qe","sources":["q"],"targets":["e"]},{"id":"pb","sources":["p"],"targets":["b"]},{"id":"qc","sources":["q"],"targets":["c"]}]}"#)?)?
+    assert at(out, "width")? == 154.0
+    assert at(out, "height")? == 224.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 86.0
+    assert at(out, "children/1/x")? == 76.0
+    assert at(out, "children/1/y")? == 182.0
+    assert at(out, "children/2/x")? == 76.0
+    assert at(out, "children/2/y")? == 72.0
+    assert at(out, "children/3/x")? == 12.0
+    assert at(out, "children/3/y")? == 12.0
+    assert at(out, "children/4/x")? == 76.0
+    assert at(out, "children/4/y")? == 132.0
+    assert at(out, "children/5/x")? == 112.0
+    assert at(out, "children/5/y")? == 12.0
+    assert at(out, "children/6/x")? == 62.0
+    assert at(out, "children/6/y")? == 12.0
+    assert at(out, "edges/0/sections/0/startPoint/y")? == 92.0
+    assert at(out, "edges/0/sections/0/endPoint/y")? == 147.0
+    assert at(out, "edges/2/sections/0/startPoint/y")? == 92.0
+    assert at(out, "edges/2/sections/0/endPoint/y")? == 92.0
+}

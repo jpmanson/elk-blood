@@ -69,6 +69,8 @@ pub struct PortBox {
     pub label_label: f64
     pub port_port: f64
     pub port_label: elk.graph.Point
+    /// `SPACING_PORTS_SURROUNDING`: extra room before the first and after the last port on a side.
+    pub around_ports: elk.options.Spacing
 }
 
 pub struct NodeBox {
@@ -100,6 +102,21 @@ priv fn port_alignment(props: elk.options.Props, side: str) -> PortAlignment {
     match props.ordinal(id) { 1 => .Justified, 2 => .Begin, 3 => .Center, 4 => .End, _ => .Distributed }
 }
 
+priv fn own_or_inherited(own: elk.options.Props, around: elk.options.Props, id: str, usual: f64) -> f64 { own.double(id, around.double(id, usual)) }
+
+/// `getIndividualOrInherited`: a node's own spacings count before those of its parent.
+priv fn read_box_spacing(around: elk.options.Props, given: Option<elk.options.Props>) -> BoxSpacing {
+    let own = given ?? elk.options.Props.new()
+    BoxSpacing {
+        node_labels: own.spacing(elk.options.NODE_LABELS_PADDING, around.spacing(elk.options.NODE_LABELS_PADDING, elk.options.Spacing { top: 5.0, right: 5.0, bottom: 5.0, left: 5.0 }))
+        label_node: own_or_inherited(own, around, elk.options.SPACING_LABEL_NODE, 5.0)
+        label_label: own_or_inherited(own, around, elk.options.SPACING_LABEL_LABEL, 0.0)
+        port_port: own_or_inherited(own, around, elk.options.SPACING_PORT_PORT, 10.0)
+        port_label: elk.graph.Point { x: own_or_inherited(own, around, elk.options.SPACING_LABEL_PORT_HORIZONTAL, 1.0), y: own_or_inherited(own, around, elk.options.SPACING_LABEL_PORT_VERTICAL, 1.0) }
+        around_ports: own.spacing(elk.options.SPACING_PORTS_SURROUNDING, around.spacing(elk.options.SPACING_PORTS_SURROUNDING, elk.options.Spacing {}))
+    }
+}
+
 /// The node's box without its ports. All labels are in it, and spacings are those of the parent.
 pub fn node_box(g: elk.graph.Graph, node: elk.graph.NodeId) -> NodeBox {
     let nothing = elk.options.Props.new()
@@ -122,13 +139,7 @@ pub fn node_box(g: elk.graph.Graph, node: elk.graph.NodeId) -> NodeBox {
         group: !props.has(elk.options.PORT_LABELS_GROUP) || props.flag(elk.options.PORT_LABELS_GROUP)
         places: match props.ordinal(elk.options.PORT_CONSTRAINTS) { 4 => .Ratio, 5 => .Position, _ => .Free }
         alignment: [port_alignment(props, side) for side in ["north", "east", "south", "west"]]
-        spacing: BoxSpacing {
-            node_labels: around.spacing(elk.options.NODE_LABELS_PADDING, elk.options.Spacing { top: 5.0, right: 5.0, bottom: 5.0, left: 5.0 })
-            label_node: around.double(elk.options.SPACING_LABEL_NODE, 5.0)
-            label_label: around.double(elk.options.SPACING_LABEL_LABEL, 0.0)
-            port_port: around.double(elk.options.SPACING_PORT_PORT, 10.0)
-            port_label: elk.graph.Point { x: around.double(elk.options.SPACING_LABEL_PORT_HORIZONTAL, 1.0), y: around.double(elk.options.SPACING_LABEL_PORT_VERTICAL, 1.0) }
-        }
+        spacing: read_box_spacing(around, props.own_spacings())
         compound: !g.nodes[node.i].children.is_empty()
         grows: around.flag(elk.options.FIXED_GRAPH_SIZE)
         sideways: direction == .Down || direction == .Up
@@ -633,6 +644,26 @@ priv fn reserve_label_space(mut n: NodeBox, cells: Vec<LabelCell>, side: elk.opt
     }
 }
 
+/// The extra room before the first and after the last port on the side.
+priv fn NodeBox.ends(n: NodeBox, side: elk.options.PortSide) -> (f64, f64) {
+    let room = n.spacing.around_ports
+    if is_flat(side) { (room.left, room.right) } else { (room.top, room.bottom) }
+}
+
+/// The same as the cell for the side's labels ends up with once `port_space` has seen it.
+priv fn NodeBox.ends_beside_ports(n: NodeBox, side: elk.options.PortSide) -> (f64, f64) {
+    let (first, last) = n.ends(side)
+    let empty = along(n, side).is_empty()
+    match n.places {
+        .Position => (0.0, last)
+        .Ratio => (0.0, if empty { 0.0 } else { last })
+        .Free => if empty { (0.0, 0.0) } else { (first, last) }
+    }
+}
+
+/// `minSizeRequiredToRespectSpacing`, with what `DoubleMath.fuzzyEquals` takes for equal.
+priv fn length_for(space: f64, share: f64) -> f64 { if share.abs() <= 0.01 { 0.0 } else { space / share } }
+
 /// `HorizontalPortPlacementSizeCalculator` and its vertical twin: how long the side has to be.
 priv fn port_space(mut n: NodeBox, cells: Vec<LabelCell>, side: elk.options.PortSide) -> f64 {
     let ports = along(n, side)
@@ -649,6 +680,7 @@ priv fn port_space(mut n: NodeBox, cells: Vec<LabelCell>, side: elk.options.Port
     if ports.is_empty() { return 0.0 }
     if n.constraints & FOR_PORT_LABELS != 0 { reserve_label_space(mut n, cells, side) }
     let gap = n.spacing.port_port
+    let room = n.ends(side)
     for i in 0..ports.len() {
         let port = n.ports[ports[i]]
         let size = if flat { port.size.x } else { port.size.y }
@@ -658,10 +690,16 @@ priv fn port_space(mut n: NodeBox, cells: Vec<LabelCell>, side: elk.options.Port
         } else if i > 0 {
             let above = n.ports[ports[i - 1]]
             let apart = (if flat { above.size.x } else { above.size.y }) + above.after + gap + port.before
-            let share = port.ratio - above.ratio
-            // `DoubleMath.fuzzyEquals`.
-            if !(share.abs() <= 0.01) { length = elk.util.java_max(length, apart / share) }
+            length = elk.util.java_max(length, length_for(apart, port.ratio - above.ratio))
+        } else if room.0 > 0.0 {
+            length = elk.util.java_max(length, length_for(room.0 + port.before, port.ratio))
         }
+    }
+    if n.places == .Ratio && room.1 > 0.0 {
+        let last = n.ports[ports[ports.len() - 1]]
+        let space = (if flat { last.size.x } else { last.size.y }) + room.1
+        if n.port_labels & PORT_LABELS_INSIDE != 0 { space += last.after }
+        length = elk.util.java_max(length, length_for(space, 1.0 - last.ratio))
     }
     if n.places == .Free && n.alignment[side_index(side)] == .Distributed { length += 2.0 * gap }
     length
@@ -968,8 +1006,8 @@ priv fn stack_port_labels(n: NodeBox, mut frame: Frame, mut cells: Vec<LabelCell
     let first = n.port_labels & SPACE_EFFICIENT != 0
     let index = side_index(side)
     let room = frame.x[index]
-    let left = room.at + elk.util.java_max(elk.util.java_max(room.before, 0.0), n.spacing.label_node)
-    let right = room.at + room.length - elk.util.java_max(elk.util.java_max(room.after, 0.0), n.spacing.label_node)
+    let left = room.at + elk.util.java_max(elk.util.java_max(room.before, n.spacing.around_ports.left), n.spacing.label_node)
+    let right = room.at + room.length - elk.util.java_max(elk.util.java_max(room.after, n.spacing.around_ports.right), n.spacing.label_node)
     // Inside labels run down from northern ports; outside labels run up.
     let down = (side == .North) == inside
     let start = if down { -std.f64.INFINITY } else { std.f64.INFINITY }
@@ -1086,16 +1124,30 @@ pub fn size_node(mut n: NodeBox) fails { elk.Error } {
             }
         }
     }
-    for side in [elk.options.PortSide.North, .South] { frame.x[side_index(side)].content = port_space(mut n, port_cells, side) }
-    for side in [elk.options.PortSide.East, .West] { frame.y[side_index(side)].content = port_space(mut n, port_cells, side) }
+    for side in [elk.options.PortSide.North, .South] {
+        let index = side_index(side)
+        frame.x[index].content = port_space(mut n, port_cells, side)
+        let (first, last) = n.ends_beside_ports(side)
+        frame.x[index].before = first
+        frame.x[index].after = last
+    }
+    for side in [elk.options.PortSide.East, .West] {
+        let index = side_index(side)
+        frame.y[index].content = port_space(mut n, port_cells, side)
+        let (first, last) = n.ends_beside_ports(side)
+        frame.y[index].before = first
+        frame.y[index].after = last
+    }
     choose_what_counts(n, mut frame, mut c)
     set_width(mut n, mut frame, mut c)
     for side in [elk.options.PortSide.North, .South] { place_ports_along(mut n, frame.x[side_index(side)], side) }
     for side in [elk.options.PortSide.North, .South] { place_port_labels(n, mut frame, mut port_cells, side) }
     if n.places == .Free {
-        // `updateVerticalInsidePortLabelCellPadding`. Only negative spacings leave something to add.
-        let top = elk.util.java_max(0.0, 0.0 - (frame.pad.top + frame.y[0].minimum() + c.gap))
-        let bottom = elk.util.java_max(0.0, 0.0 - (frame.pad.bottom + frame.y[2].minimum() + c.gap))
+        // `updateVerticalInsidePortLabelCellPadding`: the cells above and below may have made enough room already.
+        let above = frame.pad.top + frame.y[0].minimum() + c.gap
+        let under = frame.pad.bottom + frame.y[2].minimum() + c.gap
+        let top = elk.util.java_max(elk.util.java_max(0.0, frame.y[1].before - above), frame.y[3].before - above)
+        let bottom = elk.util.java_max(elk.util.java_max(0.0, frame.y[1].after - under), frame.y[3].after - under)
         for k in [1u64, 3] {
             frame.y[k].before = top
             frame.y[k].after = bottom

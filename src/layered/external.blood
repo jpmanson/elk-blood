@@ -172,8 +172,10 @@ priv fn import_outer_port(mut a: Arena, mut g: elk.graph.Graph, parent: elk.grap
     }, freedom, direction)?
     if !freedom.fixes_side() { g.ports[port.i].props.set_port_side(a.nodes[node.i].external.side) }
     a.nodes[node.i].external.input = .Some(port)
-    a.nodes[node.i].external.label_port = box.spacing.port_label
-    a.nodes[node.i].external.label_label = box.spacing.label_label
+    // Gaps that the node has for itself do not count here.
+    let outside = if g.nodes[parent.i].parent is .Some(around) { g.nodes[around.i].props.clone() } else { elk.options.Props.new() }
+    a.nodes[node.i].external.label_port = elk.graph.Point { x: outside.double(elk.options.SPACING_LABEL_PORT_HORIZONTAL, 1.0), y: outside.double(elk.options.SPACING_LABEL_PORT_VERTICAL, 1.0) }
+    a.nodes[node.i].external.label_label = outside.double(elk.options.SPACING_LABEL_LABEL, 0.0)
     let inner = a.nodes[node.i].ports[0]
     let leads_out = false
     for edge in g.ports[port.i].outgoing { if !g.is_inside(g.node_of(g.edges[edge.i].targets[0]), parent) { leads_out = true } }
@@ -262,7 +264,7 @@ priv fn stand_in(mut a: Arena, outer: NodeId, mut added: Vec<NodeId>) -> NodeId 
     a.nodes[node.i].external = a.nodes[outer.i].external
     a.nodes[node.i].external.replaces = .Some(outer)
     a.nodes[node.i].rule = a.nodes[outer.i].rule
-    a.nodes[node.i].alignment = .Some(0.5)
+    a.nodes[node.i].alignment = .Center
     a.nodes[node.i].level = a.nodes[outer.i].level
     let _ = a.add_port(node, .West)
     let _ = a.add_port(node, .East)
@@ -345,7 +347,7 @@ priv fn widen_stand_ins(mut a: Arena, part: Part, settings: Settings) {
             if nodes.is_empty() { continue }
             let width = if side == .North { 0.0 } else { step * (nodes.len() - 1).to_f64() }
             for node in nodes {
-                a.nodes[node.i].alignment = .Some(0.5)
+                a.nodes[node.i].alignment = .Center
                 a.nodes[node.i].size.x = width
                 for port in a.nodes[node.i].ports.clone() { if a.ports[port.i].side == .East { a.ports[port.i].at.x = width } }
                 width += if side == .North { step } else { -1.0 * step }

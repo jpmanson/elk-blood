@@ -100,7 +100,9 @@ pub fn Placer.is_flexible(p: Placer, a: Arena, node: NodeId, settings: Settings)
     if grows(flexibility) { return true }
     for side in [elk.options.PortSide.West, elk.options.PortSide.East] {
         let gaps = a.ports_down(node, side).len().to_f64() - 1.0
-        if gaps * settings.port_port > n.size.y { return false }
+        // Unlike `add_node`, ELK asks the node itself here, and not the graph around it.
+        let room = n.port_room + gaps * settings.for_node(n).port_port
+        if room > n.size.y { return false }
     }
     true
 }
@@ -135,18 +137,19 @@ pub fn Placer.add_node(mut p: Placer, a: Arena, node: NodeId, settings: Settings
     let weight = if flexibility == FLEXIBLE_SIZE { SIZE_WEIGHT_FLEXIBLE } else { SIZE_WEIGHT_FIXED }
     let size = p.network.add_edge(head, tail, weight, a.nodes[node.i].size.y.ceil().to_i64())
     if flexibility == FLEXIBLE_IF_ROOM { p.growing.push(size) }
+    let own = settings.for_node(a.nodes[node.i])
     for side in [elk.options.PortSide.West, elk.options.PortSide.East] {
         let last = head
         let height: Option<f64> = .None
         for port in a.ports_down(node, side) {
             let place = p.network.add_node()
             p.ports[port.i] = .Some(place)
-            let gap = if height is .Some(h) { settings.port_port + h } else { 0.0 }
+            let gap = if height is .Some(h) { own.port_port + h } else { own.around_ports.top }
             let _ = p.network.add_edge(last, place, 0.0, gap.ceil().to_i64())
             last = place
             height = .Some(a.ports[port.i].size.y)
         }
-        if height is .Some(h) { let _ = p.network.add_edge(last, tail, 0.0, h.ceil().to_i64()) }
+        if height is .Some(h) { let _ = p.network.add_edge(last, tail, 0.0, (h + own.around_ports.bottom).ceil().to_i64()) }
     }
     NodeEnds { head, tail, flexible: true }
 }

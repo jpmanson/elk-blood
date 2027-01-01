@@ -1,6 +1,12 @@
 /// `GraphTransformer`: maps layouts that do not run left to right onto one that does, and back.
 namespace elk.layered
 
+/// How to turn a graph: `DirectionCongruency` tells whether to rotate it, or to keep the order in which nodes are read.
+@derive(Copy) pub struct Turn {
+    pub direction: elk.options.Direction
+    pub rotates: bool
+}
+
 priv fn is_vertical(direction: elk.options.Direction) -> bool { direction == .Down || direction == .Up }
 
 priv fn swapped(p: elk.graph.Point) -> elk.graph.Point { elk.graph.Point { x: p.y, y: p.x } }
@@ -60,8 +66,10 @@ priv fn transposed(placement: u64) -> u64 {
 }
 
 /// The padding as `turn_input` would leave it.
-priv fn turned_padding(p: elk.options.Spacing, direction: elk.options.Direction) -> elk.options.Spacing {
-    match direction {
+priv fn turned_padding(p: elk.options.Spacing, turn: Turn) -> elk.options.Spacing {
+    match turn.direction {
+        .Left if turn.rotates => elk.options.Spacing { top: p.bottom, right: p.left, bottom: p.top, left: p.right }
+        .Down if turn.rotates => elk.options.Spacing { top: p.right, right: p.bottom, bottom: p.left, left: p.top }
         .Left => elk.options.Spacing { top: p.top, right: p.left, bottom: p.bottom, left: p.right }
         .Down => elk.options.Spacing { top: p.left, right: p.bottom, bottom: p.right, left: p.top }
         .Up => elk.options.Spacing { top: p.left, right: p.top, bottom: p.right, left: p.bottom }
@@ -135,6 +143,7 @@ priv fn transpose(mut a: Arena, mut part: Part) {
         for edge in a.outgoing(node) {
             for label in a.edges[edge.i].labels { a.labels[label.i].size = swapped(a.labels[label.i].size) }
         }
+        a.nodes[node.i].alignment = match a.nodes[node.i].alignment { .Left => .Top, .Right => .Bottom, .Top => .Left, .Bottom => .Right, same => same }
     }
     transform_ports(mut a, part, { mut port, _ =>
         port.at = swapped(port.at)
@@ -158,6 +167,7 @@ priv fn mirror_x(mut a: Arena, part: Part) {
     }
     let axis = mirror_axis(part.size.x, part.offset.x, end)
     transform(mut a, part, { p, size => elk.graph.Point { x: axis - size.x - p.x, y: p.y } })
+    for node in part.nodes { a.nodes[node.i].alignment = match a.nodes[node.i].alignment { .Left => .Right, .Right => .Left, same => same } }
     transform_labels(mut a, part, { mut label, size => label.at.x = size.x - label.size.x - label.at.x },
         { placement => exchanged(placement, elk.core.H_LEFT, elk.core.H_RIGHT) })
     transform_ports(mut a, part, { mut port, size =>
@@ -174,6 +184,7 @@ priv fn mirror_y(mut a: Arena, part: Part) {
     }
     let axis = mirror_axis(part.size.y, part.offset.y, end)
     transform(mut a, part, { p, size => elk.graph.Point { x: p.x, y: axis - size.y - p.y } })
+    for node in part.nodes { a.nodes[node.i].alignment = match a.nodes[node.i].alignment { .Top => .Bottom, .Bottom => .Top, same => same } }
     transform_labels(mut a, part, { mut label, size => label.at.y = size.y - label.size.y - label.at.y },
         { placement => exchanged(placement, elk.core.V_TOP, elk.core.V_BOTTOM) })
     transform_ports(mut a, part, { mut port, size =>
@@ -184,15 +195,24 @@ priv fn mirror_y(mut a: Arena, part: Part) {
 }
 
 /// Turns the input so that its layout can run from left to right.
-priv fn turn_input(mut a: Arena, mut part: Part, direction: elk.options.Direction) {
-    if direction == .Left { mirror_x(mut a, part) }
-    if direction == .Up { mirror_y(mut a, part) }
-    if is_vertical(direction) { transpose(mut a, mut part) }
+priv fn turn_input(mut a: Arena, mut part: Part, turn: Turn) {
+    let back = Turn { direction: match turn.direction { .Up if turn.rotates => .Down, .Down if turn.rotates => .Up, same => same }, rotates: turn.rotates }
+    if turn.rotates { return turn_layout(mut a, mut part, back) }
+    if turn.direction == .Left { mirror_x(mut a, part) }
+    if turn.direction == .Up { mirror_y(mut a, part) }
+    if is_vertical(turn.direction) { transpose(mut a, mut part) }
 }
 
 /// Turns a finished left-to-right layout into the requested direction.
-priv fn turn_layout(mut a: Arena, mut part: Part, direction: elk.options.Direction) {
-    if direction == .Left { mirror_x(mut a, part) }
-    if is_vertical(direction) { transpose(mut a, mut part) }
-    if direction == .Up { mirror_y(mut a, part) }
+priv fn turn_layout(mut a: Arena, mut part: Part, turn: Turn) {
+    if turn.direction == .Left { mirror_x(mut a, part) }
+    if turn.rotates {
+        if turn.direction == .Left { mirror_y(mut a, part) }
+        if turn.direction == .Up { mirror_x(mut a, part) }
+        if is_vertical(turn.direction) { transpose(mut a, mut part) }
+        if turn.direction == .Down { mirror_x(mut a, part) }
+        return
+    }
+    if is_vertical(turn.direction) { transpose(mut a, mut part) }
+    if turn.direction == .Up { mirror_y(mut a, part) }
 }
