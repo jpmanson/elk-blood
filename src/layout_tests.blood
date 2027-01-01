@@ -39,7 +39,6 @@ priv fn failure(text: str) -> str { layout_json(text) catch { e => return "$e" }
 test "bad input and unported algorithms fail with a reason" {
     assert failure("{").starts_with("Error.InvalidJson")
     assert failure(r#"{"id":"r","children":[{"id":"r"}]}"#).contains("Duplicate id")
-    assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"sporeOverlap"},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
     assert failure(r#"{"id":"r","layoutOptions":{"elk.interactive":true},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
     assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"nope"},"children":[{"id":"a"}]}"#).contains("not found")
 }
@@ -1499,4 +1498,26 @@ test "disco compacts disconnected components with polyominoes and componentLayou
     assert (at(with_alg, "height")? - 114.30815384994591).abs() < 1e-9
     assert (at(with_alg, "children/0/x")? - 37.40698901423934).abs() < 1e-9
     assert (at(with_alg, "children/2/y")? - 10.077038462486477).abs() < 1e-9
+}
+
+test "sporeCompaction and sporeOverlap compact and remove overlaps via Delaunay spanning trees" {
+    let comp = std.json.Value.parse(layout_json(r#"{"id":"r","width":300,"height":300,"layoutOptions":{"algorithm":"sporeCompaction","elk.spacing.nodeNode":10,"elk.randomSeed":1},"children":[{"id":"a","x":0,"y":0,"width":40,"height":30},{"id":"b","x":150,"y":20,"width":40,"height":30},{"id":"c","x":60,"y":160,"width":50,"height":40}],"edges":[{"id":"e1","sources":["a"],"targets":["b"]}]}"#)?)?
+    assert (at(comp, "width")? - 106.0).abs() < 1e-9
+    assert (at(comp, "height")? - 102.66666666666666).abs() < 1e-9
+    assert (at(comp, "children/1/x")? - 58.0).abs() < 1e-9
+    assert (at(comp, "children/2/x")? - 26.620689655172434).abs() < 1e-9
+    assert (at(comp, "edges/0/sections/0/startPoint/x")? - 48.0).abs() < 1e-9
+
+    let ortho = std.json.Value.parse(layout_json(r#"{"id":"r","width":300,"height":300,"layoutOptions":{"algorithm":"sporeCompaction","elk.compaction.orthogonal":true,"elk.processingOrder.rootSelection":"FIXED","elk.processingOrder.preferredRoot":"b"},"children":[{"id":"a","x":0,"y":0,"width":40,"height":30},{"id":"b","x":150,"y":20,"width":40,"height":30},{"id":"c","x":60,"y":160,"width":50,"height":40}]}"#)?)?
+    assert (at(ortho, "width")? - 146.0).abs() < 1e-9
+    assert (at(ortho, "height")? - 71.0).abs() < 1e-9
+    assert (at(ortho, "children/0/x")? - 50.0).abs() < 1e-9
+    assert (at(ortho, "children/1/x")? - 98.0).abs() < 1e-9
+
+    let ov = std.json.Value.parse(layout_json(r#"{"id":"r","width":200,"height":200,"layoutOptions":{"algorithm":"sporeOverlap","elk.spacing.nodeNode":10,"elk.randomSeed":1},"children":[{"id":"a","x":20,"y":20,"width":50,"height":40},{"id":"b","x":35,"y":30,"width":50,"height":40},{"id":"c","x":50,"y":25,"width":50,"height":40}],"edges":[{"id":"e1","sources":["a"],"targets":["c"]}]}"#)?)?
+    assert (at(ov, "width")? - 186.0).abs() < 1e-9
+    assert (at(ov, "height")? - 96.0).abs() < 1e-9
+    assert (at(ov, "children/1/x")? - 68.0).abs() < 1e-9
+    assert (at(ov, "children/2/x")? - 128.0).abs() < 1e-9
+    assert (at(ov, "edges/0/sections/0/endPoint/x")? - 128.0).abs() < 1e-9
 }

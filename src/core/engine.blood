@@ -1,7 +1,7 @@
 /// `RecursiveGraphLayoutEngine`: lays out nested graphs from the inside out.
 namespace elk.core
 
-@derive(Copy, Eq) priv enum Algorithm { Box, DisCo, Fixed, Force, Layered, MrTree, Radial, Random, RectPacking, Stress }
+@derive(Copy, Eq) priv enum Algorithm { Box, DisCo, Fixed, Force, Layered, MrTree, Radial, Random, RectPacking, SporeCompaction, SporeOverlap, Stress }
 
 /// Resolves an algorithm id to a ported `Algorithm`, or fails with `Unsupported`.
 priv fn resolve_algorithm(id: str, node_id: str) -> Algorithm fails { elk.Error } {
@@ -15,6 +15,8 @@ priv fn resolve_algorithm(id: str, node_id: str) -> Algorithm fails { elk.Error 
         "org.eclipse.elk.radial" => .Radial
         "org.eclipse.elk.random" => .Random
         "org.eclipse.elk.rectpacking" => .RectPacking
+        "org.eclipse.elk.sporeCompaction" => .SporeCompaction
+        "org.eclipse.elk.sporeOverlap" => .SporeOverlap
         "org.eclipse.elk.stress" => .Stress
         _ => fail elk.Error.Unsupported("Layout algorithm '$id' is not ported yet (node '$node_id').")
     }
@@ -117,6 +119,8 @@ priv fn execute_algorithm(mut g: elk.graph.Graph, registry: elk.options.Registry
         .Radial => elk.radial.layout(mut g, node)?
         .Random => layout_random(mut g, node)?
         .RectPacking => elk.rectpacking.layout(mut g, node)?
+        .SporeCompaction => elk.spore.layout_compaction(mut g, registry, node)?
+        .SporeOverlap => elk.spore.layout_overlap(mut g, registry, node)?
         .Stress => elk.force.layout_stress(mut g, node)?
     }
 }

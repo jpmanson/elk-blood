@@ -1,0 +1,511 @@
+/// `org.eclipse.elk.sporeCompaction` (`ShrinkTreeLayoutProvider`) and `org.eclipse.elk.sporeOverlap` (`OverlapRemovalLayoutProvider`).
+namespace elk.spore
+
+priv const DEFAULT_PADDING: elk.options.Spacing = elk.options.Spacing { top: 8.0, right: 8.0, bottom: 8.0, left: 8.0 }
+
+priv const COST_CENTER_DISTANCE: u64 = 0
+priv const COST_CIRCLE_UNDERLAP: u64 = 1
+priv const COST_RECTANGLE_UNDERLAP: u64 = 2
+priv const COST_INVERTED_OVERLAP: u64 = 3
+priv const COST_MINIMUM_ROOT_DISTANCE: u64 = 4
+
+priv const TREE_MIN: u64 = 0
+priv const TREE_MAX: u64 = 1
+
+priv const ROOT_FIXED: u64 = 0
+priv const ROOT_CENTER_NODE: u64 = 1
+
+@derive(Copy) priv struct SporeNode {
+    priv elk_node: elk.graph.NodeId
+    priv orig_v: elk.graph.Point
+    priv v: elk.graph.Point
+    priv rect: elk.graph.Rect
+}
+
+priv fn node_translate(mut n: SporeNode, dx: f64, dy: f64) {
+    n.v.x = n.v.x + dx
+    n.v.y = n.v.y + dy
+    n.rect.x = n.rect.x + dx
+    n.rect.y = n.rect.y + dy
+}
+
+priv fn node_set_center(mut n: SporeNode, p: elk.graph.Point) {
+    node_translate(mut n, p.x - n.v.x, p.y - n.v.y)
+}
+
+priv struct SporeGraph {
+    priv nodes: Vec<SporeNode>
+    priv preferred_root: Option<u64>
+    priv cost_fn: u64
+    priv tree_strategy: u64
+    priv orthogonal: bool
+    priv rng: elk.util.Random
+}
+
+priv fn compute_child_margin(g: elk.graph.Graph, child: elk.graph.NodeId) -> elk.options.Spacing {
+    let w = g.nodes[child.i].rect.width
+    let h = g.nodes[child.i].rect.height
+    let min_x = 0.0
+    let min_y = 0.0
+    let max_x = w
+    let max_y = h
+    for lid in g.nodes[child.i].labels {
+        let lr = g.labels[lid.i].rect
+        min_x = elk.util.java_min(min_x, lr.x)
+        min_y = elk.util.java_min(min_y, lr.y)
+        max_x = elk.util.java_max(max_x, lr.x + lr.width)
+        max_y = elk.util.java_max(max_y, lr.y + lr.height)
+    }
+    for pid in g.nodes[child.i].ports {
+        let pr = g.ports[pid.i].rect
+        min_x = elk.util.java_min(min_x, pr.x)
+        min_y = elk.util.java_min(min_y, pr.y)
+        max_x = elk.util.java_max(max_x, pr.x + pr.width)
+        max_y = elk.util.java_max(max_y, pr.y + pr.height)
+        for lid in g.ports[pid.i].labels {
+            let lr = g.labels[lid.i].rect
+            min_x = elk.util.java_min(min_x, pr.x + lr.x)
+            min_y = elk.util.java_min(min_y, pr.y + lr.y)
+            max_x = elk.util.java_max(max_x, pr.x + lr.x + lr.width)
+            max_y = elk.util.java_max(max_y, pr.y + lr.y + lr.height)
+        }
+    }
+    elk.options.Spacing {
+        top: elk.util.java_max(0.0, -min_y)
+        bottom: elk.util.java_max(0.0, max_y - h)
+        left: elk.util.java_max(0.0, -min_x)
+        right: elk.util.java_max(0.0, max_x - w)
+    }
+}
+
+priv fn has_vertex(pts: Vec<elk.graph.Point>, p: elk.graph.Point) -> bool {
+    for q in pts {
+        if q.x == p.x && q.y == p.y { return true }
+    }
+    false
+}
+
+priv fn shift_until_unique(mut rng: elk.util.Random, mut p: elk.graph.Point, existing: Vec<elk.graph.Point>) {
+    while has_vertex(existing, p) {
+        p.x = p.x + (rng.next_double() - 0.5) * 0.001
+        p.y = p.y + (rng.next_double() - 0.5) * 0.001
+    }
+}
+
+priv fn import_spore_graph(
+    g: elk.graph.Graph,
+    parent: elk.graph.NodeId,
+    cost_fn: u64,
+    tree_strategy: u64,
+    root_sel: u64,
+    orthogonal: bool,
+) -> SporeGraph {
+    let props = g.nodes[parent.i].props
+    let spacing = props.double(elk.options.SPACING_NODE_NODE, 8.0)
+    let seed = props.int(elk.options.RANDOM_SEED, 1)
+    let rng = elk.util.Random.new(seed)
+    let sg = SporeGraph {
+        nodes: []
+        preferred_root: .None
+        cost_fn, tree_strategy, orthogonal
+        rng: move rng
+    }
+    let children = g.nodes[parent.i].children
+    if children.is_empty() { return sg }
+    let seen_pts: Vec<elk.graph.Point> = []
+    for cid in children {
+        let nr = g.nodes[cid.i].rect
+        let hw = nr.width / 2.0
+        let hh = nr.height / 2.0
+        let v = elk.graph.Point { x: nr.x + hw, y: nr.y + hh }
+        shift_until_unique(mut sg.rng, mut v, seen_pts)
+        seen_pts.push(v)
+        let m = compute_child_margin(g, cid)
+        let rect = elk.graph.Rect {
+            x: v.x - hw - spacing / 2.0 - m.left
+            y: v.y - hh - spacing / 2.0 - m.top
+            width: nr.width + spacing + m.left + m.right
+            height: nr.height + spacing + m.top + m.bottom
+        }
+        sg.nodes.push(SporeNode { elk_node: cid, orig_v: v, v, rect })
+    }
+    if root_sel == ROOT_FIXED {
+        if !props.has(elk.options.SPORE_PREFERRED_ROOT) {
+            sg.preferred_root = .Some(0)
+        } else {
+            let pref = props.text(elk.options.SPORE_PREFERRED_ROOT)
+            for i in 0..sg.nodes.len() {
+                if g.nodes[sg.nodes[i].elk_node.i].id == pref {
+                    sg.preferred_root = .Some(i)
+                }
+            }
+        }
+    } else {
+        let pr = g.nodes[parent.i].rect
+        let center = elk.graph.Point { x: pr.width * 0.5 + pr.x, y: pr.height * 0.5 + pr.y }
+        let closest = std.f64.INFINITY
+        for i in 0..sg.nodes.len() {
+            let d = pt_dist(sg.nodes[i].orig_v, center)
+            if d < closest {
+                closest = d
+                sg.preferred_root = .Some(i)
+            }
+        }
+    }
+    sg
+}
+
+priv fn update_spore_graph(mut sg: SporeGraph) {
+    let seen: Vec<elk.graph.Point> = []
+    for i in 0..sg.nodes.len() {
+        let r = sg.nodes[i].rect
+        let center = elk.graph.Point { x: r.x + r.width / 2.0, y: r.y + r.height / 2.0 }
+        if has_vertex(seen, center) {
+            let old = center
+            shift_until_unique(mut sg.rng, mut center, seen)
+            node_translate(mut sg.nodes[i], center.x - old.x, center.y - old.y)
+        }
+        sg.nodes[i].orig_v = center
+        seen.push(center)
+    }
+}
+
+priv fn edge_cost(sg: SporeGraph, e: TEdge, root_idx: u64) -> f64 {
+    let n1 = sg.nodes[e.u]
+    let n2 = sg.nodes[e.v]
+    match sg.cost_fn {
+        0 => pt_dist(n1.orig_v, n2.orig_v)
+        1 => pt_dist(n1.orig_v, n2.orig_v)
+            - pt_dist(n1.orig_v, elk.graph.Point { x: n1.rect.x, y: n1.rect.y })
+            - pt_dist(n2.orig_v, elk.graph.Point { x: n2.rect.x, y: n2.rect.y })
+        2 => underlap_dist(n1.rect, n2.rect)
+        3 => {
+            let dist = shortest_distance(n1.rect, n2.rect)
+            if dist >= 0.0 { return dist }
+            let c1 = elk.graph.Point { x: n1.rect.x + n1.rect.width / 2.0, y: n1.rect.y + n1.rect.height / 2.0 }
+            let c2 = elk.graph.Point { x: n2.rect.x + n2.rect.width / 2.0, y: n2.rect.y + n2.rect.height / 2.0 }
+            let s = pt_dist(c1, c2)
+            -(overlap_factor(n1.rect, n2.rect) - 1.0) * s
+        }
+        _ => {
+            let rv = sg.nodes[root_idx].v
+            elk.util.java_min(pt_dist(n1.orig_v, rv), pt_dist(n2.orig_v, rv))
+        }
+    }
+}
+
+// --- ScanlineOverlapCheck ---
+
+@derive(Copy) priv struct ScanEvent {
+    priv node: u64
+    priv low: bool
+}
+
+priv fn scanline_cmp_node(nodes: Vec<SporeNode>, a: u64, b: u64) -> std.Ordering {
+    let c1 = elk.util.java_compare(nodes[a].rect.x, nodes[b].rect.x)
+    if c1 != .Equal { return c1 }
+    let c2 = elk.util.java_compare(nodes[a].orig_v.x, nodes[b].orig_v.x)
+    if c2 != .Equal { return c2 }
+    elk.util.java_compare(nodes[a].orig_v.y, nodes[b].orig_v.y)
+}
+
+priv fn x_overlaps(nodes: Vec<SporeNode>, a: u64, b: u64) -> bool {
+    if a == b { return false }
+    let r1 = nodes[a].rect
+    let r2 = nodes[b].rect
+    fuzzy_cmp(r1.x, r2.x + r2.width) < 0 && fuzzy_cmp(r2.x, r1.x + r1.width) < 0
+}
+
+priv fn scanline_overlap_edges(nodes: Vec<SporeNode>) -> Vec<TEdge> fails { elk.Error } {
+    let events: Vec<ScanEvent> = []
+    for i in 0..nodes.len() {
+        events.push(ScanEvent { node: i, low: true })
+        events.push(ScanEvent { node: i, low: false })
+    }
+    let order = elk.util.java_order(events.len(), { i, j =>
+        let p1 = events[i]
+        let p2 = events[j]
+        let y1 = nodes[p1.node].rect.y + (if p1.low { 0.0 } else { nodes[p1.node].rect.height })
+        let y2 = nodes[p2.node].rect.y + (if p2.low { 0.0 } else { nodes[p2.node].rect.height })
+        let cmp = elk.util.java_compare(y1, y2)
+        if cmp == .Equal {
+            if !p1.low && p2.low { return .Less }
+            if !p2.low && p1.low { return .Greater }
+        }
+        cmp
+    })
+    let active: Vec<u64> = []
+    let edges: Vec<TEdge> = []
+    for idx in order {
+        let ev = events[idx]
+        if ev.low {
+            // Insert into sorted `active` (TreeSet semantics)
+            let pos = active.len()
+            for k in 0..active.len() {
+                let c = scanline_cmp_node(nodes, ev.node, active[k])
+                if c == .Equal {
+                    fail elk.Error.InvalidGraph("Invalid hitboxes for scanline overlap calculation.")
+                }
+                if c == .Less { pos = k; break }
+            }
+            active.insert(pos, ev.node) catch { std.NotFound { .. } => { active.push(ev.node) } }
+            let pr = nodes[ev.node].rect
+            for other in active {
+                if x_overlaps(nodes, ev.node, other) {
+                    let te = TEdge { u: ev.node, v: other }
+                    let dup = false
+                    for ex in edges { if tedge_eq(ex, te) { dup = true; break } }
+                    if !dup { edges.push(te) }
+                } else if fuzzy_cmp(nodes[other].rect.x, pr.x + pr.width) >= 0 {
+                    break
+                }
+            }
+        } else {
+            for k in 0..active.len() {
+                if active[k] == ev.node {
+                    let _ = active.remove(k) catch { std.NotFound { .. } => 0u64 }
+                    break
+                }
+            }
+        }
+    }
+    edges
+}
+
+// --- P3: GrowTreePhase ---
+
+priv fn grow_at(mut sg: SporeGraph, tree: Vec<SporeTree>, ti: u64, mut overlaps_existed: bool) {
+    let r_idx = tree[ti].node
+    for child_ti in tree[ti].children {
+        let c_idx = tree[child_ti].node
+        let r_dx = sg.nodes[r_idx].v.x - sg.nodes[r_idx].orig_v.x
+        let r_dy = sg.nodes[r_idx].v.y - sg.nodes[r_idx].orig_v.y
+        node_translate(mut sg.nodes[c_idx], r_dx, r_dy)
+        let t = overlap_factor(sg.nodes[r_idx].rect, sg.nodes[c_idx].rect)
+        if t > 1.0 { overlaps_existed = true }
+        let target = elk.graph.Point {
+            x: sg.nodes[r_idx].v.x + (sg.nodes[c_idx].orig_v.x - sg.nodes[r_idx].orig_v.x) * t
+            y: sg.nodes[r_idx].v.y + (sg.nodes[c_idx].orig_v.y - sg.nodes[r_idx].orig_v.y) * t
+        }
+        node_set_center(mut sg.nodes[c_idx], target)
+        grow_at(mut sg, tree, child_ti, mut overlaps_existed)
+    }
+}
+
+// --- P3: DepthFirstCompaction (ShrinkTree) ---
+
+priv fn translate_subtree(mut sg: SporeGraph, tree: Vec<SporeTree>, ti: u64, cv: elk.graph.Point) {
+    node_translate(mut sg.nodes[tree[ti].node], cv.x, cv.y)
+    for child_ti in tree[ti].children {
+        translate_subtree(mut sg, tree, child_ti, cv)
+    }
+}
+
+priv fn min_underlap_with_subtree(sg: SporeGraph, tree: Vec<SporeTree>, r_rect: elk.graph.Rect, sub_ti: u64, cur_min: f64, cv: elk.graph.Point) -> f64 {
+    let min_u = cur_min
+    for child_ti in tree[sub_ti].children {
+        let c = sg.nodes[tree[child_ti].node].rect
+        if fuzzy_cmp(r_rect.x, c.x + c.width) <= 0
+            && fuzzy_cmp(c.x, r_rect.x + r_rect.width) <= 0
+            && fuzzy_cmp(r_rect.y, c.y + c.height) <= 0
+            && fuzzy_cmp(c.y, r_rect.y + r_rect.height) <= 0
+        {
+            if (fuzzy_cmp(c.x, r_rect.x + r_rect.width) == 0 && cv.x < 0.0)
+                || (fuzzy_cmp(c.x + c.width, r_rect.x) == 0 && cv.x > 0.0)
+                || (fuzzy_cmp(c.y, r_rect.y + r_rect.height) == 0 && cv.y < 0.0)
+                || (fuzzy_cmp(c.y + c.height, r_rect.y) == 0 && cv.y > 0.0)
+            {
+                min_u = 0.0
+                break
+            }
+        } else {
+            min_u = elk.util.java_min(min_u, rect_distance_along(r_rect, c, cv))
+        }
+        min_u = elk.util.java_min(min_u, min_underlap_with_subtree(sg, tree, r_rect, child_ti, min_u, cv))
+    }
+    min_u
+}
+
+priv fn get_min_underlap(sg: SporeGraph, tree: Vec<SporeTree>, cur_ti: u64, target_child_ti: u64, cur_min: f64, cv: elk.graph.Point) -> f64 {
+    let r_rect = sg.nodes[tree[cur_ti].node].rect
+    let min_u = elk.util.java_min(cur_min, min_underlap_with_subtree(sg, tree, r_rect, target_child_ti, cur_min, cv))
+    for c_ti in tree[cur_ti].children {
+        if c_ti != target_child_ti {
+            min_u = elk.util.java_min(min_u, get_min_underlap(sg, tree, c_ti, target_child_ti, min_u, cv))
+        }
+    }
+    min_u
+}
+
+priv fn compact_tree(mut sg: SporeGraph, tree: Vec<SporeTree>, ti: u64) {
+    for child_ti in tree[ti].children {
+        compact_tree(mut sg, tree, child_ti)
+    }
+    let parent_idx = tree[ti].node
+    for child_ti in tree[ti].children {
+        let child_idx = tree[child_ti].node
+        let cv = elk.graph.Point {
+            x: sg.nodes[parent_idx].v.x - sg.nodes[child_idx].v.x
+            y: sg.nodes[parent_idx].v.y - sg.nodes[child_idx].v.y
+        }
+        if sg.orthogonal {
+            let rt = sg.nodes[parent_idx].rect
+            let rc = sg.nodes[child_idx].rect
+            if cv.x.abs() >= cv.y.abs() {
+                cv.y = 0.0
+                if rc.y + rc.height > rt.y && rc.y < rt.y + rt.height {
+                    cv = scale_to_length(cv, elk.util.java_max(rt.x - (rc.x + rc.width), rc.x - (rt.x + rt.width)))
+                }
+            } else {
+                cv.x = 0.0
+                if rc.x + rc.width > rt.x && rc.x < rt.x + rt.width {
+                    cv = scale_to_length(cv, elk.util.java_max(rt.y - (rc.y + rc.height), rc.y - (rt.y + rt.height)))
+                }
+            }
+        } else {
+            cv = scale_to_length(cv, underlap_dist(sg.nodes[parent_idx].rect, sg.nodes[child_idx].rect))
+        }
+        let min_u = pt_len(cv)
+        min_u = get_min_underlap(sg, tree, 0, child_ti, min_u, cv)
+        cv = scale_to_length(cv, min_u)
+        translate_subtree(mut sg, tree, child_ti, cv)
+    }
+}
+
+// --- Apply positions back to ElkGraph ---
+
+priv fn apply_positions(mut g: elk.graph.Graph, parent: elk.graph.NodeId, sg: SporeGraph, pad: elk.options.Spacing) {
+    let min_x = std.f64.INFINITY
+    let min_y = std.f64.INFINITY
+    let max_x = std.f64.NEG_INFINITY
+    let max_y = std.f64.NEG_INFINITY
+    for n in sg.nodes {
+        g.nodes[n.elk_node.i].rect.x = n.rect.x
+        g.nodes[n.elk_node.i].rect.y = n.rect.y
+        let nr = g.nodes[n.elk_node.i].rect
+        min_x = elk.util.java_min(min_x, nr.x)
+        min_y = elk.util.java_min(min_y, nr.y)
+        max_x = elk.util.java_max(max_x, nr.x + nr.width)
+        max_y = elk.util.java_max(max_y, nr.y + nr.height)
+    }
+    elk.core.resize_node(mut g, parent, max_x - min_x + pad.left + pad.right, max_y - min_y + pad.top + pad.bottom, true, true)
+    let dx = -min_x + pad.left
+    let dy = -min_y + pad.top
+    for cid in g.nodes[parent.i].children.clone() {
+        g.nodes[cid.i].rect.x = g.nodes[cid.i].rect.x + dx
+        g.nodes[cid.i].rect.y = g.nodes[cid.i].rect.y + dy
+    }
+    for i in 0..g.edges.len() {
+        if g.edges[i].container != parent { continue }
+        for lid in g.edges[i].labels.clone() {
+            g.labels[lid.i].rect.x = g.labels[lid.i].rect.x + dx
+            g.labels[lid.i].rect.y = g.labels[lid.i].rect.y + dy
+        }
+        if g.edges[i].sources.is_empty() || g.edges[i].targets.is_empty() { continue }
+        let src = g.node_of(g.edges[i].sources[0])
+        let tgt = g.node_of(g.edges[i].targets[0])
+        let sr = g.nodes[src.i].rect
+        let tr = g.nodes[tgt.i].rect
+        let start = elk.graph.Point { x: sr.x + sr.width / 2.0, y: sr.y + sr.height / 2.0 }
+        let end = elk.graph.Point { x: tr.x + tr.width / 2.0, y: tr.y + tr.height / 2.0 }
+        let uv = clip_vector(elk.graph.Point { x: end.x - start.x, y: end.y - start.y }, sr.width, sr.height)
+        start = elk.graph.Point { x: start.x + uv.x, y: start.y + uv.y }
+        let vu = clip_vector(elk.graph.Point { x: start.x - end.x, y: start.y - end.y }, tr.width, tr.height)
+        end = elk.graph.Point { x: end.x + vu.x, y: end.y + vu.y }
+        if g.edges[i].sections.is_empty() {
+            let sec = elk.graph.Section.new()
+            sec.start = start
+            sec.end = end
+            g.edges[i].sections = [move sec]
+        } else {
+            g.edges[i].sections[0].start = start
+            g.edges[i].sections[0].end = end
+            g.edges[i].sections[0].bends = []
+            while g.edges[i].sections.len() > 1 {
+                let _ = g.edges[i].sections.pop() catch { std.NotFound { .. } => elk.graph.Section.new() }
+            }
+        }
+    }
+}
+
+priv fn default_padding_for(alg_id: str) -> elk.options.Spacing {
+    match alg_id {
+        "org.eclipse.elk.force" | "org.eclipse.elk.stress" => elk.options.Spacing { top: 50.0, right: 50.0, bottom: 50.0, left: 50.0 }
+        "org.eclipse.elk.mrtree" => elk.options.Spacing { top: 20.0, right: 20.0, bottom: 20.0, left: 20.0 }
+        "org.eclipse.elk.box" | "org.eclipse.elk.fixed" | "org.eclipse.elk.random" | "org.eclipse.elk.rectpacking" => elk.options.Spacing { top: 15.0, right: 15.0, bottom: 15.0, left: 15.0 }
+        "org.eclipse.elk.radial" | "org.eclipse.elk.disco" => elk.options.Spacing { top: 12.0, right: 12.0, bottom: 12.0, left: 12.0 }
+        _ => DEFAULT_PADDING
+    }
+}
+
+priv fn build_tree_for(sg: SporeGraph, t_edges: Vec<TEdge>) -> Vec<SporeTree> {
+    let root = sg.preferred_root ?? 0u64
+    let weights: Vec<f64> = []
+    for e in t_edges {
+        let c = edge_cost(sg, e, root)
+        weights.push(if sg.tree_strategy == TREE_MAX { -c } else { c })
+    }
+    create_spanning_tree(t_edges, weights, root, sg.nodes.len())
+}
+
+/// `org.eclipse.elk.sporeCompaction` (`ShrinkTreeLayoutProvider`).
+pub fn layout_compaction(mut g: elk.graph.Graph, registry: elk.options.Registry, parent: elk.graph.NodeId) fails { elk.Error } {
+    let has_pad = g.nodes[parent.i].props.has(elk.options.PADDING)
+    let eff_pad = g.nodes[parent.i].props.spacing(elk.options.PADDING, DEFAULT_PADDING)
+    if g.nodes[parent.i].props.has(elk.options.SPORE_UNDERLYING_ALGORITHM) {
+        let req = g.nodes[parent.i].props.text(elk.options.SPORE_UNDERLYING_ALGORITHM)
+        if !has_pad {
+            if registry.algorithm(req) is .Some(id) { eff_pad = default_padding_for(id) }
+        }
+        elk.core.run_algorithm_by_name(mut g, registry, parent, req)?
+    }
+    let props = g.nodes[parent.i].props
+    let cost_fn = if props.has(elk.options.SPORE_COST_FUNCTION) { props.ordinal(elk.options.SPORE_COST_FUNCTION) } else { COST_CIRCLE_UNDERLAP }
+    let tree_strat = if props.has(elk.options.SPORE_TREE_CONSTRUCTION) { props.ordinal(elk.options.SPORE_TREE_CONSTRUCTION) } else { TREE_MIN }
+    let root_sel = if props.has(elk.options.SPORE_ROOT_SELECTION) { props.ordinal(elk.options.SPORE_ROOT_SELECTION) } else { ROOT_CENTER_NODE }
+    let orthogonal = props.flag(elk.options.SPORE_COMPACTION_ORTHOGONAL)
+    let sg = import_spore_graph(g, parent, cost_fn, tree_strat, root_sel, orthogonal)
+    if sg.nodes.len() > 1 {
+        let pts = [n.orig_v for n in sg.nodes]
+        let t_edges = bowyer_watson(pts)
+        let tree = build_tree_for(sg, t_edges)
+        compact_tree(mut sg, tree, 0)
+    }
+    apply_positions(mut g, parent, sg, eff_pad)
+}
+
+/// `org.eclipse.elk.sporeOverlap` (`OverlapRemovalLayoutProvider`).
+pub fn layout_overlap(mut g: elk.graph.Graph, registry: elk.options.Registry, parent: elk.graph.NodeId) fails { elk.Error } {
+    let has_pad = g.nodes[parent.i].props.has(elk.options.PADDING)
+    let eff_pad = g.nodes[parent.i].props.spacing(elk.options.PADDING, DEFAULT_PADDING)
+    if g.nodes[parent.i].props.has(elk.options.SPORE_UNDERLYING_ALGORITHM) {
+        let req = g.nodes[parent.i].props.text(elk.options.SPORE_UNDERLYING_ALGORITHM)
+        if !has_pad {
+            if registry.algorithm(req) is .Some(id) { eff_pad = default_padding_for(id) }
+        }
+        elk.core.run_algorithm_by_name(mut g, registry, parent, req)?
+    }
+    let props = g.nodes[parent.i].props
+    let max_iters = props.int(elk.options.SPORE_OVERLAP_MAX_ITERATIONS, 64)
+    let run_scanline = if props.has(elk.options.SPORE_OVERLAP_RUN_SCANLINE) { props.flag(elk.options.SPORE_OVERLAP_RUN_SCANLINE) } else { true }
+    let sg = import_spore_graph(g, parent, COST_INVERTED_OVERLAP, TREE_MIN, ROOT_CENTER_NODE, false)
+    let overlaps_existed = true
+    let iter = 0i64
+    while iter < max_iters && overlaps_existed {
+        let t_edges: Vec<TEdge> = []
+        if run_scanline {
+            t_edges = scanline_overlap_edges(sg.nodes)?
+            if t_edges.is_empty() { break }
+        }
+        if sg.nodes.is_empty() { break }
+        let pts = [n.orig_v for n in sg.nodes]
+        let tri = bowyer_watson(pts)
+        add_unique_edges(mut t_edges, tri)
+        let tree = build_tree_for(sg, t_edges)
+        overlaps_existed = false
+        grow_at(mut sg, tree, 0, mut overlaps_existed)
+        update_spore_graph(mut sg)
+        iter += 1
+    }
+    apply_positions(mut g, parent, sg, eff_pad)
+}
