@@ -110,10 +110,19 @@ footer p { margin: 0; padding-top: 24px; border-top: 1px solid var(--line); }
 }
 @media (max-width: 560px) {
   .top, main, footer { padding-inline: 16px; }
-  .top nav { gap: 16px; }
+  .top nav { gap: 16px; white-space: nowrap; }
+  .name { white-space: nowrap; }
   .intro { padding-top: 20px; }
   .controls { display: grid; grid-template-columns: 1fr 1fr; }
-  select, input[type="range"] { width: 100%; }
+  input[type="range"] { width: 100%; }
+  /* iPhones zoom in on a control with smaller letters. */
+  select, textarea { font-size: 16px; }
+  select { width: 100%; }
   .gallery { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 360px) {
+  .top nav a[href="#use"] { display: none; }
+  .controls { gap: 12px; padding-inline: 12px; }
+  select { padding: 0 28px 0 10px; background-position: right 10px center; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
