@@ -8,7 +8,7 @@ Lee y escribe el mismo JSON que `elkjs`.
 | Parte | Estado |
 |---|---|
 | Grafo, JSON, opciones, motor recursivo | hecho |
-| `fixed`, `random`, `box`, `mrtree`, `radial` | hecho |
+| `fixed`, `random`, `box`, `mrtree`, `radial`, `force`, `stress` | hecho |
 | `layered` (el algoritmo por defecto), grafos planos | hecho |
 | `layered`: puertos, etiquetas de nodos, puertos y aristas, self loops | hecho |
 | `layered`: grafos anidados, con puertos que conectan hacia dentro o con `INCLUDE_CHILDREN` | hecho |
@@ -45,11 +45,12 @@ node compare.js 5000 1    # cantidad y semilla; exige build/elk al día
 ```
 
 `compare.js` genera grafos al azar, los calcula con `elkjs` 0.12.2 y con este port, y compara todos los campos.
-Por defecto prueba `fixed`, `random` y `box` (`BOX=1` prueba solo `box`). Para `mrtree` y `radial`:
+Por defecto prueba `fixed`, `random` y `box` (`BOX=1` prueba solo `box`). Para `mrtree`, `radial`, `force` y `stress`:
 
 ```sh
 GENERATOR=generate_mrtree.js node compare.js 1000 1  # COMPACTION=1, LABELS=1, NESTED=1, CYCLES=1
 GENERATOR=generate_radial.js node compare.js 1000 1  # COMPACT=1, WEDGE=1, OPT=1, LABELS=1, NESTED=1
+GENERATOR=generate_force.js node compare.js 1000 1   # STRESS=1, LABELS=1, BENDPOINTS=1, NESTED=1
 ```
 
 Para `layered`:
@@ -137,6 +138,10 @@ valores de una misma.
   `elkjs` queda en bucle infinito; este port devuelve `Error.InvalidGraph`. En árboles simétricos con
   `optimizationCriteria: EDGE_LENGTH`, empates exactos de longitud pueden elegir un ángulo simétrico por diferencias de
   1 ULP entre `libm` y V8 en `sin`/`cos`.
+- **`force` y `stress`:** en `EadesModel` con partículas exactamente en el borde `d = 0` (`1/d²` vs `100`), una
+  diferencia de 1 ULP en `Math.log` puede cambiar de rama. En `stress`, con aristas paralelas de distinta
+  `desiredEdgeLength`, la `PriorityQueue` de GWT corrompe el heap al relajar dos veces el mismo nodo; este port usa un
+  Dijkstra exacto.
 
 ## Diseño
 

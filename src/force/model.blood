@@ -1,0 +1,510 @@
+/// Data model, import/export, and `ComponentsProcessor` shared by `org.eclipse.elk.force` and `org.eclipse.elk.stress`.
+namespace elk.force
+
+priv const DEFAULT_PADDING: elk.options.Spacing = elk.options.Spacing { top: 50.0, right: 50.0, bottom: 50.0, left: 50.0 }
+priv const DEFAULT_ASPECT_RATIO: f64 = 1.600000023841858
+priv const INT_MAX_F64: f64 = 2147483647.0
+priv const INT_MIN_F64: f64 = -2147483648.0
+
+priv const MODEL_EADES: u64 = 0
+priv const MODEL_FR: u64 = 1
+
+priv const DIM_XY: u64 = 0
+priv const DIM_X: u64 = 1
+priv const DIM_Y: u64 = 2
+
+@derive(Copy, Eq) priv struct FNodeId { priv i: u64 }
+@derive(Copy, Eq) priv struct FEdgeId { priv i: u64 }
+@derive(Copy, Eq) priv struct FLabelId { priv i: u64 }
+@derive(Copy, Eq) priv struct FBendId { priv i: u64 }
+
+@derive(Copy, Eq) priv enum Particle {
+    Node { id: FNodeId }
+    Label { id: FLabelId }
+    Bend { id: FBendId }
+}
+
+priv struct ForceSettings {
+    priv padding: elk.options.Spacing
+    priv spacing_node_node: f64
+    priv aspect_ratio: f64
+    priv random_seed: i64
+    priv separate_components: bool
+    priv interactive: bool
+    priv model: u64
+    priv iterations: i64
+    priv temperature: f64
+    priv repulsion: f64
+    priv fixed_graph_size: bool
+    priv omit_micro_layout: bool
+}
+
+priv fn read_force_settings(props: elk.options.Props) -> ForceSettings {
+    let sep = if props.has(elk.options.SEPARATE_CONNECTED_COMPONENTS) {
+        props.flag(elk.options.SEPARATE_CONNECTED_COMPONENTS)
+    } else {
+        true
+    }
+    let model = if props.has(elk.options.FORCE_MODEL) {
+        props.ordinal(elk.options.FORCE_MODEL)
+    } else {
+        MODEL_FR
+    }
+    ForceSettings {
+        padding: props.spacing(elk.options.PADDING, DEFAULT_PADDING)
+        spacing_node_node: props.double(elk.options.SPACING_NODE_NODE, 80.0)
+        aspect_ratio: props.double(elk.options.ASPECT_RATIO, DEFAULT_ASPECT_RATIO)
+        random_seed: props.int(elk.options.RANDOM_SEED, 1)
+        separate_components: sep
+        interactive: props.flag(elk.options.INTERACTIVE)
+        model
+        iterations: props.int(elk.options.FORCE_ITERATIONS, 300)
+        temperature: props.double(elk.options.FORCE_TEMPERATURE, 0.001)
+        repulsion: props.double(elk.options.FORCE_REPULSION, 5.0)
+        fixed_graph_size: props.flag(elk.options.FIXED_GRAPH_SIZE)
+        omit_micro_layout: props.flag(elk.options.OMIT_NODE_MICRO_LAYOUT)
+    }
+}
+
+priv struct StressSettings {
+    priv interactive: bool
+    priv omit_micro_layout: bool
+    priv dimension: u64
+    priv epsilon: f64
+    priv iteration_limit: i64
+    priv desired_edge_length: f64
+    priv force: ForceSettings
+}
+
+priv fn read_stress_settings(props: elk.options.Props) -> StressSettings {
+    StressSettings {
+        interactive: props.flag(elk.options.INTERACTIVE)
+        omit_micro_layout: props.flag(elk.options.OMIT_NODE_MICRO_LAYOUT)
+        dimension: props.ordinal(elk.options.STRESS_DIMENSION)
+        epsilon: props.double(elk.options.STRESS_EPSILON, 0.001)
+        iteration_limit: props.int(elk.options.STRESS_ITERATION_LIMIT, 2147483647)
+        desired_edge_length: props.double(elk.options.STRESS_DESIRED_EDGE_LENGTH, 100.0)
+        force: read_force_settings(props)
+    }
+}
+
+priv struct FNode {
+    priv id: u64
+    priv origin: elk.graph.NodeId
+    priv pos: elk.graph.Point
+    priv size: elk.graph.Point
+    priv disp: elk.graph.Point
+    priv priority: i64
+    priv stress_fixed: bool
+}
+
+priv struct FEdge {
+    priv origin: elk.graph.EdgeId
+    priv source: FNodeId
+    priv target: FNodeId
+    priv labels: Vec<FLabelId>
+    priv bendpoints: Vec<FBendId>
+    priv priority: i64
+    priv repulsive_power: i64
+    priv spacing_edge_label: f64
+    priv desired_edge_length: Option<f64>
+}
+
+priv struct FLabel {
+    priv origin: elk.graph.LabelId
+    priv edge: FEdgeId
+    priv pos: elk.graph.Point
+    priv size: elk.graph.Point
+    priv disp: elk.graph.Point
+    priv inline_label: bool
+    priv priority: i64
+}
+
+priv struct FBend {
+    priv edge: FEdgeId
+    priv pos: elk.graph.Point
+    priv size: elk.graph.Point
+    priv disp: elk.graph.Point
+    priv priority: i64
+}
+
+priv struct FGraph {
+    priv nodes: Vec<FNodeId>
+    priv edges: Vec<FEdgeId>
+    priv labels: Vec<FLabelId>
+    priv bendpoints: Vec<FBendId>
+    priv priority: i64
+    priv bb_upleft: elk.graph.Point
+    priv bb_lowright: elk.graph.Point
+}
+
+priv fn new_fgraph() -> FGraph {
+    FGraph {
+        nodes: [], edges: [], labels: [], bendpoints: []
+        priority: 1
+        bb_upleft: elk.graph.Point {}, bb_lowright: elk.graph.Point {}
+    }
+}
+
+priv struct FArena {
+    priv nodes: Vec<FNode>
+    priv edges: Vec<FEdge>
+    priv labels: Vec<FLabel>
+    priv bendpoints: Vec<FBend>
+}
+
+priv fn new_farena() -> FArena { FArena { nodes: [], edges: [], labels: [], bendpoints: [] } }
+
+priv fn clip_vector(v: elk.graph.Point, width: f64, height: f64) -> elk.graph.Point {
+    let wh = width / 2.0
+    let hh = height / 2.0
+    let absx = v.x.abs()
+    let absy = v.y.abs()
+    let xscale = 1.0
+    let yscale = 1.0
+    if absx > wh { xscale = wh / absx }
+    if absy > hh { yscale = hh / absy }
+    let scale = elk.util.java_min(xscale, yscale)
+    elk.graph.Point { x: v.x * scale, y: v.y * scale }
+}
+
+priv fn vec_len(v: elk.graph.Point) -> f64 { (v.x * v.x + v.y * v.y).sqrt() }
+
+priv fn source_point(a: FArena, eid: FEdgeId) -> elk.graph.Point {
+    let s = a.nodes[a.edges[eid.i].source.i]
+    let t = a.nodes[a.edges[eid.i].target.i]
+    let v = clip_vector(elk.graph.Point { x: t.pos.x - s.pos.x, y: t.pos.y - s.pos.y }, s.size.x, s.size.y)
+    elk.graph.Point { x: v.x + s.pos.x, y: v.y + s.pos.y }
+}
+
+priv fn target_point(a: FArena, eid: FEdgeId) -> elk.graph.Point {
+    let s = a.nodes[a.edges[eid.i].source.i]
+    let t = a.nodes[a.edges[eid.i].target.i]
+    let v = clip_vector(elk.graph.Point { x: s.pos.x - t.pos.x, y: s.pos.y - t.pos.y }, t.size.x, t.size.y)
+    elk.graph.Point { x: v.x + t.pos.x, y: v.y + t.pos.y }
+}
+
+/// `FLabel.refreshPosition`.
+priv fn refresh_label(mut a: FArena, lid: FLabelId) {
+    let eid = a.labels[lid.i].edge
+    let src = a.nodes[a.edges[eid.i].source.i].pos
+    let tgt = a.nodes[a.edges[eid.i].target.i].pos
+    let sz = a.labels[lid.i].size
+    if a.labels[lid.i].inline_label {
+        let sx = (tgt.x - src.x) * 0.5
+        let sy = (tgt.y - src.y) * 0.5
+        a.labels[lid.i].pos = elk.graph.Point { x: src.x + sx - sz.x * 0.5, y: src.y + sy - sz.y * 0.5 }
+    } else {
+        let sp = a.edges[eid.i].spacing_edge_label
+        let px = 0.0
+        let py = 0.0
+        if src.x >= tgt.x {
+            if src.y >= tgt.y {
+                px = tgt.x + (src.x - tgt.x) / 2.0 + sp
+                py = tgt.y + (src.y - tgt.y) / 2.0 - sp - sz.y
+            } else {
+                px = tgt.x + (src.x - tgt.x) / 2.0 + sp
+                py = src.y + (tgt.y - src.y) / 2.0 + sp
+            }
+        } else {
+            if src.y >= tgt.y {
+                px = src.x + (tgt.x - src.x) / 2.0 + sp
+                py = tgt.y + (src.y - tgt.y) / 2.0 + sp
+            } else {
+                px = src.x + (tgt.x - src.x) / 2.0 + sp
+                py = src.y + (tgt.y - src.y) / 2.0 - sp - sz.y
+            }
+        }
+        a.labels[lid.i].pos = elk.graph.Point { x: px, y: py }
+    }
+}
+
+/// `FEdge.distributeBendpoints`.
+priv fn distribute_bendpoints(mut a: FArena, eid: FEdgeId) {
+    let count = a.edges[eid.i].bendpoints.len()
+    if count == 0 { return }
+    let sp = a.nodes[a.edges[eid.i].source.i].pos
+    let tp = a.nodes[a.edges[eid.i].target.i].pos
+    let factor = 1.0 / (count + 1).to_f64()
+    let inc_x = (tp.x - sp.x) * factor
+    let inc_y = (tp.y - sp.y) * factor
+    let px = sp.x
+    let py = sp.y
+    for bid in a.edges[eid.i].bendpoints.clone() {
+        a.bendpoints[bid.i].pos = elk.graph.Point { x: px + inc_x, y: py + inc_y }
+        px += inc_x
+        py += inc_y
+    }
+}
+
+/// `ElkGraphImporter.importGraph`: imports `parent`'s children, internal edges, and edge labels into `FGraph`.
+priv fn import_graph(mut a: FArena, g: elk.graph.Graph, parent: elk.graph.NodeId) -> FGraph fails { elk.Error } {
+    let fg = new_fgraph()
+    let elem_map: Vec<Option<FNodeId>> = Vec.filled(g.nodes.len(), .None)
+    let idx = 0u64
+    for child in g.nodes[parent.i].children {
+        let kn = g.nodes[child.i]
+        let fid = FNodeId { i: a.nodes.len() }
+        a.nodes.push(FNode {
+            id: idx, origin: child
+            pos: elk.graph.Point { x: kn.rect.x + kn.rect.width / 2.0, y: kn.rect.y + kn.rect.height / 2.0 }
+            size: elk.graph.Point { x: elk.util.java_max(kn.rect.width, 1.0), y: elk.util.java_max(kn.rect.height, 1.0) }
+            disp: elk.graph.Point {}
+            priority: kn.props.int(elk.options.PRIORITY, 1)
+            stress_fixed: kn.props.flag(elk.options.STRESS_FIXED)
+        })
+        idx += 1
+        fg.nodes.push(fid)
+        elem_map[child.i] = .Some(fid)
+    }
+    for child in g.nodes[parent.i].children {
+        let outgoing: Vec<elk.graph.EdgeId> = []
+        for e in g.nodes[child.i].outgoing { outgoing.push(e) }
+        for p in g.nodes[child.i].ports {
+            for e in g.ports[p.i].outgoing { outgoing.push(e) }
+        }
+        for eid in outgoing {
+            let ke = g.edges[eid.i]
+            if ke.sources.len() > 1 || ke.targets.len() > 1 {
+                fail elk.Error.InvalidGraph("Graph must not contain hyperedges.")
+            }
+            if ke.sources.is_empty() || ke.targets.is_empty() { continue }
+            let src_node = g.node_of(ke.sources[0])
+            let tgt_node = g.node_of(ke.targets[0])
+            if g.nodes[src_node.i].parent != g.nodes[tgt_node.i].parent { continue }
+            if child == tgt_node { continue }
+            if elem_map[child.i] is .Some(src_fid) {
+                if elem_map[tgt_node.i] is .Some(tgt_fid) {
+                    let feid = FEdgeId { i: a.edges.len() }
+                    let del: Option<f64> = if ke.props.has(elk.options.STRESS_DESIRED_EDGE_LENGTH) {
+                        .Some(ke.props.double(elk.options.STRESS_DESIRED_EDGE_LENGTH, 100.0))
+                    } else {
+                        .None
+                    }
+                    a.edges.push(FEdge {
+                        origin: eid, source: src_fid, target: tgt_fid
+                        labels: [], bendpoints: []
+                        priority: ke.props.int(elk.options.PRIORITY, 1)
+                        repulsive_power: ke.props.int(elk.options.FORCE_REPULSIVE_POWER, 0)
+                        spacing_edge_label: ke.props.double(elk.options.SPACING_EDGE_LABEL, 5.0)
+                        desired_edge_length: del
+                    })
+                    fg.edges.push(feid)
+                    for klid in ke.labels {
+                        let kl = g.labels[klid.i]
+                        let flid = FLabelId { i: a.labels.len() }
+                        a.labels.push(FLabel {
+                            origin: klid, edge: feid
+                            pos: elk.graph.Point {}
+                            size: elk.graph.Point { x: elk.util.java_max(kl.rect.width, 1.0), y: elk.util.java_max(kl.rect.height, 1.0) }
+                            disp: elk.graph.Point {}
+                            inline_label: kl.props.flag(elk.options.EDGE_LABELS_INLINE)
+                            priority: kl.props.int(elk.options.PRIORITY, 1)
+                        })
+                        a.edges[feid.i].labels.push(flid)
+                        refresh_label(mut a, flid)
+                        fg.labels.push(flid)
+                    }
+                }
+            }
+        }
+    }
+    fg
+}
+
+/// `ComponentsProcessor.split`: splits `fg` into connected components if `separate_components` is true.
+priv fn split_components(mut a: FArena, move fg: FGraph, settings: ForceSettings) -> Vec<FGraph> {
+    if !settings.separate_components { return [move fg] }
+    let n = fg.nodes.len()
+    let incidence: Vec<Vec<FEdgeId>> = []
+    for _ in 0..n { incidence.push([]) }
+    for eid in fg.edges {
+        let s = a.nodes[a.edges[eid.i].source.i].id
+        let t = a.nodes[a.edges[eid.i].target.i].id
+        incidence[s].push(eid)
+        incidence[t].push(eid)
+    }
+    let visited = Vec.filled(n, false)
+    let components: Vec<FGraph> = []
+    for nid in fg.nodes {
+        if !visited[a.nodes[nid.i].id] {
+            let comp = new_fgraph()
+            dfs_component(a, nid, .None, incidence, mut visited, mut comp)
+            components.push(move comp)
+        }
+    }
+    if components.len() > 1 {
+        for c in 0..components.len() {
+            let id = 0u64
+            for nid in components[c].nodes {
+                a.nodes[nid.i].id = id
+                id += 1
+            }
+        }
+    }
+    components
+}
+
+priv fn dfs_component(
+    a: FArena,
+    node: FNodeId,
+    last: Option<FNodeId>,
+    incidence: Vec<Vec<FEdgeId>>,
+    mut visited: Vec<bool>,
+    mut comp: FGraph,
+) {
+    let id = a.nodes[node.i].id
+    if visited[id] { return }
+    visited[id] = true
+    comp.nodes.push(node)
+    for eid in incidence[id] {
+        let s = a.edges[eid.i].source
+        let t = a.edges[eid.i].target
+        if last is .Some(l) {
+            if t == l || s == l { continue }
+        }
+        if s != node { dfs_component(a, s, .Some(node), incidence, mut visited, mut comp) }
+        if t != node { dfs_component(a, t, .Some(node), incidence, mut visited, mut comp) }
+        comp.edges.push(eid)
+        for lid in a.edges[eid.i].labels { comp.labels.push(lid) }
+    }
+}
+
+priv fn move_graph(mut a: FArena, mut dest: FGraph, src: FGraph, offset_x: f64, offset_y: f64) {
+    let dx = offset_x - src.bb_upleft.x
+    let dy = offset_y - src.bb_upleft.y
+    for nid in src.nodes {
+        a.nodes[nid.i].pos.x = a.nodes[nid.i].pos.x + dx
+        a.nodes[nid.i].pos.y = a.nodes[nid.i].pos.y + dy
+        dest.nodes.push(nid)
+    }
+    for eid in src.edges {
+        for bid in a.edges[eid.i].bendpoints {
+            a.bendpoints[bid.i].pos.x = a.bendpoints[bid.i].pos.x + dx
+            a.bendpoints[bid.i].pos.y = a.bendpoints[bid.i].pos.y + dy
+        }
+        dest.edges.push(eid)
+    }
+    for lid in src.labels {
+        a.labels[lid.i].pos.x = a.labels[lid.i].pos.x + dx
+        a.labels[lid.i].pos.y = a.labels[lid.i].pos.y + dy
+        dest.labels.push(lid)
+    }
+}
+
+/// `ComponentsProcessor.recombine`: packs components into rows by priority desc, area asc.
+priv fn recombine_components(mut a: FArena, mut components: Vec<FGraph>, settings: ForceSettings) -> FGraph {
+    if components.is_empty() { return new_fgraph() }
+    if components.len() == 1 { return components[0].clone() }
+    for c in 0..components.len() {
+        let prio = 0i64
+        let minx = INT_MAX_F64
+        let miny = INT_MAX_F64
+        let maxx = INT_MIN_F64
+        let maxy = INT_MIN_F64
+        for nid in components[c].nodes {
+            let n = a.nodes[nid.i]
+            prio += n.priority
+            minx = elk.util.java_min(minx, n.pos.x - n.size.x / 2.0)
+            miny = elk.util.java_min(miny, n.pos.y - n.size.y / 2.0)
+            maxx = elk.util.java_max(maxx, n.pos.x + n.size.x / 2.0)
+            maxy = elk.util.java_max(maxy, n.pos.y + n.size.y / 2.0)
+        }
+        components[c].priority = prio
+        components[c].bb_upleft = elk.graph.Point { x: minx, y: miny }
+        components[c].bb_lowright = elk.graph.Point { x: maxx, y: maxy }
+    }
+    let order = elk.util.java_order(components.len(), { i, j =>
+        let p = components[j].priority - components[i].priority
+        if p < 0 { return .Less }
+        if p > 0 { return .Greater }
+        let s1x = components[i].bb_lowright.x - components[i].bb_upleft.x
+        let s1y = components[i].bb_lowright.y - components[i].bb_upleft.y
+        let s2x = components[j].bb_lowright.x - components[j].bb_upleft.x
+        let s2y = components[j].bb_lowright.y - components[j].bb_upleft.y
+        elk.util.java_compare(s1x * s1y, s2x * s2y)
+    })
+    let result = new_fgraph()
+    let max_row_width = 0.0
+    let total_area = 0.0
+    for idx in order {
+        let sx = components[idx].bb_lowright.x - components[idx].bb_upleft.x
+        let sy = components[idx].bb_lowright.y - components[idx].bb_upleft.y
+        max_row_width = elk.util.java_max(max_row_width, sx)
+        total_area += sx * sy
+    }
+    max_row_width = elk.util.java_max(max_row_width, total_area.sqrt() * settings.aspect_ratio)
+    let spacing = settings.spacing_node_node
+    let xpos = 0.0
+    let ypos = 0.0
+    let highest_box = 0.0
+    for idx in order {
+        let sx = components[idx].bb_lowright.x - components[idx].bb_upleft.x
+        let sy = components[idx].bb_lowright.y - components[idx].bb_upleft.y
+        if xpos + sx > max_row_width {
+            xpos = 0.0
+            ypos += highest_box + spacing
+            highest_box = 0.0
+        }
+        move_graph(mut a, mut result, components[idx], xpos, ypos)
+        highest_box = elk.util.java_max(highest_box, sy)
+        xpos += sx + spacing
+    }
+    result
+}
+
+/// `ElkGraphImporter.applyLayout`: writes positions, edge sections, edge labels, and parent size back to `Graph`.
+priv fn apply_layout(a: FArena, fg: FGraph, mut g: elk.graph.Graph, parent: elk.graph.NodeId, settings: ForceSettings) {
+    let min_x = INT_MAX_F64
+    let min_y = INT_MAX_F64
+    let max_x = INT_MIN_F64
+    let max_y = INT_MIN_F64
+    for nid in fg.nodes {
+        let n = a.nodes[nid.i]
+        min_x = elk.util.java_min(min_x, n.pos.x - n.size.x / 2.0)
+        min_y = elk.util.java_min(min_y, n.pos.y - n.size.y / 2.0)
+        max_x = elk.util.java_max(max_x, n.pos.x + n.size.x / 2.0)
+        max_y = elk.util.java_max(max_y, n.pos.y + n.size.y / 2.0)
+    }
+    for bid in fg.bendpoints {
+        let b = a.bendpoints[bid.i]
+        min_x = elk.util.java_min(min_x, b.pos.x - b.size.x / 2.0)
+        min_y = elk.util.java_min(min_y, b.pos.y - b.size.y / 2.0)
+        max_x = elk.util.java_max(max_x, b.pos.x + b.size.x / 2.0)
+        max_y = elk.util.java_max(max_y, b.pos.y + b.size.y / 2.0)
+    }
+    let pad = settings.padding
+    let off_x = pad.left - min_x
+    let off_y = pad.top - min_y
+    for nid in fg.nodes {
+        let fn_node = a.nodes[nid.i]
+        let knid = fn_node.origin
+        g.nodes[knid.i].rect.x = fn_node.pos.x + off_x - g.nodes[knid.i].rect.width / 2.0
+        g.nodes[knid.i].rect.y = fn_node.pos.y + off_y - g.nodes[knid.i].rect.height / 2.0
+    }
+    for eid in fg.edges {
+        let fe = a.edges[eid.i]
+        let sp = source_point(a, eid)
+        let tp = target_point(a, eid)
+        let sec = elk.graph.Section.new()
+        sec.start = elk.graph.Point { x: sp.x + off_x, y: sp.y + off_y }
+        sec.end = elk.graph.Point { x: tp.x + off_x, y: tp.y + off_y }
+        for bid in fe.bendpoints {
+            let bp = a.bendpoints[bid.i].pos
+            sec.bends.push(elk.graph.Point { x: bp.x + off_x, y: bp.y + off_y })
+        }
+        g.edges[fe.origin.i].sections = [move sec]
+    }
+    for lid in fg.labels {
+        let fl = a.labels[lid.i]
+        g.labels[fl.origin.i].rect.x = fl.pos.x + off_x
+        g.labels[fl.origin.i].rect.y = fl.pos.y + off_y
+    }
+    let width = max_x - min_x + (pad.left + pad.right)
+    let height = max_y - min_y + (pad.top + pad.bottom)
+    if !settings.fixed_graph_size {
+        elk.core.resize_node(mut g, parent, width, height, false, true)
+    }
+    g.nodes[parent.i].props.set(elk.options.CHILD_AREA_WIDTH, elk.options.Value.Double(width - (pad.left + pad.right)))
+    g.nodes[parent.i].props.set(elk.options.CHILD_AREA_HEIGHT, elk.options.Value.Double(height - (pad.top + pad.bottom)))
+}

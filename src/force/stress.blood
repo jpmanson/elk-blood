@@ -1,0 +1,182 @@
+/// `StressMajorization` and entry points for `org.eclipse.elk.force` and `org.eclipse.elk.stress`.
+namespace elk.force
+
+priv fn dist_pts(p1: elk.graph.Point, p2: elk.graph.Point) -> f64 {
+    let dx = p1.x - p2.x
+    let dy = p1.y - p2.y
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// Dijkstra shortest paths from `source_idx` on undirected `connected_edges`.
+priv fn dijkstra(
+    a: FArena,
+    node_by_id: Vec<FNodeId>,
+    connected_edges: Vec<Vec<FEdgeId>>,
+    source_idx: u64,
+    default_edge_len: f64,
+) -> Vec<f64> {
+    let n = node_by_id.len()
+    let dist = Vec.filled(n, INT_MAX_F64)
+    let mark = Vec.filled(n, false)
+    dist[source_idx] = 0.0
+    for _ in 0..n {
+        let u: Option<u64> = .None
+        let best_d = 0.0
+        for i in 0..n {
+            if !mark[i] {
+                if u.is_none() || elk.util.java_compare(dist[i], best_d) == .Less {
+                    u = .Some(i)
+                    best_d = dist[i]
+                }
+            }
+        }
+        let .Some(ui) = u else { break }
+        mark[ui] = true
+        let unode = node_by_id[ui]
+        for eid in connected_edges[ui] {
+            let e = a.edges[eid.i]
+            let vnode = if e.source == unode { e.target } else { e.source }
+            let vi = a.nodes[vnode.i].id
+            if mark[vi] { continue }
+            let el = e.desired_edge_length ?? default_edge_len
+            let d = dist[ui] + el
+            if d < dist[vi] { dist[vi] = d }
+        }
+    }
+    dist
+}
+
+priv fn compute_stress(a: FArena, comp: FGraph, apsp: Vec<f64>, w: Vec<f64>, n: u64) -> f64 {
+    let stress = 0.0
+    for i in 0..n {
+        let u = comp.nodes[i]
+        let ui = a.nodes[u.i].id
+        for j in (i + 1)..n {
+            let v = comp.nodes[j]
+            let vi = a.nodes[v.i].id
+            let euc = dist_pts(a.nodes[u.i].pos, a.nodes[v.i].pos)
+            let diff = euc - apsp[ui * n + vi]
+            stress += w[ui * n + vi] * diff * diff
+        }
+    }
+    stress
+}
+
+priv fn compute_new_position(
+    a: FArena,
+    comp: FGraph,
+    u: FNodeId,
+    apsp: Vec<f64>,
+    w: Vec<f64>,
+    n: u64,
+    dim: u64,
+) -> elk.graph.Point {
+    let ui = a.nodes[u.i].id
+    let up = a.nodes[u.i].pos
+    let weight_sum = 0.0
+    let x_disp = 0.0
+    let y_disp = 0.0
+    for v in comp.nodes {
+        if u == v { continue }
+        let vi = a.nodes[v.i].id
+        let vp = a.nodes[v.i].pos
+        let wij = w[ui * n + vi]
+        weight_sum += wij
+        let euc = dist_pts(up, vp)
+        if euc > 0.0 && dim != DIM_Y {
+            x_disp += wij * (vp.x + apsp[ui * n + vi] * (up.x - vp.x) / euc)
+        }
+        if euc > 0.0 && dim != DIM_X {
+            y_disp += wij * (vp.y + apsp[ui * n + vi] * (up.y - vp.y) / euc)
+        }
+    }
+    if dim == DIM_X {
+        elk.graph.Point { x: x_disp / weight_sum, y: up.y }
+    } else if dim == DIM_Y {
+        elk.graph.Point { x: up.x, y: y_disp / weight_sum }
+    } else {
+        elk.graph.Point { x: x_disp / weight_sum, y: y_disp / weight_sum }
+    }
+}
+
+/// Runs `StressMajorization` on a single connected component `comp`.
+priv fn layout_component_stress(mut a: FArena, comp: FGraph, settings: StressSettings) {
+    let n = comp.nodes.len()
+    if n <= 1 { return }
+    let connected_edges: Vec<Vec<FEdgeId>> = []
+    for _ in 0..n { connected_edges.push([]) }
+    for eid in comp.edges {
+        let si = a.nodes[a.edges[eid.i].source.i].id
+        let ti = a.nodes[a.edges[eid.i].target.i].id
+        connected_edges[si].push(eid)
+        connected_edges[ti].push(eid)
+    }
+    let node_by_id = Vec.filled(n, comp.nodes[0])
+    for nid in comp.nodes { node_by_id[a.nodes[nid.i].id] = nid }
+    let apsp = Vec.filled(n * n, 0.0f64)
+    for idx in 0..n {
+        let ui = a.nodes[comp.nodes[idx].i].id
+        let d = dijkstra(a, node_by_id, connected_edges, ui, settings.desired_edge_length)
+        for j in 0..n { apsp[ui * n + j] = d[j] }
+    }
+    let w = Vec.filled(n * n, 0.0f64)
+    for i in 0..n {
+        for j in 0..n {
+            let dij = apsp[i * n + j]
+            w[i * n + j] = 1.0 / (dij * dij)
+        }
+    }
+    let count = 0i64
+    let prev_stress = compute_stress(a, comp, apsp, w, n)
+    let cur_stress = std.f64.INFINITY
+    loop {
+        if count > 0 { prev_stress = cur_stress }
+        for u in comp.nodes {
+            if a.nodes[u.i].stress_fixed { continue }
+            let np = compute_new_position(a, comp, u, apsp, w, n, settings.dimension)
+            a.nodes[u.i].pos = np
+        }
+        cur_stress = compute_stress(a, comp, apsp, w, n)
+        let done = prev_stress == 0.0 || (prev_stress - cur_stress) / prev_stress < settings.epsilon || count >= settings.iteration_limit
+        count += 1
+        if done { break }
+    }
+    for lid in comp.labels { refresh_label(mut a, lid) }
+}
+
+/// `ForceLayoutProvider.layout`: lays out `parent`'s children with ELK Force (Eades or Fruchterman-Reingold).
+pub fn layout_force(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Error } {
+    let settings = read_force_settings(g.nodes[parent.i].props)
+    if !settings.omit_micro_layout {
+        elk.core.node_micro_layout(mut g, parent)?
+    }
+    let arena = new_farena()
+    let fg = import_graph(mut arena, g, parent)?
+    let rng = elk.util.Random.new(settings.random_seed)
+    let components = split_components(mut arena, move fg, settings)
+    for k in 0..components.len() {
+        layout_component_force(mut arena, mut components[k], settings, mut rng)
+    }
+    let packed = recombine_components(mut arena, mut components, settings)
+    apply_layout(arena, packed, mut g, parent, settings)
+}
+
+/// `StressLayoutProvider.layout`: lays out `parent`'s children using Stress Majorization.
+pub fn layout_stress(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Error } {
+    let settings = read_stress_settings(g.nodes[parent.i].props)
+    if settings.interactive {
+        if !settings.omit_micro_layout {
+            elk.core.node_micro_layout(mut g, parent)?
+        }
+    } else {
+        layout_force(mut g, parent)?
+    }
+    let arena = new_farena()
+    let fg = import_graph(mut arena, g, parent)?
+    let components = split_components(mut arena, move fg, settings.force)
+    for k in 0..components.len() {
+        layout_component_stress(mut arena, components[k], settings)
+    }
+    let packed = recombine_components(mut arena, mut components, settings.force)
+    apply_layout(arena, packed, mut g, parent, settings.force)
+}

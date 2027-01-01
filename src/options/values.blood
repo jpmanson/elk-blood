@@ -50,6 +50,8 @@ priv fn enum_names(id: str) -> Option<Vec<str>> {
         "org.eclipse.elk.radial.sorter" => .Some("NONE POLAR_COORDINATE ID".split(" "))
         "org.eclipse.elk.radial.wedgeCriteria" => .Some("LEAF_NUMBER NODE_SIZE".split(" "))
         "org.eclipse.elk.radial.optimizationCriteria" => .Some("NONE EDGE_LENGTH EDGE_LENGTH_BY_POSITION CROSSING_MINIMIZATION_BY_POSITION".split(" "))
+        "org.eclipse.elk.force.model" => .Some("EADES FRUCHTERMAN_REINGOLD".split(" "))
+        "org.eclipse.elk.stress.dimension" => .Some("XY X Y".split(" "))
         "org.eclipse.elk.contentAlignment" => .Some("V_TOP V_CENTER V_BOTTOM H_LEFT H_CENTER H_RIGHT".split(" "))
         "org.eclipse.elk.topdown.nodeType" => .Some("PARALLEL_NODE HIERARCHICAL_NODE ROOT_NODE".split(" "))
         "org.eclipse.elk.layered.directionCongruency" => .Some("READING_DIRECTION ROTATION".split(" "))

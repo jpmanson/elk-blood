@@ -1,0 +1,236 @@
+/// Force models (`EadesModel` and `FruchtermanReingoldModel`) for `org.eclipse.elk.force`.
+namespace elk.force
+
+priv fn particle_pos(a: FArena, p: Particle) -> elk.graph.Point {
+    match p {
+        .Node(id) => a.nodes[id.i].pos
+        .Label(id) => a.labels[id.i].pos
+        .Bend(id) => a.bendpoints[id.i].pos
+    }
+}
+
+priv fn set_particle_pos(mut a: FArena, p: Particle, pt: elk.graph.Point) {
+    match p {
+        .Node(id) => { a.nodes[id.i].pos = pt }
+        .Label(id) => { a.labels[id.i].pos = pt }
+        .Bend(id) => { a.bendpoints[id.i].pos = pt }
+    }
+}
+
+priv fn particle_size(a: FArena, p: Particle) -> elk.graph.Point {
+    match p {
+        .Node(id) => a.nodes[id.i].size
+        .Label(id) => a.labels[id.i].size
+        .Bend(id) => a.bendpoints[id.i].size
+    }
+}
+
+priv fn particle_priority(a: FArena, p: Particle) -> i64 {
+    match p {
+        .Node(id) => a.nodes[id.i].priority
+        .Label(id) => a.labels[id.i].priority
+        .Bend(id) => a.bendpoints[id.i].priority
+    }
+}
+
+priv fn add_particle_disp(mut a: FArena, p: Particle, d: elk.graph.Point) {
+    match p {
+        .Node(id) => { a.nodes[id.i].disp.x = a.nodes[id.i].disp.x + d.x; a.nodes[id.i].disp.y = a.nodes[id.i].disp.y + d.y }
+        .Label(id) => { a.labels[id.i].disp.x = a.labels[id.i].disp.x + d.x; a.labels[id.i].disp.y = a.labels[id.i].disp.y + d.y }
+        .Bend(id) => { a.bendpoints[id.i].disp.x = a.bendpoints[id.i].disp.x + d.x; a.bendpoints[id.i].disp.y = a.bendpoints[id.i].disp.y + d.y }
+    }
+}
+
+priv fn apply_and_clear_disp(mut a: FArena, p: Particle, bound: f64) {
+    let d = match p {
+        .Node(id) => a.nodes[id.i].disp
+        .Label(id) => a.labels[id.i].disp
+        .Bend(id) => a.bendpoints[id.i].disp
+    }
+    if d.x < -bound { d.x = -bound } else if d.x > bound { d.x = bound }
+    if d.y < -bound { d.y = -bound } else if d.y > bound { d.y = bound }
+    match p {
+        .Node(id) => {
+            a.nodes[id.i].pos.x = a.nodes[id.i].pos.x + d.x
+            a.nodes[id.i].pos.y = a.nodes[id.i].pos.y + d.y
+            a.nodes[id.i].disp = elk.graph.Point {}
+        }
+        .Label(id) => {
+            a.labels[id.i].pos.x = a.labels[id.i].pos.x + d.x
+            a.labels[id.i].pos.y = a.labels[id.i].pos.y + d.y
+            a.labels[id.i].disp = elk.graph.Point {}
+        }
+        .Bend(id) => {
+            a.bendpoints[id.i].pos.x = a.bendpoints[id.i].pos.x + d.x
+            a.bendpoints[id.i].pos.y = a.bendpoints[id.i].pos.y + d.y
+            a.bendpoints[id.i].disp = elk.graph.Point {}
+        }
+    }
+}
+
+/// `AbstractForceModel.avoidSamePosition`.
+priv fn avoid_same_position(mut a: FArena, mut rng: elk.util.Random, u: Particle, v: Particle) {
+    let iters = 0u64
+    loop {
+        let pu = particle_pos(a, u)
+        let pv = particle_pos(a, v)
+        if pu.x - pv.x != 0.0 || pu.y - pv.y != 0.0 { break }
+        iters += 1
+        if iters > 1000 { break }
+        if u is .Bend(ub) {
+            if v is .Bend(vb) {
+                let ue = a.bendpoints[ub.i].edge
+                let usp = source_point(a, ue)
+                let utp = target_point(a, ue)
+                let ux = utp.x - usp.x
+                let uy = utp.y - usp.y
+                let ulen = (ux * ux + uy * uy).sqrt()
+                pu.x = pu.x + ux / ulen * 2.0
+                pu.y = pu.y - uy / ulen * 2.0
+
+                let ve = a.bendpoints[vb.i].edge
+                let vsp = source_point(a, ve)
+                let vtp = target_point(a, ve)
+                let vx = vtp.x - vsp.x
+                let vy = vtp.y - vsp.y
+                let vlen = (vx * vx + vy * vy).sqrt()
+                pu.x = pu.x + vx / vlen * 2.0
+                pu.y = pu.y - (vy / vlen) * 2.0
+                set_particle_pos(mut a, u, pu)
+                continue
+            }
+        }
+        pu.x = pu.x + rng.next_double() - 0.5
+        pu.y = pu.y + rng.next_double() - 0.5
+        pv.x = pv.x + rng.next_double() - 0.5
+        pv.y = pv.y + rng.next_double() - 0.5
+        set_particle_pos(mut a, u, pu)
+        set_particle_pos(mut a, v, pv)
+    }
+}
+
+priv fn get_connection(a: FArena, adj: Vec<i64>, n: u64, p1: Particle, p2: Particle) -> i64 {
+    if p1 is .Node(n1) {
+        if p2 is .Node(n2) {
+            let i1 = a.nodes[n1.i].id
+            let i2 = a.nodes[n2.i].id
+            return adj[i1 * n + i2] + adj[i2 * n + i1]
+        }
+    }
+    if p1 is .Bend(b1) {
+        if p2 is .Bend(b2) {
+            if a.bendpoints[b1.i].edge == a.bendpoints[b2.i].edge {
+                return a.edges[a.bendpoints[b2.i].edge.i].priority
+            }
+        }
+    }
+    0
+}
+
+/// Runs `EadesModel` or `FruchtermanReingoldModel` on a single component `comp`.
+priv fn layout_component_force(mut a: FArena, mut comp: FGraph, settings: ForceSettings, mut rng: elk.util.Random) {
+    let n = comp.nodes.len()
+    let adj = Vec.filled(n * n, 0i64)
+    for eid in comp.edges {
+        let s = a.nodes[a.edges[eid.i].source.i].id
+        let t = a.nodes[a.edges[eid.i].target.i].id
+        adj[s * n + t] = adj[s * n + t] + a.edges[eid.i].priority
+    }
+    let disp_bound = elk.util.java_max((n * 16 + comp.edges.len()).to_f64(), 256.0)
+    if !settings.interactive {
+        let pos_scale = n.to_f64()
+        for nid in comp.nodes {
+            a.nodes[nid.i].pos.x = rng.next_double() * pos_scale
+            a.nodes[nid.i].pos.y = rng.next_double() * pos_scale
+        }
+    }
+    for eid in comp.edges {
+        let count = a.edges[eid.i].repulsive_power
+        if count > 0 {
+            for _ in 0..count {
+                let bid = FBendId { i: a.bendpoints.len() }
+                a.bendpoints.push(FBend {
+                    edge: eid, pos: elk.graph.Point {}, size: elk.graph.Point {}, disp: elk.graph.Point {}, priority: 1
+                })
+                a.edges[eid.i].bendpoints.push(bid)
+                comp.bendpoints.push(bid)
+            }
+            distribute_bendpoints(mut a, eid)
+        }
+    }
+    let particles: Vec<Particle> = []
+    for nid in comp.nodes { particles.push(.Node(nid)) }
+    for lid in comp.labels { particles.push(.Label(lid)) }
+    for bid in comp.bendpoints { particles.push(.Bend(bid)) }
+
+    let is_eades = settings.model == MODEL_EADES
+    let max_iterations = settings.iterations
+    let spring_length = settings.spacing_node_node
+    let repulsion_factor = settings.repulsion
+
+    let temperature = settings.temperature
+    let threshold = temperature / max_iterations.to_f64()
+    let fr_k = 0.0
+    if !is_eades {
+        let total_w = 0.0
+        let total_h = 0.0
+        for nid in comp.nodes {
+            total_w += a.nodes[nid.i].size.x
+            total_h += a.nodes[nid.i].size.y
+        }
+        let area = total_w * total_h
+        let c = settings.spacing_node_node * 0.01
+        fr_k = (area / (2.0 * n.to_f64())).sqrt() * c
+    }
+
+    let iterations = 0i64
+    loop {
+        let more = if is_eades { iterations < max_iterations } else { temperature > 0.0 }
+        if !more { break }
+        // iterationDone
+        for eid in comp.edges {
+            for lid in a.edges[eid.i].labels.clone() { refresh_label(mut a, lid) }
+            distribute_bendpoints(mut a, eid)
+        }
+        if !is_eades { temperature -= threshold }
+        for vi in 0..particles.len() {
+            let v = particles[vi]
+            for ui in 0..particles.len() {
+                let u = particles[ui]
+                if u == v { continue }
+                avoid_same_position(mut a, mut rng, u, v)
+                let pu = particle_pos(a, u)
+                let pv = particle_pos(a, v)
+                let dx = pv.x - pu.x
+                let dy = pv.y - pu.y
+                let length = (dx * dx + dy * dy).sqrt()
+                let su = particle_size(a, u)
+                let sv = particle_size(a, v)
+                let d = elk.util.java_max(0.0, length - vec_len(su) / 2.0 - vec_len(sv) / 2.0)
+                let conn = get_connection(a, adj, n, u, v)
+                let scale = 0.0
+                if is_eades {
+                    let force = if conn > 0 {
+                        let attr = if d > 0.0 { (d / spring_length).ln() } else { -100.0 }
+                        -attr * conn.to_f64()
+                    } else {
+                        let rep = if d > 0.0 { repulsion_factor / (d * d) } else { repulsion_factor * 100.0 }
+                        rep * particle_priority(a, u).to_f64()
+                    }
+                    scale = force / length
+                } else {
+                    let rep = if d > 0.0 { fr_k * fr_k / d } else { fr_k * fr_k * 100.0 }
+                    let force = rep * particle_priority(a, u).to_f64()
+                    if conn > 0 {
+                        let attr = d * d / fr_k
+                        force -= attr * conn.to_f64()
+                    }
+                    scale = force * temperature / length
+                }
+                add_particle_disp(mut a, v, elk.graph.Point { x: dx * scale, y: dy * scale })
+            }
+        }
+        for p in particles { apply_and_clear_disp(mut a, p, disp_bound) }
+        iterations += 1
+    }
+}

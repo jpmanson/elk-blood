@@ -39,7 +39,7 @@ priv fn failure(text: str) -> str { layout_json(text) catch { e => return "$e" }
 test "bad input and unported algorithms fail with a reason" {
     assert failure("{").starts_with("Error.InvalidJson")
     assert failure(r#"{"id":"r","children":[{"id":"r"}]}"#).contains("Duplicate id")
-    assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"force"},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
+    assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"disco"},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
     assert failure(r#"{"id":"r","layoutOptions":{"elk.interactive":true},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
     assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"nope"},"children":[{"id":"a"}]}"#).contains("not found")
 }
@@ -1435,4 +1435,25 @@ test "radial lays out trees, compaction, rotation, and rejects non-trees" {
     assert (at(compact, "children/2/y")? - 12.0).abs() < 1e-9
 
     assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"radial"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":20}],"edges":[{"id":"e1","sources":["a"],"targets":["b"]},{"id":"e2","sources":["b"],"targets":["a"]}]}"#).contains("not a tree")
+}
+
+test "force and stress lay out graphs with labels, bendpoints, and majorization" {
+    let fr = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"algorithm":"force","elk.randomSeed":42,"elk.force.iterations":30,"elk.force.model":"FRUCHTERMAN_REINGOLD"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":20},{"id":"c","width":30,"height":20}],"edges":[{"id":"e1","sources":["a"],"targets":["b"],"labels":[{"text":"L","width":12,"height":10}]},{"id":"e2","sources":["b"],"targets":["c"]}]}"#)?)?
+    assert (at(fr, "width")? - 243.60908648337863).abs() < 1e-6
+    assert (at(fr, "height")? - 284.2415988955619).abs() < 1e-6
+    assert (at(fr, "children/0/x")? - 163.60908648337863).abs() < 1e-6
+    assert (at(fr, "edges/0/labels/0/x")? - 126.8045432416893).abs() < 1e-6
+
+    let eades = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"algorithm":"force","elk.randomSeed":7,"elk.force.iterations":25,"elk.force.model":"EADES","elk.force.repulsion":4},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":20},{"id":"c","width":30,"height":20}],"edges":[{"id":"e1","sources":["a"],"targets":["b"],"layoutOptions":{"elk.force.repulsivePower":2}},{"id":"e2","sources":["b"],"targets":["c"]}]}"#)?)?
+    assert (at(eades, "width")? - 535.3276354587038).abs() < 1e-6
+    assert (at(eades, "height")? - 550.0972889057865).abs() < 1e-6
+    assert (at(eades, "edges/0/sections/0/bendPoints/0/x")? - 331.61344815003514).abs() < 1e-6
+
+    let stress = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"algorithm":"stress","elk.randomSeed":42,"elk.stress.desiredEdgeLength":80,"elk.stress.iterationLimit":30},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":20},{"id":"c","width":30,"height":20}],"edges":[{"id":"e1","sources":["a"],"targets":["b"]},{"id":"e2","sources":["b"],"targets":["c"]}]}"#)?)?
+    assert (at(stress, "width")? - 220.12662587909782).abs() < 1e-6
+    assert (at(stress, "height")? - 248.6848727935677).abs() < 1e-6
+    assert (at(stress, "children/1/x")? - 79.92370794732098).abs() < 1e-6
+    assert (at(stress, "edges/0/sections/0/startPoint/x")? - 143.92100611723376).abs() < 1e-6
+
+    assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"force"},"children":[{"id":"a"},{"id":"b"},{"id":"c"}],"edges":[{"id":"e","sources":["a","b"],"targets":["c"]}]}"#).contains("hyperedges")
 }
