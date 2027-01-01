@@ -1,0 +1,241 @@
+/// Building a graph in Blood and reading its layout.
+namespace elk
+
+/// A node of a `Graph`. Use it only with the graph that made it, and with the layouts of that graph.
+@derive(Copy, Eq, Hash, Show) pub struct NodeId { priv i: u64 }
+/// A port, where edges can meet the border of a node. Like `NodeId`, it belongs to one graph.
+@derive(Copy, Eq, Hash, Show) pub struct PortId { priv i: u64 }
+/// An edge. Like `NodeId`, it belongs to one graph.
+@derive(Copy, Eq, Hash, Show) pub struct EdgeId { priv i: u64 }
+/// A label. Like `NodeId`, it belongs to one graph.
+@derive(Copy, Eq, Hash, Show) pub struct LabelId { priv i: u64 }
+
+/// What an edge connects.
+@derive(Copy, Eq, Show) pub enum End { Node { id: NodeId }, Port { id: PortId } }
+
+/// A part of a graph, or all of it.
+@derive(Copy, Eq, Show) pub enum Item { Graph, Node { id: NodeId }, Port { id: PortId }, Edge { id: EdgeId }, Label { id: LabelId } }
+
+/// A point, measured from the top left corner of the graph. `y` grows downwards.
+@derive(Copy, Eq, Show) pub struct Point { pub x: f64 = 0.0, pub y: f64 = 0.0 }
+
+/// A rectangle. `x` and `y` are its top left corner, measured from that of the graph.
+@derive(Copy, Eq, Show) pub struct Rect {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub width: f64 = 0.0
+    pub height: f64 = 0.0
+}
+
+/// A graph to lay out. Its methods do not check the graph: `layout` does.
+pub struct Graph {
+    priv inner: elk.graph.Graph
+    priv registry: elk.options.Registry
+    /// The first call that made no sense, for `layout` to report.
+    priv mistake: Option<str>
+}
+
+priv const ROOT: elk.graph.NodeId = elk.graph.NodeId { i: 0 }
+
+/// An empty graph.
+pub fn Graph.new() -> Graph {
+    let inner = elk.graph.Graph.new()
+    let _ = inner.add_node("", .None)
+    Graph { inner: move inner, registry: elk.options.Registry.new(), mistake: .None }
+}
+
+/// Sets the size of the whole graph, for the few options that start from it, such as `elk.nodeSize.fixedGraphSize`.
+pub fn Graph.set_size(mut g: Graph, width: f64, height: f64) {
+    g.inner.nodes[0].rect = elk.graph.Rect { width, height }
+}
+
+/// Adds a node to the graph itself. No other node or port may have the same `id`.
+pub fn Graph.add_node(mut g: Graph, id: str, width: f64, height: f64) -> NodeId {
+    g.add_child(NodeId { i: 0 }, id, width, height)
+}
+
+/// Adds a node inside another, which grows to fit its children.
+pub fn Graph.add_child(mut g: Graph, parent: NodeId, id: str, width: f64, height: f64) -> NodeId {
+    let node = g.inner.add_node(id, .Some(elk.graph.NodeId { i: parent.i }))
+    g.inner.nodes[node.i].rect = elk.graph.Rect { width, height }
+    NodeId { i: node.i }
+}
+
+/// Adds a port to a node. No other node or port may have the same `id`.
+pub fn Graph.add_port(mut g: Graph, node: NodeId, id: str, width: f64, height: f64) -> PortId {
+    let port = g.inner.add_port(id, elk.graph.NodeId { i: node.i })
+    g.inner.ports[port.i].rect = elk.graph.Rect { width, height }
+    PortId { i: port.i }
+}
+
+/// Adds an edge between two nodes or ports, at any depth.
+pub fn Graph.add_edge(mut g: Graph, id: str, source: End, target: End) -> EdgeId {
+    let edge = g.inner.add_edge(id, ROOT)
+    g.inner.add_source(edge, inner_end(source))
+    g.inner.add_target(edge, inner_end(target))
+    g.inner.edges[edge.i].container = g.inner.best_container(edge) ?? ROOT
+    EdgeId { i: edge.i }
+}
+
+priv fn inner_end(end: End) -> elk.graph.End {
+    match end {
+        .Node(id) => elk.graph.End.Node(elk.graph.NodeId { i: id.i })
+        .Port(id) => elk.graph.End.Port(elk.graph.PortId { i: id.i })
+    }
+}
+
+/// Adds a label to the graph, a node, a port or an edge. Its size is that of the text once drawn. A label cannot have labels.
+pub fn Graph.add_label(mut g: Graph, item: Item, text: str, width: f64, height: f64) -> LabelId {
+    let owner = match item {
+        .Graph => elk.graph.LabelOwner.Node(ROOT)
+        .Node(id) => elk.graph.LabelOwner.Node(elk.graph.NodeId { i: id.i })
+        .Port(id) => elk.graph.LabelOwner.Port(elk.graph.PortId { i: id.i })
+        .Edge(id) => elk.graph.LabelOwner.Edge(elk.graph.EdgeId { i: id.i })
+        .Label(_) => {
+            g.note_mistake("A label cannot have labels.")
+            elk.graph.LabelOwner.Node(ROOT)
+        }
+    }
+    let label = g.inner.add_label(owner)
+    g.inner.labels[label.i].text = text.clone()
+    g.inner.labels[label.i].rect = elk.graph.Rect { width, height }
+    LabelId { i: label.i }
+}
+
+priv fn Graph.note_mistake(mut g: Graph, message: str) {
+    if g.mistake.is_none() { g.mistake = .Some(message.clone()) }
+}
+
+/// Puts a node, port or label somewhere, for the algorithms that start from a position, such as `fixed` and `sporeOverlap`.
+/// Unlike the positions of a `Layout`, and as in ELK JSON, this one is measured from the corner of the owner: the parent
+/// of a node, the node of a port, and the node or port of a label. For the label of an edge, it is the innermost node
+/// that holds both ends. Without `set_pos`, a position is that corner.
+pub fn Graph.set_pos(mut g: Graph, item: Item, x: f64, y: f64) {
+    match item {
+        .Node(id) => { g.inner.nodes[id.i].rect.x = x; g.inner.nodes[id.i].rect.y = y }
+        .Port(id) => { g.inner.ports[id.i].rect.x = x; g.inner.ports[id.i].rect.y = y }
+        .Label(id) => { g.inner.labels[id.i].rect.x = x; g.inner.labels[id.i].rect.y = y }
+        .Graph => g.note_mistake("The graph has no position: only nodes, ports and labels do.")
+        .Edge(_) => g.note_mistake("An edge has no position: only nodes, ports and labels do.")
+    }
+}
+
+/// Sets an ELK option, such as `elk.direction` to `DOWN`. Names and values are those of https://eclipse.dev/elk/reference.html.
+/// A mistake in either fails with `InvalidOption`, and changes nothing.
+pub fn Graph.set_option(mut g: Graph, item: Item, option: str, value: str) fails { Error } {
+    match item {
+        .Graph => g.registry.apply_strictly(mut g.inner.nodes[0].props, option, value)?
+        .Node(id) => g.registry.apply_strictly(mut g.inner.nodes[id.i].props, option, value)?
+        .Port(id) => g.registry.apply_strictly(mut g.inner.ports[id.i].props, option, value)?
+        .Edge(id) => g.registry.apply_strictly(mut g.inner.edges[id.i].props, option, value)?
+        .Label(id) => g.registry.apply_strictly(mut g.inner.labels[id.i].props, option, value)?
+    }
+}
+
+/// Computes a layout. The graph stays as it was, so it can be changed and laid out again.
+pub fn Graph.layout(g: Graph) -> Layout fails { Error } {
+    if g.mistake is .Some(message) { fail Error.InvalidGraph(message.clone()) }
+    check_ids(g.inner)?
+    check_numbers(g.inner)?
+    let inner = g.inner.clone()
+    elk.core.layout(mut inner, g.registry, ROOT)?
+    let node_at = corners(inner)
+    Layout { inner: move inner, node_at: move node_at }
+}
+
+/// Nodes and ports share their ids, as in ELK. The graph itself has none.
+priv fn check_ids(g: elk.graph.Graph) fails { Error } {
+    let seen: Map<str, bool> = Map.new()
+    for i in 1..g.nodes.len() { check_id(mut seen, g.nodes[i].id)? }
+    for port in g.ports { check_id(mut seen, port.id)? }
+}
+
+priv fn check_id(mut seen: Map<str, bool>, id: str) fails { Error } {
+    if seen.contains_str(id) { fail Error.InvalidGraph("Duplicate id: '$id'.") }
+    seen.insert(id.clone(), true)
+}
+
+priv fn check_numbers(g: elk.graph.Graph) fails { Error } {
+    for node in g.nodes { check_rect(node.rect, "node '${node.id}'")? }
+    for port in g.ports { check_rect(port.rect, "port '${port.id}'")? }
+    for label in g.labels { check_rect(label.rect, "label '${label.text}'")? }
+}
+
+priv fn check_rect(r: elk.graph.Rect, what: str) fails { Error } {
+    if r.x.is_finite() && r.y.is_finite() && r.width.is_finite() && r.height.is_finite() { return }
+    fail Error.InvalidGraph("The size and position of $what must be finite numbers.")
+}
+
+/// The top left corner of every node, in one pass: a parent comes before its children.
+priv fn corners(g: elk.graph.Graph) -> Vec<Point> {
+    let all: Vec<Point> = []
+    for node in g.nodes {
+        if node.parent is .Some(up) {
+            all.push(Point { x: all[up.i].x + node.rect.x, y: all[up.i].y + node.rect.y })
+        } else {
+            all.push(Point {})
+        }
+    }
+    all
+}
+
+/// The layout of a graph. Every position is measured from the top left corner of the graph. With `elk.topdownLayout`, sizes
+/// and positions inside a node are those before its `elk.topdown.scaleFactor`. In the rare graphs for which elkjs returns `null`,
+/// a coordinate can be NaN.
+pub struct Layout {
+    priv inner: elk.graph.Graph
+    /// The corner of each node.
+    priv node_at: Vec<Point>
+}
+
+/// The width (`x`) and height (`y`) of the whole graph.
+pub fn Layout.size(l: Layout) -> Point {
+    Point { x: l.inner.nodes[0].rect.width, y: l.inner.nodes[0].rect.height }
+}
+
+priv fn moved(r: elk.graph.Rect, by: Point) -> Rect {
+    Rect { x: by.x + r.x, y: by.y + r.y, width: r.width, height: r.height }
+}
+
+pub fn Layout.node_rect(l: Layout, node: NodeId) -> Rect {
+    let r = l.inner.nodes[node.i].rect
+    Rect { x: l.node_at[node.i].x, y: l.node_at[node.i].y, width: r.width, height: r.height }
+}
+
+pub fn Layout.port_rect(l: Layout, port: PortId) -> Rect {
+    moved(l.inner.ports[port.i].rect, l.node_at[l.inner.ports[port.i].parent.i])
+}
+
+pub fn Layout.label_rect(l: Layout, label: LabelId) -> Rect {
+    let base = match l.inner.labels[label.i].owner {
+        .Node(id) => l.node_at[id.i]
+        .Port(id) => {
+            let port = l.port_rect(PortId { i: id.i })
+            Point { x: port.x, y: port.y }
+        }
+        .Edge(id) => l.node_at[l.inner.edges[id.i].container.i]
+    }
+    moved(l.inner.labels[label.i].rect, base)
+}
+
+/// The points of an edge from its source to its target, bends included. It is empty if the algorithm draws no edges. With
+/// `elk.edgeRouting` set to `SPLINES`, those after the first are the control points of cubic Bézier curves, in threes.
+pub fn Layout.edge_points(l: Layout, edge: EdgeId) -> Vec<Point> {
+    if l.inner.edges[edge.i].sections.is_empty() { return [] }
+    l.shifted(edge, l.inner.edges[edge.i].sections[0].points())
+}
+
+/// The points of each section of an edge. Most edges have one, which is that of `edge_points`.
+pub fn Layout.edge_sections(l: Layout, edge: EdgeId) -> Vec<Vec<Point>> {
+    [l.shifted(edge, section.points()) for section in l.inner.edges[edge.i].sections]
+}
+
+/// Where this edge splits from others that share part of its route, to draw a dot there.
+pub fn Layout.edge_junction_points(l: Layout, edge: EdgeId) -> Vec<Point> {
+    l.shifted(edge, l.inner.edges[edge.i].props.chain(elk.options.JUNCTION_POINTS))
+}
+
+priv fn Layout.shifted(l: Layout, edge: EdgeId, points: Vec<elk.graph.Point>) -> Vec<Point> {
+    let by = l.node_at[l.inner.edges[edge.i].container.i]
+    [Point { x: by.x + p.x, y: by.y + p.y } for p in points]
+}

@@ -23,6 +23,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         std.Malformed { .. } => { std.sys.Stdio.eprintln("elk: the input is not UTF-8"); 1 }
         elk.Error.InvalidJson { message } => { std.sys.Stdio.eprintln("elk: invalid JSON: $message"); 1 }
         elk.Error.InvalidGraph { message } => { std.sys.Stdio.eprintln("elk: $message"); 1 }
+        elk.Error.InvalidOption { message, .. } => { std.sys.Stdio.eprintln("elk: $message"); 1 }
         elk.Error.Unsupported { message } => { std.sys.Stdio.eprintln("elk: $message"); 1 }
     }
 }

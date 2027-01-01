@@ -1,10 +1,11 @@
-// Runs `compare.js` with many options and fixed seeds, several at a time, and fails if this port differs from elkjs.
-// Usage: node ci.js [graphs per batch] [seed] [path to the elk binary]
-// Graphs that only elkjs cannot lay out are counted, but they are no failure. README.md lists why that happens.
+// Runs `compare.js` and `api.js` with many options and a fixed seed, several at a time. Fails if this port differs from
+// elkjs, or the Blood API from `layout_json`.
+// Usage: node ci.js [graphs per batch] [seed]
+// Graphs that only elkjs cannot lay out are counted, but they are no failure. docs/differences.md lists why that happens.
 const { execFile } = require('child_process'), os = require('os'), path = require('path');
-const count = process.argv[2] ?? '150', seed = process.argv[3] ?? '1', binary = process.argv[4];
+const count = process.argv[2] ?? '150', seed = process.argv[3] ?? '1';
 
-const batches = `
+const options = `
 generate
 generate BOX=1
 mrtree LABELS=1 NESTED=1
@@ -33,19 +34,20 @@ layered COMPACTION=1 ROUTING=splines
 layered INSIDE_LOOPS=1 LOOPS=1 PORTS=1
 layered TOPDOWN=1 PORTS=1 NESTED=ports
 `.trim().split('\n');
+const batches = ['compare.js', 'api.js'].flatMap(script => options.map(line => `${script} ${line}`));
 
 function run(batch) {
-  const [name, ...flags] = batch.split(' ');
+  const [script, name, ...flags] = batch.split(' ');
   const env = { ...process.env, SHOW: '1000', GENERATOR: name === 'generate' ? 'generate.js' : `generate_${name}.js` };
   for (const flag of flags) env[flag.split('=')[0]] = flag.split('=')[1];
-  const args = [path.join(__dirname, 'compare.js'), count, seed, ...(binary ? [binary] : [])];
+  const args = [path.join(__dirname, script), count, seed];
   return new Promise(done => execFile(process.execPath, args, { env, maxBuffer: 1 << 28, timeout: 120000 }, (error, out, err) => {
     const lines = out.trim().split('\n'), last = lines.pop();
     // Without the tally at the end, something stopped.
     if (!last.startsWith('{')) return done({ batch, ok: false, text: 'did not finish', details: [err.trim().slice(-1500)] });
     const tally = JSON.parse(last);
-    const details = lines.filter(line => / fields, first |: Error\./.test(line));
-    done({ batch, ok: tally.different + tally.onlyWeFail === 0 && tally.equal > 0, text: last, details });
+    const details = script === 'api.js' ? lines : lines.filter(line => / fields, first |: Error\./.test(line));
+    done({ batch, ok: tally.different + (tally.onlyWeFail ?? 0) === 0 && tally.equal > 0, text: last, details });
   }));
 }
 

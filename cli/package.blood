@@ -1,0 +1,5 @@
+Package {
+    name: "elk.cli"
+    entry: "elk.cli.main"
+    deps: [Dep { name: "elk" }]
+}

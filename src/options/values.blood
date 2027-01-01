@@ -100,6 +100,7 @@ priv fn enum_names(id: str) -> Option<Vec<str>> {
         "org.eclipse.elk.nodeSize.options" => .Some("DEFAULT_MINIMUM_SIZE MINIMUM_SIZE_ACCOUNTS_FOR_PADDING COMPUTE_PADDING OUTSIDE_NODE_LABELS_OVERHANG PORTS_OVERHANG UNIFORM_PORT_SPACING SPACE_EFFICIENT_PORT_LABELS FORCE_TABULAR_NODE_LABELS ASYMMETRICAL".split(" "))
         "org.eclipse.elk.nodeLabels.placement" =>
             .Some("H_LEFT H_CENTER H_RIGHT V_TOP V_CENTER V_BOTTOM INSIDE OUTSIDE H_PRIORITY".split(" "))
+        "org.eclipse.elk.edge.type" => .Some("NONE DIRECTED UNDIRECTED ASSOCIATION GENERALIZATION DEPENDENCY".split(" "))
         "org.eclipse.elk.edgeLabels.placement" => .Some("CENTER HEAD TAIL".split(" "))
         "org.eclipse.elk.layered.edgeRouting.splines.mode" => .Some("CONSERVATIVE CONSERVATIVE_SOFT SLOPPY".split(" "))
         "org.eclipse.elk.layered.edgeRouting.selfLoopDistribution" => .Some("EQUALLY NORTH NORTH_SOUTH".split(" "))

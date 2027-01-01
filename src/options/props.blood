@@ -314,3 +314,42 @@ pub fn Registry.algorithm(r: Registry, name: str) -> Option<str> {
     }
     found
 }
+
+/// Options that are lists of numbers. They are kept as text.
+priv const NUMBER_LISTS: str = """
+org.eclipse.elk.layered.wrapping.cutting.cuts
+org.eclipse.elk.layered.wrapping.validify.forbiddenIndices
+org.eclipse.elk.layered.considerModelOrder.groupModelOrder.cmEnforcedGroupOrders
+"""
+
+/// Like `apply`, but fails instead of ignoring a mistake, and then changes nothing.
+pub fn Registry.apply_strictly(mut r: Registry, mut props: Props, name: str, text: str) fails { elk.Error } {
+    let .Some(i) = find_option(r.options, name) else {
+        fail elk.Error.InvalidOption { option: name.clone(), value: text.clone(), message: "Unknown or ambiguous option '$name'." }
+    }
+    let id = r.options[i].id.clone()
+    let trial = Props.new()
+    r.apply(mut trial, id, text)
+    let valid = trial.set_count > 0
+    if valid && id == ALGORITHM { valid = r.algorithm(text).is_some() }
+    if trial.values.get_view_str(id) is .Some(value) {
+        if value is .Raw(_) {
+            if !NUMBER_LISTS.lines().contains(id) { fail elk.Error.Unsupported("Option '$id' is not supported.") }
+            valid = is_number_list(text)
+        }
+    }
+    if !valid {
+        fail elk.Error.InvalidOption { option: name.clone(), value: text.clone(), message: "Option '$name' does not take the value '$text'." }
+    }
+    r.apply(mut props, id, text)
+}
+
+/// Whether the text is whole numbers between commas, with or without brackets.
+priv fn is_number_list(text: str) -> bool {
+    for part in text.split(",") {
+        let digits = part.replace("[", "").replace("]", "").trim()
+        if digits.is_empty() { continue }
+        let _ = std.num.parse_i64(digits) catch { std.Malformed { .. } | std.Overflow { .. } => return false }
+    }
+    true
+}

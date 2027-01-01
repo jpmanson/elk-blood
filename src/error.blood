@@ -5,8 +5,10 @@ namespace elk
 pub enum Error {
     /// The input is not JSON.
     InvalidJson { message: str }
-    /// The input is JSON, but not a valid ELK graph.
+    /// The graph breaks a rule of ELK, or has no layout with its options.
     InvalidGraph { message: str }
+    /// `Graph.set_option` got a name that ELK does not know, or a value that the option does not take.
+    InvalidOption { option: str, value: str, message: str }
     /// ELK can do this, but this port cannot yet.
     Unsupported { message: str }
 }

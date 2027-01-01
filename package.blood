@@ -1,5 +1,4 @@
 Package {
     name: "elk"
-    entry: "elk.cli.main"
-    toolchain: "0.0.28"
+    version: "0.1.0"
 }

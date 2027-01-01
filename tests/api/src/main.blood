@@ -1,0 +1,159 @@
+/// `apitest < graphs.jsonl`: builds each ELK JSON graph with the public API, and prints the layout that the API reports.
+/// `tests/oracle/api.js` compares it with that of `layout_json`.
+namespace elk.apitest
+
+priv struct Build {
+    priv graph: elk.Graph
+    priv ends: Map<str, elk.End>
+    priv nodes: Vec<elk.NodeId>
+    priv ports: Vec<elk.PortId>
+    priv edges: Vec<elk.EdgeId>
+    priv labels: Vec<elk.LabelId>
+    /// How many options the API refused.
+    priv refused: u64
+}
+
+priv fn number(json: std.json.Value, key: str) -> f64 {
+    let .Some(v) = json.get_view(key) else { return 0.0 }
+    v.as_f64() ?? 0.0
+}
+
+priv fn text(json: std.json.Value) -> str {
+    if json.as_str_view() is .Some(s) { return s.to_owned() }
+    json.encode()
+}
+
+priv fn id_of(json: std.json.Value) -> str {
+    let .Some(id) = json.get_view("id") else { return "" }
+    text(id)
+}
+
+/// The elements of a field that is an array, if it is there.
+priv fn items(json: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let found: Vec<std.json.Value> = []
+    let .Some(list) = json.get_view(key) else { return found }
+    for i in 0..list.len() { if list.at_view(i) is .Some(item) { found.push(item.to_owned()) } }
+    found
+}
+
+/// ELK JSON ignores the options it does not understand, and the API refuses them.
+priv fn set_options(mut b: Build, item: elk.Item, json: std.json.Value) fails { elk.Error } {
+    let .Some(options) = json.get_view("layoutOptions") else { return }
+    if options is .Object { keys, values } {
+        for i in 0..keys.len() {
+            b.graph.set_option(item, keys[i], text(values[i])) catch {
+                elk.Error.InvalidOption { .. } => { b.refused += 1 }
+                e => fail e
+            }
+        }
+    }
+}
+
+priv fn add_labels(mut b: Build, item: elk.Item, json: std.json.Value) fails { elk.Error } {
+    for label in items(json, "labels") {
+        let name = if label.get_view("text") is .Some(t) { text(t) } else { "" }
+        let id = b.graph.add_label(item, name, number(label, "width"), number(label, "height"))
+        b.graph.set_pos(.Label(id), number(label, "x"), number(label, "y"))
+        b.labels.push(id)
+        set_options(mut b, .Label(id), label)?
+    }
+}
+
+priv fn add_inside(mut b: Build, json: std.json.Value, node: Option<elk.NodeId>) fails { elk.Error } {
+    if node is .Some(owner) {
+        for item in items(json, "ports") {
+            let id = id_of(item)
+            let port = b.graph.add_port(owner, id, number(item, "width"), number(item, "height"))
+            b.graph.set_pos(.Port(port), number(item, "x"), number(item, "y"))
+            b.ends.insert(id.clone(), elk.End.Port(port))
+            b.ports.push(port)
+            set_options(mut b, .Port(port), item)?
+            add_labels(mut b, .Port(port), item)?
+        }
+        add_labels(mut b, .Node(owner), json)?
+    } else {
+        add_labels(mut b, .Graph, json)?
+    }
+    for item in items(json, "children") {
+        let id = id_of(item)
+        let width = number(item, "width")
+        let height = number(item, "height")
+        let child = if node is .Some(owner) { b.graph.add_child(owner, id, width, height) } else { b.graph.add_node(id, width, height) }
+        b.graph.set_pos(.Node(child), number(item, "x"), number(item, "y"))
+        b.ends.insert(id.clone(), elk.End.Node(child))
+        b.nodes.push(child)
+        set_options(mut b, .Node(child), item)?
+        add_inside(mut b, item, .Some(child))?
+    }
+}
+
+priv fn add_edges(mut b: Build, json: std.json.Value) fails { elk.Error } {
+    for item in items(json, "edges") {
+        let sources = items(item, "sources")
+        let targets = items(item, "targets")
+        let source = b.ends.get_cloned_str(text(sources[0]))
+        let target = b.ends.get_cloned_str(text(targets[0]))
+        let .Some(from) = source else { fail elk.Error.InvalidGraph("no source") }
+        let .Some(to) = target else { fail elk.Error.InvalidGraph("no target") }
+        let edge = b.graph.add_edge(id_of(item), from, to)
+        b.edges.push(edge)
+        set_options(mut b, .Edge(edge), item)?
+        add_labels(mut b, .Edge(edge), item)?
+    }
+    for child in items(json, "children") { add_edges(mut b, child)? }
+}
+
+priv fn commas(parts: Vec<str>) -> str {
+    let all = ""
+    for i in 0..parts.len() { all = if i == 0 { parts[i].clone() } else { "$all,${parts[i]}" } }
+    all
+}
+
+priv fn show_number(x: f64) -> str { if x.is_finite() { "$x" } else { "null" } }
+
+priv fn show_rect(r: elk.Rect) -> str {
+    "[${show_number(r.x)},${show_number(r.y)},${show_number(r.width)},${show_number(r.height)}]"
+}
+
+priv fn show_points(points: Vec<elk.Point>) -> str {
+    let all = ["[${show_number(p.x)},${show_number(p.y)}]" for p in points]
+    "[${commas(all)}]"
+}
+
+priv fn lay_out(line: str) -> str fails { elk.Error } {
+    let json = std.json.Value.parse(line) catch { e => fail elk.Error.InvalidJson("$e") }
+    let b = Build { graph: elk.Graph.new(), ends: Map.new(), nodes: [], ports: [], edges: [], labels: [], refused: 0 }
+    b.graph.set_size(number(json, "width"), number(json, "height"))
+    set_options(mut b, .Graph, json)?
+    add_inside(mut b, json, .None)?
+    add_edges(mut b, json)?
+    let first = show_layout(b, b.graph.layout()?)
+    // A second layout of the same graph must not notice the first.
+    let second = show_layout(b, b.graph.layout()?)
+    if first != second { fail elk.Error.InvalidGraph("the second layout differs") }
+    first
+}
+
+priv fn show_layout(b: Build, l: elk.Layout) -> str {
+    let size = l.size()
+    let nodes = [show_rect(l.node_rect(id)) for id in b.nodes]
+    let ports = [show_rect(l.port_rect(id)) for id in b.ports]
+    let labels = [show_rect(l.label_rect(id)) for id in b.labels]
+    let sections: Vec<str> = []
+    for id in b.edges {
+        let parts = [show_points(section) for section in l.edge_sections(id)]
+        sections.push("[${commas(parts)}]")
+    }
+    let junctions = [show_points(l.edge_junction_points(id)) for id in b.edges]
+    let whole = "[${show_number(size.x)},${show_number(size.y)}]"
+    "{\"size\":$whole,\"nodes\":[${commas(nodes)}],\"ports\":[${commas(ports)}],\"labels\":[${commas(labels)}],\"edges\":[${commas(sections)}],\"junctions\":[${commas(junctions)}]}"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let input = std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()?
+    for line in input.lines() {
+        if line.is_empty() { continue }
+        let result = lay_out(line) catch { e => "{\"error\":${std.json.encode("$e")}}" }
+        std.sys.Stdio.write_out("$result\n")?
+    }
+}

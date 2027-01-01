@@ -13,7 +13,8 @@ You need Blood 0.0.28 and, for the comparison with elkjs, Node 22.
 blood check
 blood lint
 blood test
-blood build -o build/elk
+blood build elk.cli.main -o build/elk
+blood build elk.apitest.main -o build/apitest
 cd tests/oracle && npm ci --ignore-scripts && node ci.js
 ```
 
@@ -29,7 +30,10 @@ node compare.js 5000 1
 GENERATOR=generate_layered.js PORTS=1 LABELS=1 node compare.js 1000 1
 ```
 
-`ci.js` runs 27 batches at once, also with a number of graphs and a seed: `node ci.js 150 1`. CI always uses seed 1. With
+`api.js` takes the same arguments and generators. It lays out each graph with `layout_json` and with the Blood API, through
+the program in `tests/api`, and compares the coordinates.
+
+`ci.js` runs both with 27 sets of options, several at once, also with a number of graphs and a seed: `node ci.js 150 1`. CI always uses seed 1. With
 others you can meet a known difference.
 
 `TOLERANCE=0` asks for exact equality, and `REASONS=1` prints the errors in which both agree.
@@ -75,7 +79,12 @@ build/elk < examples/tree.json | node examples/render.js > docs/images/tree.svg
 
 ## How the code is organized
 
-`Graph` keeps nodes, ports, edges and labels in `Vec`s and relates them with typed indices (`NodeId`, `PortId`, `EdgeId`,
+There are three packages: the library (`src`), the command-line program (`cli`) and a program for the tests (`tests/api`). They
+are apart so that whoever installs the library does not have to grant it capabilities.
+
+`src/graph.blood` is the public API, with its own types, and `src/layout.blood` has `layout_json`. Everything else is internal.
+
+The internal `elk.graph.Graph` keeps nodes, ports, edges and labels in `Vec`s and relates them with typed indices (`NodeId`, `PortId`, `EdgeId`,
 `LabelId`), because Blood has no implicit shared references. `src/json` reads and writes it, `src/options` has the options,
 and `src/core` runs the algorithm of each level, from the inside out. Each algorithm has its own folder.
 

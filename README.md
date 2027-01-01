@@ -45,56 +45,76 @@ Every picture here was laid out by elk-blood from a file in [`examples`](example
 ### As a library
 
 ```sh
-blood pkg add https://github.com/jpmanson/elk-blood --branch main --name elk --caps Env,Stdio
+blood pkg add https://github.com/jpmanson/elk-blood --branch main --name elk
 ```
 
-The two capabilities are for the command-line program in the package. The library itself does no input or output.
+It needs no capabilities: the library only computes.
 
 ```blood
 namespace app
 
-pub fn main() -> u8 needs { std.sys.Stdio } {
-    let graph = r#"{
-        "id": "root",
-        "children": [
-            {"id": "a", "width": 60, "height": 30},
-            {"id": "b", "width": 60, "height": 30}
-        ],
-        "edges": [{"id": "a-b", "sources": ["a"], "targets": ["b"]}]
-    }"#
-    try {
-        let result = elk.layout_json(graph)?
-        std.sys.Stdio.write_out("$result\n")?
-        0
-    } catch {
-        std.sys.IoError { .. } => 1
-        elk.Error.InvalidJson { message } => { std.sys.Stdio.eprintln("not JSON: $message"); 1 }
-        elk.Error.InvalidGraph { message } => { std.sys.Stdio.eprintln("bad graph: $message"); 1 }
-        elk.Error.Unsupported { message } => { std.sys.Stdio.eprintln("not supported: $message"); 1 }
-    }
+priv fn draw() -> str fails { elk.Error } {
+    let g = elk.Graph.new()
+    g.set_option(.Graph, "elk.direction", "DOWN")?
+    g.set_option(.Graph, "elk.hierarchyHandling", "INCLUDE_CHILDREN")?
+
+    let shop = g.add_node("shop", 0.0, 0.0) // grows to fit its children
+    let cart = g.add_child(shop, "cart", 80.0, 40.0)
+    let pay = g.add_child(shop, "pay", 80.0, 40.0)
+    let bank = g.add_node("bank", 80.0, 40.0)
+
+    let _ = g.add_edge("cart-pay", .Node(cart), .Node(pay))
+    let charge = g.add_edge("charge", .Node(pay), .Node(bank))
+
+    let layout = g.layout()?
+    "pay: ${layout.node_rect(pay)}\ncharge: ${layout.edge_points(charge)}\n"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, elk.Error } {
+    std.sys.Stdio.write_out(draw()?)?
 }
 ```
 
-`elk.layout_json` returns the same document with the coordinates filled in:
-
-```json
-{
-  "id": "root", "x": 0.0, "y": 0.0, "width": 164.0, "height": 54.0,
-  "children": [
-    {"id": "a", "x": 12.0, "y": 12.0, "width": 60.0, "height": 30.0},
-    {"id": "b", "x": 92.0, "y": 12.0, "width": 60.0, "height": 30.0}
-  ],
-  "edges": [{
-    "id": "a-b", "sources": ["a"], "targets": ["b"],
-    "sections": [{
-      "id": "a-b_s0",
-      "startPoint": {"x": 72.0, "y": 27.0}, "endPoint": {"x": 92.0, "y": 27.0},
-      "incomingShape": "a", "outgoingShape": "b"
-    }],
-    "container": "root"
-  }]
-}
+```text
+pay: Rect { x: 24.0, y: 84.0, width: 80.0, height: 40.0 }
+charge: [Point { x: 64.0, y: 124.0 }, Point { x: 64.0, y: 161.0 }]
 ```
+
+- **Ready to draw.** Every position in a `Layout` is measured from the top left corner of the whole graph, also inside groups.
+- **Repeatable.** `layout` does not change the graph, so you can set another option and lay it out again.
+- **Strict.** `set_option` fails with `InvalidOption` if the name or the value has a typo.
+
+There are also ports (`add_port`), labels (`add_label`) and starting positions (`set_pos`). To see everything, run
+`blood map src/graph.blood --docs` in this repository.
+
+### With JSON
+
+If you already have a graph for elkjs, `elk.layout_json` takes its text and returns the same document with the coordinates
+filled in:
+
+```blood
+let result = elk.layout_json(r#"{
+    "id": "root",
+    "children": [
+        {"id": "a", "width": 60, "height": 30},
+        {"id": "b", "width": 60, "height": 30}
+    ],
+    "edges": [{"id": "a-b", "sources": ["a"], "targets": ["b"]}]
+}"#)?
+```
+
+As in ELK, these coordinates are relative: those of a node to its parent, and those of an edge to its `container`.
+
+### Errors
+
+Both ways fail with `elk.Error`:
+
+| Error | Meaning |
+|---|---|
+| `InvalidJson` | The text is not JSON |
+| `InvalidGraph` | The graph breaks a rule, such as a repeated id, or has no layout with its options |
+| `InvalidOption` | `set_option` got an unknown name, or a value that the option does not take |
+| `Unsupported` | ELK can do it, but elk-blood cannot yet |
 
 ### From the command line
 
@@ -102,7 +122,7 @@ With [Blood 0.0.28](https://blood-lang.org) installed:
 
 ```sh
 git clone https://github.com/jpmanson/elk-blood && cd elk-blood
-blood build -o build/elk
+blood build elk.cli.main -o build/elk
 
 build/elk < examples/tree.json                                      # JSON with coordinates
 build/elk < examples/tree.json | node examples/render.js > tree.svg # a picture
@@ -142,7 +162,7 @@ Choose one with the `algorithm` option. Without it, ELK uses `layered`.
 </details>
 
 The options are those of the [ELK reference](https://eclipse.dev/elk/reference.html), with the same names and short forms
-as in elkjs. Also as in elkjs, unknown options are ignored, so watch out for typos. In `layered` and most
+as in elkjs. Also as in elkjs, `layout_json` ignores unknown options, so watch out for typos there. In `layered` and most
 of the others, each edge needs exactly one source and one target.
 
 **Not ported:** `vertiflex`, `topdownpacking`, `topdown.sizeApproximator`, and the bridges to Graphviz and libavoid,
@@ -176,7 +196,9 @@ are in [docs/differences.md](docs/differences.md).
 ## Status
 
 elk-blood follows ELK 0.12.2 and needs Blood 0.0.28. It is tested on Linux (x86-64) and macOS (Apple silicon).
-There is no release yet, and the Blood API may still change. The JSON format is ELK's and will stay as it is.
+There is no release yet, so the API may still change. From `0.1.0` on, the public API is what is directly in the
+`elk` namespace, such as `elk.Graph`. Namespaces inside it, such as `elk.layered`, are internal and can change at any time.
+The JSON format is ELK's and will stay as it is.
 
 Bug reports are welcome, above all graphs that elkjs lays out differently. See [CONTRIBUTING.md](CONTRIBUTING.md).
 

@@ -49,7 +49,8 @@ jobs:
       - run: blood check
       - run: blood lint
       - run: blood test
-      - run: blood build -o build/elk
+      - run: blood build elk.cli.main -o build/elk
+      - run: blood build elk.apitest.main -o build/apitest
 
       - name: Compare with elkjs
         working-directory: tests/oracle

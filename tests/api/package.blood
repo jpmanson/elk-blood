@@ -1,0 +1,5 @@
+Package {
+    name: "elk.apitest"
+    entry: "elk.apitest.main"
+    deps: [Dep { name: "elk" }]
+}

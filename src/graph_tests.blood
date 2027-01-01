@@ -1,0 +1,129 @@
+namespace elk
+
+priv struct Shop { priv graph: Graph, priv shop: NodeId, priv pay: NodeId, priv out: PortId, priv bank: NodeId, priv charge: EdgeId, priv note: LabelId }
+
+/// A group with two nodes, and an edge from a port inside it to a node outside.
+priv fn shop() -> Shop fails { Error } {
+    let g = Graph.new()
+    g.set_option(.Graph, "elk.direction", "DOWN")?
+    g.set_option(.Graph, "elk.hierarchyHandling", "INCLUDE_CHILDREN")?
+    let shop = g.add_node("shop", 0.0, 0.0)
+    let cart = g.add_child(shop, "cart", 80.0, 40.0)
+    let pay = g.add_child(shop, "pay", 80.0, 40.0)
+    let out = g.add_port(pay, "out", 8.0, 8.0)
+    let bank = g.add_node("bank", 80.0, 40.0)
+    let _ = g.add_edge("cart-pay", .Node(cart), .Node(pay))
+    let charge = g.add_edge("charge", .Port(out), .Node(bank))
+    let note = g.add_label(.Edge(charge), "card", 30.0, 10.0)
+    Shop { graph: move g, shop, pay, out, bank, charge, note }
+}
+
+priv fn refusal(mut g: Graph, option: str, value: str) -> str {
+    g.set_option(.Graph, option, value) catch { e => return "$e" }
+    "accepted"
+}
+
+priv fn failure_of(g: Graph) -> str {
+    let _ = g.layout() catch { e => return "$e" }
+    "laid out"
+}
+
+test "positions are measured from the corner of the graph" {
+    let s = shop()?
+    let l = s.graph.layout()?
+    let group = l.node_rect(s.shop)
+    let pay = l.node_rect(s.pay)
+    let out = l.port_rect(s.out)
+    let bank = l.node_rect(s.bank)
+    let note = l.label_rect(s.note)
+    let points = l.edge_points(s.charge)
+    assert pay.y > group.y && pay.y + pay.height < group.y + group.height
+    assert out.y == pay.y + pay.height
+    assert points[0] == Point { x: out.x + 4.0, y: out.y + 8.0 } || points[0] == Point { x: out.x + 4.0, y: out.y }
+    assert points[points.len() - 1].y == bank.y
+    assert note.y > group.y + group.height && note.y + note.height < bank.y
+    assert l.size().y == bank.y + bank.height + 12.0
+    assert l.edge_sections(s.charge) == [points.clone()]
+    assert l.edge_junction_points(s.charge).is_empty()
+}
+
+test "a graph can be changed and laid out again" {
+    let s = shop()?
+    let first = s.graph.layout()?
+    let again = s.graph.layout()?
+    assert first.node_rect(s.pay) == again.node_rect(s.pay)
+    s.graph.set_option(.Graph, "elk.direction", "RIGHT")?
+    let wide = s.graph.layout()?
+    assert wide.node_rect(s.bank).x > wide.node_rect(s.pay).x
+    assert first.node_rect(s.bank).x < first.node_rect(s.bank).y
+}
+
+test "fixed keeps positions inside other nodes" {
+    let g = Graph.new()
+    g.set_option(.Graph, "algorithm", "fixed")?
+    let outer = g.add_node("outer", 200.0, 200.0)
+    g.set_option(.Node(outer), "algorithm", "fixed")?
+    let inner = g.add_child(outer, "inner", 20.0, 20.0)
+    let port = g.add_port(inner, "port", 4.0, 4.0)
+    let label = g.add_label(.Port(port), "p", 6.0, 6.0)
+    // Each one from the corner of its owner.
+    g.set_pos(.Label(label), 10.0, 21.0)
+    g.set_pos(.Port(port), 20.0, 0.0)
+    g.set_pos(.Node(inner), 10.0, 30.0)
+    g.set_pos(.Node(outer), 50.0, 40.0)
+    let l = g.layout()?
+    assert l.node_rect(outer).x == 50.0
+    assert l.node_rect(inner) == Rect { x: 60.0, y: 70.0, width: 20.0, height: 20.0 }
+    assert l.port_rect(port) == Rect { x: 80.0, y: 70.0, width: 4.0, height: 4.0 }
+    assert l.label_rect(label) == Rect { x: 90.0, y: 91.0, width: 6.0, height: 6.0 }
+}
+
+test "set_option refuses mistakes and changes nothing" {
+    let g = Graph.new()
+    assert refusal(mut g, "elk.directoin", "DOWN").contains("Unknown or ambiguous option 'elk.directoin'")
+    assert refusal(mut g, "elk.direction", "DWON").contains("does not take the value 'DWON'")
+    assert refusal(mut g, "elk.direction", "").contains("does not take the value")
+    assert refusal(mut g, "elk.spacing.nodeNode", "wide").contains("does not take the value")
+    assert refusal(mut g, "algorithm", "layerd").contains("does not take the value 'layerd'")
+    assert refusal(mut g, "elk.layered.wrapping.cutting.cuts", "1, two").contains("does not take the value")
+    assert refusal(mut g, "elk.topdown.sizeApproximator", "COUNT_CHILDREN").starts_with("Error.Unsupported")
+    assert refusal(mut g, "elk.layered.wrapping.cutting.cuts", "[1, 2]") == "accepted"
+    assert refusal(mut g, "elk.padding", "[top=1,left=2,bottom=3,right=4]") == "accepted"
+    assert refusal(mut g, "algorithm", "force") == "accepted"
+    assert refusal(mut g, "elk.direction", "DOWN") == "accepted"
+    assert refusal(mut g, "elk.direction", "SIDEWAYS").starts_with("Error.InvalidOption")
+    let a = g.add_node("a", 10.0, 10.0)
+    let b = g.add_node("b", 10.0, 10.0)
+    let _ = g.add_edge("e", .Node(a), .Node(b))
+    g.set_option(.Graph, "algorithm", "layered")?
+    let l = g.layout()?
+    assert l.node_rect(b).y > l.node_rect(a).y
+}
+
+test "layout reports the mistakes of the calls before it" {
+    let twice = Graph.new()
+    let a = twice.add_node("a", 10.0, 10.0)
+    let _ = twice.add_port(a, "a", 1.0, 1.0)
+    assert failure_of(twice).contains("Duplicate id: 'a'")
+
+    let nan = Graph.new()
+    let _ = nan.add_node("a", std.f64.NAN, 10.0)
+    assert failure_of(nan).contains("node 'a' must be finite numbers")
+
+    let edge = Graph.new()
+    let b = edge.add_node("b", 10.0, 10.0)
+    let loop_edge = edge.add_edge("e", .Node(b), .Node(b))
+    edge.set_pos(.Edge(loop_edge), 1.0, 1.0)
+    assert failure_of(edge).contains("An edge has no position")
+
+    let nested = Graph.new()
+    let label = nested.add_label(.Graph, "title", 10.0, 10.0)
+    let _ = nested.add_label(.Label(label), "more", 10.0, 10.0)
+    assert failure_of(nested).contains("A label cannot have labels")
+}
+
+test "a node may be called root" {
+    let g = Graph.new()
+    let root = g.add_node("root", 10.0, 10.0)
+    assert g.layout()?.node_rect(root).x == 12.0
+}
