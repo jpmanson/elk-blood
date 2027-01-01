@@ -21,12 +21,61 @@ priv fn algorithm_of(registry: elk.options.Registry, node: elk.graph.Node) -> Al
 /// Lays out the whole graph in place.
 pub fn layout(mut g: elk.graph.Graph, registry: elk.options.Registry, root: elk.graph.NodeId) fails { elk.Error } {
     // ELK resolves every algorithm before it moves anything.
-    for node in g.nodes {
-        if !node.children.is_empty() && !node.props.flag(elk.options.NO_LAYOUT) {
-            let _ = algorithm_of(registry, node)?
+    for i in 0..g.nodes.len() {
+        let id = elk.graph.NodeId { i }
+        if (!g.nodes[i].children.is_empty() || !gather_inside_self_loops(g, id).is_empty()) && !g.nodes[i].props.flag(elk.options.NO_LAYOUT) {
+            let _ = algorithm_of(registry, g.nodes[i])?
         }
     }
-    layout_node(mut g, registry, root)?
+    let _ = layout_node(mut g, registry, root)?
+}
+
+/// `gatherInsideSelfLoops`: self loops of `node` that should be routed inside it.
+priv fn gather_inside_self_loops(g: elk.graph.Graph, node: elk.graph.NodeId) -> Vec<elk.graph.EdgeId> {
+    if !g.nodes[node.i].props.flag(elk.options.INSIDE_SELF_LOOPS_ACTIVATE) { return [] }
+    let loops: Vec<elk.graph.EdgeId> = []
+    for edge in g.nodes[node.i].outgoing {
+        if is_inside_self_loop(g, edge, node) { loops.push(edge) }
+    }
+    for port in g.nodes[node.i].ports {
+        for edge in g.ports[port.i].outgoing {
+            if is_inside_self_loop(g, edge, node) { loops.push(edge) }
+        }
+    }
+    loops
+}
+
+priv fn is_inside_self_loop(g: elk.graph.Graph, edge: elk.graph.EdgeId, node: elk.graph.NodeId) -> bool {
+    g.edges[edge.i].sources.len() == 1 && g.edges[edge.i].targets.len() == 1
+        && g.node_of(g.edges[edge.i].sources[0]) == node && g.node_of(g.edges[edge.i].targets[0]) == node
+        && g.edges[edge.i].props.flag(elk.options.INSIDE_SELF_LOOPS_YO)
+}
+
+/// `postProcessInsideSelfLoops`: shifts coordinates of inside self loops by their node's position in its parent.
+priv fn post_process_inside_self_loops(mut g: elk.graph.Graph, loops: Vec<elk.graph.EdgeId>) {
+    for edge in loops {
+        if g.edges[edge.i].sources.is_empty() || g.edges[edge.i].sections.is_empty() { continue }
+        let owner = g.node_of(g.edges[edge.i].sources[0])
+        let ox = g.nodes[owner.i].rect.x
+        let oy = g.nodes[owner.i].rect.y
+        g.edges[edge.i].sections[0].start.x = g.edges[edge.i].sections[0].start.x + ox
+        g.edges[edge.i].sections[0].start.y = g.edges[edge.i].sections[0].start.y + oy
+        g.edges[edge.i].sections[0].end.x = g.edges[edge.i].sections[0].end.x + ox
+        g.edges[edge.i].sections[0].end.y = g.edges[edge.i].sections[0].end.y + oy
+        for k in 0..g.edges[edge.i].sections[0].bends.len() {
+            g.edges[edge.i].sections[0].bends[k].x = g.edges[edge.i].sections[0].bends[k].x + ox
+            g.edges[edge.i].sections[0].bends[k].y = g.edges[edge.i].sections[0].bends[k].y + oy
+        }
+        for label in g.edges[edge.i].labels.clone() {
+            g.labels[label.i].rect.x = g.labels[label.i].rect.x + ox
+            g.labels[label.i].rect.y = g.labels[label.i].rect.y + oy
+        }
+        if g.edges[edge.i].props.has(elk.options.JUNCTION_POINTS) {
+            let pts = g.edges[edge.i].props.chain(elk.options.JUNCTION_POINTS)
+            let shifted = [elk.graph.Point { x: p.x + ox, y: p.y + oy } for p in pts]
+            g.edges[edge.i].props.set(elk.options.JUNCTION_POINTS, elk.options.Value.Chain(move shifted))
+        }
+    }
 }
 
 priv const HIERARCHY_HANDLING: str = "org.eclipse.elk.hierarchyHandling"
@@ -41,13 +90,20 @@ priv fn settle_handling(mut g: elk.graph.Graph, node: elk.graph.NodeId) {
     g.nodes[node.i].props.set(HIERARCHY_HANDLING, elk.options.Value.Enum(handling))
 }
 
-priv fn layout_node(mut g: elk.graph.Graph, registry: elk.options.Registry, node: elk.graph.NodeId) fails { elk.Error } {
-    if g.nodes[node.i].children.is_empty() || g.nodes[node.i].props.flag(elk.options.NO_LAYOUT) { return }
+priv fn layout_node(mut g: elk.graph.Graph, registry: elk.options.Registry, node: elk.graph.NodeId) -> Vec<elk.graph.EdgeId> fails { elk.Error } {
+    if g.nodes[node.i].props.flag(elk.options.NO_LAYOUT) { return [] }
+    let has_children = !g.nodes[node.i].children.is_empty()
+    let inside_loops = gather_inside_self_loops(g, node)
+    let has_inside = !inside_loops.is_empty()
+    if !has_children && !has_inside { return [] }
     let algorithm = algorithm_of(registry, g.nodes[node.i])?
+    let supports_inside = algorithm == .Layered
     if g.nodes[node.i].props.flag(elk.options.TOPDOWN_LAYOUT) {
         fail elk.Error.Unsupported("Topdown layout is not ported yet (node '${g.nodes[node.i].id}').")
     }
     settle_handling(mut g, node)
+    if !has_children && has_inside && !supports_inside { return [] }
+    let child_loops: Vec<elk.graph.EdgeId> = []
     if algorithm == .Layered && g.nodes[node.i].props.ordinal(HIERARCHY_HANDLING) == INCLUDE_CHILDREN {
         // Only what is not part of this layout has to be laid out before.
         let queue = g.nodes[node.i].children.clone()
@@ -57,10 +113,11 @@ priv fn layout_node(mut g: elk.graph.Graph, registry: elk.options.Registry, node
             next += 1
             settle_handling(mut g, inner)
             let props = g.nodes[inner.i].props.clone()
+            let inner_has_work = !g.nodes[inner.i].children.is_empty() || !gather_inside_self_loops(g, inner).is_empty()
             let differs = props.has(elk.options.ALGORITHM)
-                && (g.nodes[inner.i].children.is_empty() || algorithm_of(registry, g.nodes[inner.i])? != algorithm)
+                && (!inner_has_work || algorithm_of(registry, g.nodes[inner.i])? != algorithm)
             if differs || props.ordinal(HIERARCHY_HANDLING) == SEPARATE_CHILDREN {
-                layout_node(mut g, registry, inner)?
+                for e in layout_node(mut g, registry, inner)? { child_loops.push(e) }
                 g.nodes[inner.i].props.set(HIERARCHY_HANDLING, elk.options.Value.Enum(SEPARATE_CHILDREN))
                 apply_scale_factor(mut g, inner)
             } else {
@@ -70,15 +127,18 @@ priv fn layout_node(mut g: elk.graph.Graph, registry: elk.options.Registry, node
     } else {
         for k in 0..g.nodes[node.i].children.len() {
             let child = g.nodes[node.i].children[k]
-            layout_node(mut g, registry, child)?
+            for e in layout_node(mut g, registry, child)? { child_loops.push(e) }
             apply_scale_factor(mut g, child)
         }
     }
+    for e in child_loops { g.edges[e.i].props.set(elk.options.NO_LAYOUT, elk.options.Value.Bool(true)) }
     match algorithm {
         .Fixed => layout_fixed(mut g, node)?
         .Layered => elk.layered.layout(mut g, node)?
         .Random => layout_random(mut g, node)?
     }
+    post_process_inside_self_loops(mut g, child_loops)
+    if has_inside && supports_inside { inside_loops } else { [] }
 }
 
 /// Gives the edge a section if it has none. Java throws on more than one, since its loop calls

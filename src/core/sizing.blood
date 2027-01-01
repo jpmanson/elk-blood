@@ -140,7 +140,7 @@ pub fn node_box(g: elk.graph.Graph, node: elk.graph.NodeId) -> NodeBox {
         places: match props.ordinal(elk.options.PORT_CONSTRAINTS) { 4 => .Ratio, 5 => .Position, _ => .Free }
         alignment: [port_alignment(props, side) for side in ["north", "east", "south", "west"]]
         spacing: read_box_spacing(around, props.own_spacings())
-        compound: !g.nodes[node.i].children.is_empty()
+        compound: !g.nodes[node.i].children.is_empty() || props.flag(elk.options.INSIDE_SELF_LOOPS_ACTIVATE)
         grows: around.flag(elk.options.FIXED_GRAPH_SIZE)
         sideways: direction == .Down || direction == .Up
     }
@@ -149,8 +149,13 @@ pub fn node_box(g: elk.graph.Graph, node: elk.graph.NodeId) -> NodeBox {
 /// `INSIDE_CONNECTIONS`: whether the port has an edge to something inside its own node.
 pub fn leads_inside(g: elk.graph.Graph, port: elk.graph.PortId) -> bool {
     let node = g.ports[port.i].parent
-    g.ports[port.i].outgoing.any({ e => g.edges[e.i].targets.any({ end => g.is_inside(g.node_of(end), node) }) })
-        || g.ports[port.i].incoming.any({ e => g.edges[e.i].sources.any({ end => g.is_inside(g.node_of(end), node) }) })
+    g.ports[port.i].outgoing.any({ e =>
+        let inside_loop = g.edges[e.i].props.flag(elk.options.INSIDE_SELF_LOOPS_YO)
+        g.edges[e.i].targets.any({ end =>
+            let target = g.node_of(end)
+            g.is_inside(target, node) || (target == node && inside_loop)
+        })
+    }) || g.ports[port.i].incoming.any({ e => g.edges[e.i].sources.any({ end => g.is_inside(g.node_of(end), node) }) })
 }
 
 /// Adds the node's ports to its box. Their labels are left out if they go inside.

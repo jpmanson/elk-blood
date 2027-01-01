@@ -99,6 +99,7 @@ pub struct Node {
     pub level: u64
     pub nested: Option<u64>
     pub compound: bool
+    pub inside_loops: bool
     /// `MODEL_ORDER`: the node's place in the input, if a strategy asks for it, and its group for breaking cycles.
     pub order: Option<i64>
     pub cycle_group: i64
@@ -188,6 +189,7 @@ pub struct Edge {
     pub sweep_group: i64
     /// `ORIGINAL_BENDPOINTS`, as an index into the arena's routes. The parts of a split edge share one.
     pub route: Option<u64>
+    pub inside_loop: bool
 }
 
 pub struct Label {
@@ -241,7 +243,7 @@ pub fn Arena.new() -> Arena { Arena { nodes: [], ports: [], edges: [], labels: [
 
 pub fn Arena.add_node(mut a: Arena, kind: Kind, origin: Option<elk.graph.NodeId>, size: elk.graph.Point) -> NodeId {
     let node = NodeId { i: a.nodes.len() }
-    a.nodes.push(Node { kind, origin, at: elk.graph.Point {}, size, margin: elk.options.Spacing {}, labels: [], label_placement: 0, minimum: elk.graph.Point {}, ports: [], freedom: .Free, layer: 0, priority: 0, unit: .None, before: [], companions: [], alignment: .Automatic, line_source: .None, line_target: .None, line_has_labels: false, before_label: false, carries: .None, label_side: .Below, external: External {}, rule: .None, level: 0, nested: .None, compound: false, order: .None, cycle_group: 0, sweep_group: 0, first_edges: .None, wanted: .None, cut: .None, old_height: .None, flexibility: .None, partition: .None, hypernode: false, broken: .None, spacings: .None, port_room: 0.0, comment: false, above: [], below: [] })
+    a.nodes.push(Node { kind, origin, at: elk.graph.Point {}, size, margin: elk.options.Spacing {}, labels: [], label_placement: 0, minimum: elk.graph.Point {}, ports: [], freedom: .Free, layer: 0, priority: 0, unit: .None, before: [], companions: [], alignment: .Automatic, line_source: .None, line_target: .None, line_has_labels: false, before_label: false, carries: .None, label_side: .Below, external: External {}, rule: .None, level: 0, nested: .None, compound: false, inside_loops: false, order: .None, cycle_group: 0, sweep_group: 0, first_edges: .None, wanted: .None, cut: .None, old_height: .None, flexibility: .None, partition: .None, hypernode: false, broken: .None, spacings: .None, port_room: 0.0, comment: false, above: [], below: [] })
     node
 }
 
@@ -275,7 +277,7 @@ pub fn Arena.add_edge(mut a: Arena, origin: Option<elk.graph.EdgeId>, source: Po
     let edge = EdgeId { i: a.edges.len() }
     a.edges.push(Edge {
         origin, source, target, reversed: false, bends: [], junctions: [],
-        priority_direction: 0, priority_shortness: 0, priority_straightness: 0, thickness: 1.0, labels: [], order: .None, sweep_group: 0, route: .None
+        priority_direction: 0, priority_shortness: 0, priority_straightness: 0, thickness: 1.0, labels: [], order: .None, sweep_group: 0, route: .None, inside_loop: false
     })
     a.ports[source.i].outgoing.push(edge)
     a.ports[target.i].incoming.push(edge)

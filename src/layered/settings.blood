@@ -84,12 +84,13 @@ priv const LAYERED_ASPECT_RATIO: f64 = 1.600_000_023_841_858
 /// Options that are only accepted with the value given here, which is ELK's default or, for a few,
 /// another that changes nothing. Any `layered` option in neither this list nor `HANDLED` is refused.
 priv const NEUTRAL: str = """
-org.eclipse.elk.insideSelfLoops.activate false
 org.eclipse.elk.interactive false
 """
 
 /// Options that this port follows, or that have no effect in ELK either: the last eight are for tools around it.
 priv const HANDLED: str = """
+org.eclipse.elk.insideSelfLoops.activate
+org.eclipse.elk.insideSelfLoops.yo
 org.eclipse.elk.layered.compaction.connectedComponents
 org.eclipse.elk.layered.compaction.postCompaction.strategy
 org.eclipse.elk.layered.compaction.postCompaction.constraints

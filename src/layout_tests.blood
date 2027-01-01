@@ -40,7 +40,7 @@ test "bad input and unported algorithms fail with a reason" {
     assert failure("{").starts_with("Error.InvalidJson")
     assert failure(r#"{"id":"r","children":[{"id":"r"}]}"#).contains("Duplicate id")
     assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"force"},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
-    assert failure(r#"{"id":"r","layoutOptions":{"elk.insideSelfLoops.activate":true},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
+    assert failure(r#"{"id":"r","layoutOptions":{"elk.topdownLayout":true},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
     assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"nope"},"children":[{"id":"a"}]}"#).contains("not found")
 }
 
@@ -1341,4 +1341,23 @@ test "layered compacts connected components" {
     assert at(out, "children/1/x")? == 62.0
     assert at(out, "children/3/x")? == 12.0
     assert at(out, "children/3/y")? == 12.0
+}
+
+test "layered routes inside self loops" {
+    let leaf = std.json.Value.parse(layout_json(r#"{"id":"r","children":[{"id":"a","width":40,"height":40,"layoutOptions":{"elk.insideSelfLoops.activate":true,"elk.portConstraints":"FIXED_SIDE"},"ports":[{"id":"p1","width":6,"height":6,"layoutOptions":{"elk.port.side":"WEST"}},{"id":"p2","width":6,"height":6,"layoutOptions":{"elk.port.side":"EAST"}}]},{"id":"b","width":30,"height":30}],"edges":[{"id":"e1","sources":["p1"],"targets":["p2"],"labels":[{"id":"l1","text":"loop","width":20,"height":10}],"layoutOptions":{"elk.insideSelfLoops.yo":true}},{"id":"e2","sources":["p2"],"targets":["b"]}]}"#)?)?
+    assert at(leaf, "width")? == 130.0
+    assert at(leaf, "height")? == 65.0
+    assert at(leaf, "children/0/x")? == 18.0
+    assert at(leaf, "children/0/width")? == 44.0
+    assert at(leaf, "edges/0/sections/0/startPoint/x")? == 18.0
+    assert at(leaf, "edges/0/sections/0/endPoint/x")? == 62.0
+    assert at(leaf, "edges/0/labels/0/x")? == 30.0
+    assert at(leaf, "edges/0/labels/0/y")? == 30.0
+
+    let tree = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.hierarchyHandling":"INCLUDE_CHILDREN"},"children":[{"id":"a","layoutOptions":{"elk.insideSelfLoops.activate":true,"elk.portConstraints":"FIXED_SIDE"},"ports":[{"id":"p1","width":6,"height":6,"layoutOptions":{"elk.port.side":"WEST"}},{"id":"p2","width":6,"height":6,"layoutOptions":{"elk.port.side":"EAST"}}],"children":[{"id":"a1","width":30,"height":20}]},{"id":"b","width":30,"height":30}],"edges":[{"id":"e1","sources":["p1"],"targets":["p2"],"layoutOptions":{"elk.insideSelfLoops.yo":true}},{"id":"e2","sources":["a1"],"targets":["b"]}]}"#)?)?
+    assert at(tree, "width")? == 140.0
+    assert at(tree, "height")? == 82.0
+    assert at(tree, "children/0/width")? == 54.0
+    assert at(tree, "edges/0/sections/0/startPoint/x")? == 12.0
+    assert at(tree, "edges/0/sections/0/endPoint/x")? == 78.0
 }

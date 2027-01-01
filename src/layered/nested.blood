@@ -256,6 +256,7 @@ priv fn split_inside(mut a: Arena, mut levels: Vec<Level>, mut links: Links, g: 
         let .Some(inner) = a.nodes[node.i].nested else { continue }
         let found = split_inside(mut a, mut levels, mut links, g, inner)?
         for gate in found { gates.push(gate.clone()) }
+        transform_inside_self_loops(mut a, mut levels[inner], mut links, node, inner)?
         if levels[inner].external { represent_all_ports(mut a, mut levels[inner], node, inner)? }
     }
     // `processInnerHierarchicalEdgeSegments`: edges from the graphs inside to this one, and through it.
@@ -379,15 +380,51 @@ priv fn represent_port(mut a: Arena, level: u64, port: PortId, freedom: PortFree
     inner
 }
 
+/// `transformInsideSelfLoops`: moves a nested node's inside self loops into its inner level as edges between external port dummies.
+priv fn transform_inside_self_loops(mut a: Arena, mut level: Level, mut links: Links, node: NodeId, index: u64) fails { elk.Error } {
+    if !a.nodes[node.i].inside_loops { return }
+    let freedom = a.nodes[node.i].freedom
+    let direction = level.settings.direction
+    for port in a.nodes[node.i].ports.clone() {
+        for edge in a.ports[port.i].outgoing.clone() {
+            if a.target_node(edge) != node || !a.edges[edge.i].inside_loop { continue }
+            let src_port = a.edges[edge.i].source
+            let tgt_port = a.edges[edge.i].target
+            let src_inner = if a.ports[src_port.i].inner is .Some(known) {
+                known
+            } else {
+                let d = represent_port(mut a, index, src_port, freedom, -1, .Some(a.nodes[node.i].size), direction)?
+                level.part.nodes.push(d)
+                d
+            }
+            let tgt_inner = if a.ports[tgt_port.i].inner is .Some(known) {
+                known
+            } else {
+                let d = represent_port(mut a, index, tgt_port, freedom, 1, .Some(a.nodes[node.i].size), direction)?
+                level.part.nodes.push(d)
+                d
+            }
+            let part = add_segment(mut a, edge, a.nodes[src_inner.i].ports[0], a.nodes[tgt_inner.i].ports[0])
+            links.add(edge, part, index, true)
+            level.external = true
+        }
+    }
+}
+
 /// `calculateNetFlow`, for a port in the arena.
 priv fn inner_net_flow(a: Arena, levels: Vec<Level>, port: PortId) -> i64 {
     let node = a.ports[port.i].node
+    let inside_enabled = a.nodes[node.i].inside_loops
     let flow = 0i64
     for edge in a.ports[port.i].outgoing {
-        flow += if levels[a.nodes[a.target_node(edge).i].level].parent == .Some(node) { -1 } else { 1 }
+        let is_loop = a.target_node(edge) == node
+        let is_inside = is_loop && inside_enabled && a.edges[edge.i].inside_loop
+        flow += if is_inside { -1 } else if is_loop { 1 } else if levels[a.nodes[a.target_node(edge).i].level].parent == .Some(node) { -1 } else { 1 }
     }
     for edge in a.ports[port.i].incoming {
-        flow += if levels[a.nodes[a.source_node(edge).i].level].parent == .Some(node) { 1 } else { -1 }
+        let is_loop = a.source_node(edge) == node
+        let is_inside = is_loop && inside_enabled && a.edges[edge.i].inside_loop
+        flow += if is_inside { 1 } else if is_loop { -1 } else if levels[a.nodes[a.source_node(edge).i].level].parent == .Some(node) { 1 } else { -1 }
     }
     flow
 }

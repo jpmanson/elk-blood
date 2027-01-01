@@ -66,7 +66,7 @@ priv fn import_graph(mut g: elk.graph.Graph, parent: elk.graph.NodeId, nested: b
         }
         if skipped { continue }
         let inner: Option<u64> = .None
-        if nested && !g.nodes[child.i].children.is_empty() && joins_layout(g, child) {
+        if nested && (!g.nodes[child.i].children.is_empty() || has_inside_self_loops(g, child)) && joins_layout(g, child) {
             apply_base_spacing(mut g.nodes[child.i].props)
             let level = open_level(g, child, .Some(direction))?
             refuse_nested_order(level.settings, g.nodes[child.i].id)?
@@ -108,6 +108,26 @@ priv fn refuse_nested_order(settings: Settings, owner: str) fails { elk.Error } 
     if refused { fail elk.Error.InvalidGraph("This cycle breaking strategy does not work for graphs inside others (on '$owner').") }
 }
 
+/// Whether `node` has inside self loops enabled and at least one self loop marked `yo`.
+priv fn has_inside_self_loops(g: elk.graph.Graph, node: elk.graph.NodeId) -> bool {
+    if !g.nodes[node.i].props.flag(elk.options.INSIDE_SELF_LOOPS_ACTIVATE) { return false }
+    for edge in g.nodes[node.i].outgoing {
+        if is_node_inside_loop(g, edge, node) { return true }
+    }
+    for port in g.nodes[node.i].ports {
+        for edge in g.ports[port.i].outgoing {
+            if is_node_inside_loop(g, edge, node) { return true }
+        }
+    }
+    false
+}
+
+priv fn is_node_inside_loop(g: elk.graph.Graph, edge: elk.graph.EdgeId, node: elk.graph.NodeId) -> bool {
+    g.edges[edge.i].sources.len() == 1 && g.edges[edge.i].targets.len() == 1
+        && g.node_of(g.edges[edge.i].sources[0]) == node && g.node_of(g.edges[edge.i].targets[0]) == node
+        && g.edges[edge.i].props.flag(elk.options.INSIDE_SELF_LOOPS_YO)
+}
+
 /// Whether the node's children are laid out along with the node.
 priv fn joins_layout(g: elk.graph.Graph, node: elk.graph.NodeId) -> bool {
     let props = g.nodes[node.i].props.clone()
@@ -130,7 +150,8 @@ priv fn import_node(mut all: Imported, g: elk.graph.Graph, child: elk.graph.Node
     let rect = g.nodes[child.i].rect
     let node = all.arena.add_node(.Normal, .Some(child), elk.graph.Point { x: rect.width, y: rect.height })
     all.arena.nodes[node.i].level = level
-    all.arena.nodes[node.i].compound = !g.nodes[child.i].children.is_empty()
+    all.arena.nodes[node.i].compound = !g.nodes[child.i].children.is_empty() || props.flag(elk.options.INSIDE_SELF_LOOPS_ACTIVATE)
+    all.arena.nodes[node.i].inside_loops = props.flag(elk.options.INSIDE_SELF_LOOPS_ACTIVATE)
     all.arena.nodes[node.i].at = elk.graph.Point { x: rect.x, y: rect.y }
     all.arena.nodes[node.i].priority = props.int(PRIORITY, 0)
     all.arena.nodes[node.i].minimum = props.vector(elk.options.NODE_SIZE_MINIMUM) ?? elk.graph.Point {}
@@ -190,13 +211,26 @@ priv fn import_flat_edges(mut all: Imported, g: elk.graph.Graph, parent: elk.gra
         check_ends(g.edges[i])?
         let from = g.node_of(g.edges[i].sources[0])
         let to = g.node_of(g.edges[i].targets[0])
+        let is_inside_loop = from == to && g.nodes[from.i].props.flag(elk.options.INSIDE_SELF_LOOPS_ACTIVATE) && g.edges[i].props.flag(elk.options.INSIDE_SELF_LOOPS_YO)
         let from_child = g.nodes[from.i].parent == .Some(parent)
         let to_child = g.nodes[to.i].parent == .Some(parent)
         let siblings = from_child && to_child
         let to_graph = (from_child && to == parent) != (to_child && from == parent)
-        if siblings || to_graph {
+        if !is_inside_loop && (siblings || to_graph) {
             let added = import_edge(mut all, g, elk.graph.EdgeId { i }, parent, 0)?
             if ordered { all.arena.edges[added.i].order = .Some(place) }
+        }
+    }
+    if g.nodes[parent.i].parent is .Some(outer) {
+        for i in 0..g.edges.len() {
+            if g.edges[i].container != outer { continue }
+            if g.edges[i].props.flag(elk.options.NO_LAYOUT) { continue }
+            check_ends(g.edges[i])?
+            let from = g.node_of(g.edges[i].sources[0])
+            let to = g.node_of(g.edges[i].targets[0])
+            if from == parent && to == parent && g.nodes[parent.i].props.flag(elk.options.INSIDE_SELF_LOOPS_ACTIVATE) && g.edges[i].props.flag(elk.options.INSIDE_SELF_LOOPS_YO) {
+                let _ = import_edge(mut all, g, elk.graph.EdgeId { i }, parent, 0)?
+            }
         }
     }
 }
@@ -219,8 +253,9 @@ priv fn import_all_edges(mut all: Imported, g: elk.graph.Graph, parent: elk.grap
             let to = g.node_of(g.edges[edge.i].targets[0])
             if g.edges[edge.i].props.flag(elk.options.NO_LAYOUT) { continue }
             if g.nodes[from.i].props.flag(elk.options.NO_LAYOUT) || g.nodes[to.i].props.flag(elk.options.NO_LAYOUT) { continue }
+            let is_inside_loop = from == to && g.nodes[from.i].props.flag(elk.options.INSIDE_SELF_LOOPS_ACTIVATE) && g.edges[edge.i].props.flag(elk.options.INSIDE_SELF_LOOPS_YO)
             let around = graph
-            if g.is_inside(to, from) { around = from } else if g.is_inside(from, to) { around = to }
+            if is_inside_loop || g.is_inside(to, from) { around = from } else if g.is_inside(from, to) { around = to }
             let level = all.level_inside(.Some(around))
             let added = import_edge(mut all, g, edge, around, level)?
             if ordered { all.arena.edges[added.i].order = .Some(place) }
@@ -287,6 +322,7 @@ priv fn import_edge(mut all: Imported, g: elk.graph.Graph, input: elk.graph.Edge
         if all.arena.ports[port.i].incoming.len() > 1 || all.arena.ports[port.i].outgoing.len() > 1 { all.levels[level].shared_ports = true }
     }
     all.arena.edges[edge.i].thickness = props.double(EDGE_THICKNESS, 1.0)
+    all.arena.edges[edge.i].inside_loop = props.flag(elk.options.INSIDE_SELF_LOOPS_YO)
     all.arena.edges[edge.i].sweep_group = props.int(SWEEP_GROUP, 0)
     if all.levels[level].settings.crossings == CROSSINGS_INTERACTIVE && !given.sections.is_empty() && !given.sections[0].bends.is_empty() {
         let route: Vec<elk.graph.Point> = [given.sections[0].start]
@@ -351,7 +387,8 @@ priv fn import_port(mut a: Arena, g: elk.graph.Graph, node: NodeId, port: elk.gr
         a.ports[added.i].anchor_given = true
     }
     if fixed { a.set_side(added, side) }
-    if !g.nodes[g.ports[port.i].parent.i].children.is_empty() { a.ports[added.i].inside = elk.core.leads_inside(g, port) }
+    let owner = g.ports[port.i].parent
+    if !g.nodes[owner.i].children.is_empty() || g.nodes[owner.i].props.flag(elk.options.INSIDE_SELF_LOOPS_ACTIVATE) { a.ports[added.i].inside = elk.core.leads_inside(g, port) }
     for label in g.ports[port.i].labels {
         if is_visible(g.labels[label.i]) { a.ports[added.i].labels.push(a.add_label(g, label)) }
     }

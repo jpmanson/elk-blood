@@ -4,6 +4,7 @@
 // LABELS=1 adds labels to nodes and ports, and options that size nodes.
 // EDGE_LABELS=1 adds labels to edges, and options that place them.
 // LOOPS=1 adds self loops, and options that place them.
+// INSIDE_LOOPS=1 routes some self loops inside their node.
 // NESTED=ports puts graphs with ports of their own inside nodes, and leads edges from there to their inner nodes.
 // NESTED=tree also lays out most of those together with the graph around them, and adds edges between any levels.
 // STRATEGIES=1 adds other strategies for cycles and layers, and nodes that have to go to the first or last layer.
@@ -49,7 +50,8 @@ const withOrdering = !!process.env.ORDERING;
 const withShaping = !!process.env.SHAPING;
 const withCompaction = !!process.env.COMPACTION;
 const withDetails = !!process.env.DETAILS;
-const withLoops = !!process.env.LOOPS;
+const withLoops = !!process.env.LOOPS || !!process.env.INSIDE_LOOPS;
+const withInsideLoops = !!process.env.INSIDE_LOOPS;
 const withEdgeLabels = !!process.env.EDGE_LABELS;
 const strategies = ['MEDIAN_LAYER', 'TAIL_LAYER', 'HEAD_LAYER', 'SPACE_EFFICIENT_LAYER', 'WIDEST_LAYER', 'CENTER_LAYER'];
 const inline = withEdgeLabels && pick([0, 0, 0.3, 1]);
@@ -331,6 +333,7 @@ function graph(n) {
       if (withLoops && chance(0.4)) child.layoutOptions = { ...child.layoutOptions,
         'elk.layered.edgeRouting.selfLoopDistribution': pick(['EQUALLY', 'EQUALLY', 'NORTH', 'NORTH_SOUTH']),
         'elk.layered.edgeRouting.selfLoopOrdering': pick(['STACKED', 'REVERSE_STACKED', 'SEQUENCED']) };
+      if (withInsideLoops && chance(0.5)) child.layoutOptions = { ...child.layoutOptions, 'elk.insideSelfLoops.activate': true };
       if (withLabels && chance(0.6)) addLabels(child, p => `${p}${n}_${ids++}`);
       return child;
     });
@@ -366,6 +369,7 @@ function graph(n) {
           edge.sections = [{ id: `s${n}_${ids++}`, startPoint: point(), endPoint: point(), bendPoints: Array.from({ length: int(0, 4) }, point) }];
         }
       }
+      if (withInsideLoops && isLoop && edge.sources[0].startsWith('p') && edge.targets[0].startsWith('p') && chance(0.8)) o['elk.insideSelfLoops.yo'] = true;
       if (Object.keys(o).length) edge.layoutOptions = o;
       if (withEdgeLabels && chance(0.6)) addEdgeLabels(edge, p => `${p}${n}_${ids++}`);
       if (withEdgeLabels && chance(0.1)) edge.layoutOptions = { ...edge.layoutOptions, 'elk.edge.thickness': pick([-1, 0, 3, next() * 5]) };

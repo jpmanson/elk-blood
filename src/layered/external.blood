@@ -87,16 +87,19 @@ priv fn add_external(mut a: Arena, outlet: Outlet, freedom: PortFreedom, directi
 /// `calculateNetFlow`: how many more edges run out of the port into the world than into the node.
 priv fn net_flow(g: elk.graph.Graph, port: elk.graph.PortId) -> i64 {
     let node = g.ports[port.i].parent
+    let inside_enabled = g.nodes[node.i].props.flag(elk.options.INSIDE_SELF_LOOPS_ACTIVATE)
     let flow = 0i64
     for edge in g.ports[port.i].outgoing {
         let other = g.node_of(g.edges[edge.i].targets[0])
         let is_loop = g.edges[edge.i].sources.len() == 1 && other == node
-        flow += if !is_loop && (other == node || g.nodes[other.i].parent == .Some(node)) { -1 } else { 1 }
+        let is_inside = is_loop && inside_enabled && g.edges[edge.i].props.flag(elk.options.INSIDE_SELF_LOOPS_YO)
+        flow += if is_inside { -1 } else if is_loop { 1 } else if other == node || g.nodes[other.i].parent == .Some(node) { -1 } else { 1 }
     }
     for edge in g.ports[port.i].incoming {
         let other = g.node_of(g.edges[edge.i].sources[0])
         let is_loop = g.edges[edge.i].targets.len() == 1 && other == node
-        flow += if !is_loop && (other == node || g.nodes[other.i].parent == .Some(node)) { 1 } else { -1 }
+        let is_inside = is_loop && inside_enabled && g.edges[edge.i].props.flag(elk.options.INSIDE_SELF_LOOPS_YO)
+        flow += if is_inside { 1 } else if is_loop { -1 } else if other == node || g.nodes[other.i].parent == .Some(node) { 1 } else { -1 }
     }
     flow
 }
@@ -118,16 +121,21 @@ priv fn settle_port_sides(mut g: elk.graph.Graph, node: elk.graph.NodeId, freedo
 
 /// `checkExternalPorts`: whether any port matters for the inside of the node, and whether any has several edges there.
 priv fn inner_ports(g: elk.graph.Graph, node: elk.graph.NodeId, port_labels: u64) -> (bool, bool) {
+    let inside_enabled = g.nodes[node.i].props.flag(elk.options.INSIDE_SELF_LOOPS_ACTIVATE)
     let found = false
     let shared = false
     for port in g.nodes[node.i].ports {
         if found && shared { break }
         let edges = 0u64
         for edge in g.ports[port.i].incoming {
-            if g.nodes[g.node_of(other_end(g, edge, port)).i].parent == .Some(node) { edges += 1 }
+            let other = g.node_of(other_end(g, edge, port))
+            let is_inside = inside_enabled && g.edges[edge.i].sources.len() == 1 && g.edges[edge.i].targets.len() == 1 && other == node && g.edges[edge.i].props.flag(elk.options.INSIDE_SELF_LOOPS_YO)
+            if g.nodes[other.i].parent == .Some(node) || is_inside { edges += 1 }
         }
         for edge in g.ports[port.i].outgoing {
-            if g.nodes[g.node_of(other_end(g, edge, port)).i].parent == .Some(node) { edges += 1 }
+            let other = g.node_of(other_end(g, edge, port))
+            let is_inside = inside_enabled && g.edges[edge.i].sources.len() == 1 && g.edges[edge.i].targets.len() == 1 && other == node && g.edges[edge.i].props.flag(elk.options.INSIDE_SELF_LOOPS_YO)
+            if g.nodes[other.i].parent == .Some(node) || is_inside { edges += 1 }
         }
         if edges > 0 || (port_labels & elk.core.PORT_LABELS_INSIDE != 0 && !g.ports[port.i].labels.is_empty()) { found = true }
         if edges > 1 { shared = true }

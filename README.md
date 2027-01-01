@@ -21,7 +21,8 @@ Lee y escribe el mismo JSON que `elkjs`.
 | `layered`: ids de capa y posición, y `interactiveLayout` | se aceptan sin efecto, igual que en `elkjs` |
 | `layered`: comentarios (`commentBox`), alineación (`alignment`, `contentAlignment`), `directionCongruency`, puertos que cambian de lado, `portSortingStrategy` y espacios propios de un nodo (`spacing.individual`, `individualSpacings`, `spacing.baseValue`, `portsSurrounding`) | hecho |
 | `layered`: compactación tras el trazado (`postCompaction`) y de componentes conexas (`compaction.connectedComponents`) | hecho |
-| `layered`: `insideSelfLoops` y opciones `topdown` | pendiente: devuelven `Error.Unsupported` |
+| `layered`: self loops interiores (`insideSelfLoops.activate`, `insideSelfLoops.yo`) | hecho |
+| `layered`: opciones `topdown` | pendiente: devuelven `Error.Unsupported` |
 | Resto de algoritmos | pendiente: devuelven `Error.Unsupported` |
 
 ## Uso
@@ -59,7 +60,7 @@ capa. `ROUTING=polyline` y `ROUTING=splines` trazan así la mayoría de las aris
 `feedbackEdges`, particiones, `nodePromotion` y `highDegreeNodes`. `ORDERING=1` elige otras formas de reducir los cruces
 y de seguir el orden de entrada. `SHAPING=1` corta grafos en filas, reparte capas y añade hipernodos.
 `DETAILS=1` añade comentarios, alineaciones, rotación y espacios propios de los nodos. `COMPACTION=1` activa la
-compactación tras el trazado y de componentes conexas. Las opciones se pueden combinar, salvo los
+compactación tras el trazado y de componentes conexas. `INSIDE_LOOPS=1` traza self loops por dentro de su nodo. Las opciones se pueden combinar, salvo los
 valores de una misma.
 
 `TOLERANCE=0` exige igualdad exacta; `REASONS=1` muestra los errores en que coinciden ambos.
@@ -69,7 +70,7 @@ valores de una misma.
 - **`float`:** Java redondea algunas opciones a 32 bits y `elkjs` no. Este port sigue a `elkjs`, así que puede
   diferir de Java en torno a 1e-8.
 - **`randomSeed: 0`:** ELK usa el reloj; aquí es una semilla más, para que el resultado se repita.
-- **Sin portar aún:** `individualSpacings`, layout topdown, self loops interiores, ids de opciones antiguos
+- **Sin portar aún:** layout topdown, ids de opciones antiguos
   (`de.cau.cs.kieler.*`) y las referencias entre secciones de una arista (se copian sin validar).
 - **Fallos de `elkjs`:** en algunos grafos con etiquetas, self loops o niveles anidados con puertos al norte o al sur,
   `elkjs` se cae con un error interno y este port devuelve un layout. `compare.js` los cuenta en `onlyElkFails`.
