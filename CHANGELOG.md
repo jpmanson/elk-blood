@@ -4,9 +4,15 @@ Versions follow [Semantic Versioning](https://semver.org). Before `1.0.0`, a new
 public API, and a patch version, such as `0.1.1`, cannot. Each version says which ELK it follows, because a newer ELK can lay out
 the same graph differently.
 
-## Unreleased
+## 0.2.0 - 2027-01-01
 
-- **Python:** the `elk-blood` package, with wheels for Linux and macOS.
+It still follows ELK 0.12.2 and needs Blood 0.0.28. The layouts are the same, and nothing in the public API was removed.
+
+- **Python:** the `elk-blood` package for PyPI, with wheels for Linux (x86-64 and ARM) and macOS 15 or later (Apple silicon).
+- **SVG:** `layout.to_svg()` and `elk.layout_svg` draw a layout as a standalone document. `elk.SvgStyle` sets the colors, sizes
+  and edges, with `to_svg_with` and `layout_svg_with`.
+- **Command line:** `--svg` prints that document instead of JSON.
+- **Demo:** a [page](https://jpmanson.github.io/elk-blood/) that runs elk-blood in the browser.
 
 ## 0.1.1 - 2027-01-01
 

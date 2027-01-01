@@ -49,7 +49,7 @@ Every picture here was laid out by elk-blood from a file in [`examples`](example
 ### As a library
 
 ```sh
-blood pkg add github:jpmanson/elk-blood@v0.1.1 --name elk
+blood pkg add github:jpmanson/elk-blood@v0.2.0 --name elk
 ```
 
 It needs no capabilities: the library only computes.
