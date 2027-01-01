@@ -45,6 +45,8 @@ function makeGraph(depth) {
       node.ports = [];
       for (let k = 0; k < int(1, 2); k++) {
         const p = { id: `${id}_p${k}`, x: int(0, node.width), y: int(0, node.height), width: 6, height: 6 };
+        // ELK refuses ports without a side.
+        if (next() < 0.98) p.layoutOptions = { 'elk.port.side': pick(['NORTH', 'EAST', 'SOUTH', 'WEST']) };
         if (next() < 0.5) p.labels = [{ text: `P${k}`, x: 2, y: -8, width: 12, height: 8 }];
         node.ports.push(p);
       }

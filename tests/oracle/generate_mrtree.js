@@ -24,7 +24,8 @@ function makeGraph(idx) {
     const weighting = pick(['MODEL_ORDER', 'DESCENDANTS', 'FAN', 'CONSTRAINT']);
     if (chance(0.85)) o['elk.mrtree.weighting'] = weighting;
     if (chance(0.6)) o['elk.mrtree.searchOrder'] = pick(['DFS', 'BFS']);
-    if (chance(0.8)) o['elk.mrtree.edgeRoutingMode'] = pick(['AVOID_OVERLAP', 'MIDDLE_TO_MIDDLE', 'NONE']);
+    // ELK always fails with NONE if there are edges.
+    if (chance(0.8)) o['elk.mrtree.edgeRoutingMode'] = chance(0.05) ? 'NONE' : pick(['AVOID_OVERLAP', 'MIDDLE_TO_MIDDLE']);
     if (forceCompaction || chance(0.4)) o['elk.mrtree.compaction'] = true;
     if (chance(0.35)) o['elk.separateConnectedComponents'] = false;
     if (chance(0.3)) o['elk.spacing.nodeNode'] = int(5, 40);
@@ -60,7 +61,8 @@ function makeGraph(idx) {
           id: id('p'),
           width: int(2, 8),
           height: int(2, 8),
-          layoutOptions: chance(0.85) ? { 'elk.port.side': pick(['NORTH', 'EAST', 'SOUTH', 'WEST']) } : {},
+          // ELK refuses ports without a side.
+          layoutOptions: chance(0.995) ? { 'elk.port.side': pick(['NORTH', 'EAST', 'SOUTH', 'WEST']) } : {},
         }));
       }
       if (withNested && depth === 0 && chance(0.25)) {

@@ -1,4 +1,4 @@
-// elkjs without six bugs that would hide everything else. Each patch has to find its place in the source.
+// elkjs without eight bugs that would hide everything else. Each patch has to find its place in the source.
 const fs = require('fs'), Module = require('module'), ELK = require('elkjs/lib/elk-api.js').default;
 const file = require.resolve('elkjs/lib/elk-worker.js');
 const patches = [
@@ -15,6 +15,15 @@ const patches = [
   // where equal numbers are no longer the same object, and leaves all nodes in one layer.
   [/oldLayerId = castTo\(\$getKey_0\(this\$static\.biLayerMap, node\), 14\)\.value_0;/, 1, found => `${found}
   if (Math.abs(oldLayerId) > 120) throw new Error('node promotion does not end');`],
+  // Two bend points of `force` in the same place are moved apart along both of their edges. If those are opposite, the
+  // steps cancel each other out, and ELK tries forever.
+  [/while \(pu\.x_0 - pv\.x_0 == 0 && pu\.y_0 - pv\.y_0 == 0\) \{/, 1, found => `let tries = 0;
+  ${found}
+    if (++tries > 1000) throw new Error('two bend points stay in the same place');`],
+  // The priority queue of GWT, unlike Java's, can be out of order after something is removed from its middle. Then `stress`
+  // gets wrong distances between nodes, mostly in graphs with more than ten of them. A sorted array is a valid heap.
+  [/\$remove_25\(nodes, v\);(?=\n\s*checkCriticalState_0\(\$offer\(nodes, v\))/, 1, () => `nodes.heap.array.splice(nodes.heap.array.indexOf(v), 1);
+        nodes.heap.array.sort((a, b) => dist[a.id_0] - dist[b.id_0]);`],
   // PartitionMidprocessor connects partitions even if that closes a cycle, and then layering may never end.
   [/\$connectNodes\(castTo\(\$get\(partitionToNodesMap, firstId\)[^\n]*\n[^\n]*\n  \}/, 1, found => `${found}
   const state = new Map(), visit = node => {

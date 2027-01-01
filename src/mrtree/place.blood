@@ -387,7 +387,7 @@ priv fn compute_compact_constraints(mut a: TArena, tg: TGraph, pad: f64) {
                 if cmp == .Equal { exists = true; pos = k; break }
                 if cmp == .Less { pos = k; break }
             }
-            if !exists { active.insert(pos, r) catch { std.NotFound { .. } => {} } }
+            if !exists { active.insert(pos, r) catch { std.NotFound { .. } => { active.push(r) } } }
             // headMap(r, false): strictly less than key_r
             let head_last: Option<TNodeId> = .None
             for k in 0..active.len() {

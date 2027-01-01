@@ -48,6 +48,8 @@ function makeGraph(depth) {
     }
     if (withLabels && next() < 0.35) {
       node.ports = [{ id: `${id}_p0`, x: int(0, node.width), y: int(0, node.height), width: 6, height: 6 }];
+      // ELK refuses ports without a side.
+      if (next() < 0.98) node.ports[0].layoutOptions = { 'elk.port.side': pick(['NORTH', 'EAST', 'SOUTH', 'WEST']) };
     }
     if (withNested && depth === 0 && next() < 0.25) {
       const sub = makeGraph(1);

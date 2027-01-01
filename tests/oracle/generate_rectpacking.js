@@ -22,13 +22,14 @@ function makeGraph() {
     };
     const widthStrat = pick(['GREEDY', 'GREEDY', 'TARGET_WIDTH']);
     if (chance(0.7)) o['elk.rectpacking.widthApproximation.strategy'] = widthStrat;
-    if (widthStrat === 'TARGET_WIDTH' && chance(0.85)) {
+    if (widthStrat === 'TARGET_WIDTH' && chance(0.98)) {
       o['elk.rectpacking.widthApproximation.targetWidth'] = int(40, 300);
     }
     if (chance(0.7)) o['elk.rectpacking.widthApproximation.optimizationGoal'] = pick(['ASPECT_RATIO_DRIVEN', 'MAX_SCALE_DRIVEN', 'AREA_DRIVEN']);
     if (chance(0.4)) o['elk.rectpacking.widthApproximation.lastPlaceShift'] = false;
 
-    const packStrat = pick(['COMPACTION', 'COMPACTION', 'SIMPLE', 'NONE']);
+    // ELK mostly fails with NONE, as later steps need rows.
+    const packStrat = chance(0.05) ? 'NONE' : pick(['COMPACTION', 'COMPACTION', 'SIMPLE']);
     if (chance(0.75)) o['elk.rectpacking.packing.strategy'] = packStrat;
     if (packStrat === 'COMPACTION') {
       if (chance(0.35)) o['elk.rectpacking.packing.compaction.rowHeightReevaluation'] = true;

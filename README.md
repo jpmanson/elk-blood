@@ -140,10 +140,14 @@ valores de una misma.
   `elkjs` queda en bucle infinito; este port devuelve `Error.InvalidGraph`. En árboles simétricos con
   `optimizationCriteria: EDGE_LENGTH`, empates exactos de longitud pueden elegir un ángulo simétrico por diferencias de
   1 ULP entre `libm` y V8 en `sin`/`cos`.
-- **`force` y `stress`:** en `EadesModel` con partículas exactamente en el borde `d = 0` (`1/d²` vs `100`), una
-  diferencia de 1 ULP en `Math.log` puede cambiar de rama. En `stress`, con aristas paralelas de distinta
-  `desiredEdgeLength`, la `PriorityQueue` de GWT corrompe el heap al relajar dos veces el mismo nodo; este port usa un
-  Dijkstra exacto.
+- **`nodeSize.fixedGraphSize` con puertos que conectan hacia dentro:** ELK ajusta el tamaño de todos modos. El sitio para
+  puertos y etiquetas solo cuenta si el nodo tiene su propio `nodeSize.minimum`. Este port hace lo mismo.
+- **`force`:** con `EADES` y nodos justo a distancia 0 (`1/d²` o `100`), una diferencia en el último decimal de `Math.log`
+  puede cambiar de rama y acabar en otro resultado. Lo mismo pasa si una etiqueta cae justo sobre un codo de su arista. Con `repulsivePower` en aristas opuestas entre los mismos nodos, ELK no
+  termina si dos codos caen en el mismo sitio; este port los separa, y `tests/oracle/elk.js` hace que `elkjs` falle.
+- **`stress`:** la cola de prioridad de `elkjs` se desordena al quitar un elemento, y entonces calcula mal las distancias
+  entre nodos, sobre todo en grafos de más de diez. La de Java no lo hace. Este port da las distancias correctas, así que
+  el resultado puede no coincidir con `elkjs`; `tests/oracle/elk.js` lo corrige para comparar.
 
 ## Diseño
 

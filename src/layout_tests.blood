@@ -1521,3 +1521,26 @@ test "sporeCompaction and sporeOverlap compact and remove overlaps via Delaunay 
     assert (at(ov, "children/2/x")? - 128.0).abs() < 1e-9
     assert (at(ov, "edges/0/sections/0/endPoint/x")? - 128.0).abs() < 1e-9
 }
+
+test "layered fits topdown graphs of fixed size to their content" {
+    // Room for ports and labels only counts if the node has a minimum size of its own.
+    let out = std.json.Value.parse(layout_json(r#"{"id":"root","children":[{"id":"n2","width":100,"height":197,"layoutOptions":{"elk.topdownLayout":true,"elk.topdown.nodeType":"HIERARCHICAL_NODE","elk.nodeSize.fixedGraphSize":true,"elk.nodeSize.constraints":"PORTS NODE_LABELS MINIMUM_SIZE"},"children":[{"id":"n3","width":30,"height":30}],"edges":[{"id":"e7","sources":["n3"],"targets":["p6"]}],"ports":[{"id":"p6","width":6,"height":12}]}]}"#)?)?
+    assert at(out, "children/0/width")? == 54.0
+    assert at(out, "children/0/height")? == 54.0
+    let least = std.json.Value.parse(layout_json(r#"{"id":"root","children":[{"id":"n2","width":100,"height":197,"layoutOptions":{"elk.topdownLayout":true,"elk.topdown.nodeType":"HIERARCHICAL_NODE","elk.nodeSize.minimum":"(90, 60)","elk.nodeSize.fixedGraphSize":true,"elk.nodeSize.constraints":"PORTS NODE_LABELS MINIMUM_SIZE"},"children":[{"id":"n3","width":30,"height":30}],"edges":[{"id":"e7","sources":["n3"],"targets":["p6"]}],"ports":[{"id":"p6","width":6,"height":12}]}]}"#)?)?
+    assert at(least, "children/0/width")? == 100.0
+    assert at(least, "children/0/height")? == 197.0
+}
+
+test "stress measures distances in trees correctly, unlike elkjs" {
+    // From elkjs with the repaired queue of tests/oracle/elk.js.
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"algorithm":"stress","elk.randomSeed":3},"children":[{"id":"n0","width":30,"height":30},{"id":"n1","width":30,"height":30},{"id":"n2","width":30,"height":30},{"id":"n3","width":30,"height":30},{"id":"n4","width":30,"height":30},{"id":"n5","width":30,"height":30},{"id":"n6","width":30,"height":30},{"id":"n7","width":30,"height":30},{"id":"n8","width":30,"height":30},{"id":"n9","width":30,"height":30}],"edges":[{"id":"e0","sources":["n0"],"targets":["n1"]},{"id":"e1","sources":["n0"],"targets":["n2"]},{"id":"e2","sources":["n0"],"targets":["n3"]},{"id":"e3","sources":["n0"],"targets":["n4"]},{"id":"e4","sources":["n3"],"targets":["n5"]},{"id":"e5","sources":["n3"],"targets":["n6"]},{"id":"e6","sources":["n0"],"targets":["n7"]},{"id":"e7","sources":["n7"],"targets":["n8"]},{"id":"e8","sources":["n4"],"targets":["n9"]}]}"#)?)?
+    assert (at(out, "width")? - 457.0150211175089).abs() < 1e-6
+    assert (at(out, "children/4/x")? - 283.9258914852827).abs() < 1e-6
+}
+
+test "force separates the bend points of opposite edges" {
+    // ELK never ends here.
+    let out = std.json.Value.parse(layout_json(r#"{"id":"root","layoutOptions":{"algorithm":"force"},"children":[{"id":"a","width":30,"height":30},{"id":"b","width":30,"height":30}],"edges":[{"id":"e1","sources":["a"],"targets":["b"],"layoutOptions":{"elk.force.repulsivePower":1}},{"id":"e2","sources":["b"],"targets":["a"],"layoutOptions":{"elk.force.repulsivePower":1}}]}"#)?)?
+    assert at(out, "edges/0/sections/0/bendPoints/0/y")? != at(out, "edges/1/sections/0/bendPoints/0/y")?
+}

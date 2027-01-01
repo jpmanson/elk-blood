@@ -1,7 +1,8 @@
-// Prints random ELK force/stress graphs, one per line. Usage: node generate_force.js [count] [seed]
+// Prints random ELK force/stress graphs, one per line. Usage: node generate_force.js [count] [seed] [max nodes]
 // Env flags: STRESS=1, LABELS=1, BENDPOINTS=1, NESTED=1
 const count = +(process.argv[2] ?? 300);
 let state = +(process.argv[3] ?? 1);
+const maxNodes = +(process.argv[4] ?? 12);
 const isStress = !!process.env.STRESS;
 const withLabels = !!process.env.LABELS;
 const withBends = !!process.env.BENDPOINTS;
@@ -46,7 +47,7 @@ function makeGraph() {
     if (chance(0.15)) o['elk.nodeSize.fixedGraphSize'] = true;
     if (chance(0.15)) o['elk.omitNodeMicroLayout'] = true;
 
-    const n = depth === 0 ? int(2, 10) : int(2, 4);
+    const n = depth === 0 ? int(2, maxNodes) : int(2, 4);
     const children = [];
     for (let i = 0; i < n; i++) {
       const no = {};
@@ -75,7 +76,7 @@ function makeGraph() {
     }
 
     const edges = [];
-    const m = int(1, Math.min(n * 2, 14));
+    const m = int(1, n * 2);
     for (let k = 0; k < m; k++) {
       const s = children[int(0, n - 1)];
       const t = children[int(0, n - 1)];

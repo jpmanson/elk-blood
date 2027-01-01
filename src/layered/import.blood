@@ -494,9 +494,12 @@ priv fn export_graph(mut g: elk.graph.Graph, mut a: Arena, levels: Vec<Level>, l
             }
         } else {
             let size = padded_size(level.part, pad)
-            // The minimum counts here even for a graph of fixed size, with the room for ports and labels in it.
-            size.x = elk.util.java_max(size.x, level.minimum.x)
-            size.y = elk.util.java_max(size.y, level.minimum.y)
+            // `ElkUtil.resizeNode` applies the minimum even to a graph of fixed size. The room for ports and labels is only
+            // in it if the input has a minimum: ELK adds it to that very object.
+            if g.nodes[level.origin.i].props.has(elk.options.NODE_SIZE_MINIMUM) {
+                size.x = elk.util.java_max(size.x, level.minimum.x)
+                size.y = elk.util.java_max(size.y, level.minimum.y)
+            }
             if level.external {
                 let fixed = elk.options.Value.Enum(elk.options.PORT_CONSTRAINTS_FIXED_POS)
                 g.nodes[level.origin.i].props.set(elk.options.PORT_CONSTRAINTS, move fixed)
