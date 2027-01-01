@@ -173,6 +173,8 @@ const layers = ['groups', 'edges', 'nodes', 'labels'].map(() => svg.appendChild(
 const [groupLayer, edgeLayer, nodeLayer, labelLayer] = layers;
 let shown = { nodes: new Map(), edges: new Map(), view: null };
 let frame;
+let manualView = false;
+let dragged = false;
 
 /** The part of the graph to show, never enlarged more than a little. */
 function view(drawing) {
@@ -183,13 +185,42 @@ function view(drawing) {
   return [(drawing.width - width) / 2, (drawing.height - height) / 2, width, height];
 }
 
+function setViewBox(box) {
+  shown.view = box;
+  svg.setAttribute('viewBox', box.map(v => v.toFixed(2)).join(' '));
+}
+
+function zoomAt(factor, clientX, clientY) {
+  if (!shown.view || !shown.drawing) return;
+  cancelAnimationFrame(frame);
+  const stage = $('stage');
+  const rect = stage.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const [vx, vy, vw, vh] = shown.view;
+  const fit = view(shown.drawing);
+  const minW = fit[2] / 6;
+  const maxW = fit[2] * 5;
+  const nextW = Math.min(maxW, Math.max(minW, vw * factor));
+  const ratio = nextW / vw;
+  const nextH = vh * ratio;
+  const rx = (clientX - rect.left) / rect.width;
+  const ry = (clientY - rect.top) / rect.height;
+  manualView = true;
+  setViewBox([vx + (vw - nextW) * rx, vy + (vh - nextH) * ry, nextW, nextH]);
+}
+
+function fitView(animate = true) {
+  manualView = false;
+  if (shown.drawing) draw(shown.drawing, animate);
+}
+
 const mix = (a, b, t) => a.map((value, i) => value + (b[i] - value) * t);
 
 function draw(drawing, animate = true) {
   cancelAnimationFrame(frame);
   const old = shown;
   const moving = animate && !calm.matches && !document.hidden && old.view;
-  const next = { nodes: new Map(), edges: new Map(), view: view(drawing), drawing };
+  const next = { nodes: new Map(), edges: new Map(), view: manualView && old.view ? old.view : view(drawing), drawing };
   const steps = [];
 
   for (const [id, item] of old.nodes) if (!drawing.nodes.has(id)) item.element.remove();
@@ -337,7 +368,13 @@ const nested = source => (source.children ?? []).some(node => node.children?.len
 
 function optionsOf(source) {
   const get = name => Object.entries(source.layoutOptions ?? {}).find(([key]) => key === name || key.endsWith(`.${name}`))?.[1];
-  return { algorithm: (get('algorithm') ?? 'layered').split('.').pop(), direction: get('direction'), routing: get('edgeRouting'), spacing: get('spacing.nodeNode') };
+  const algorithm = (get('algorithm') ?? 'layered').split('.').pop();
+  return {
+    algorithm,
+    direction: get('direction'),
+    routing: get('edgeRouting'),
+    spacing: algorithm === 'disco' ? get('spacing.componentComponent') : get('spacing.nodeNode'),
+  };
 }
 
 function showControls() {
@@ -353,14 +390,19 @@ function applyControls(changed = null) {
   };
   const algorithm = controls.algorithm.value;
   const layered = algorithm === 'layered';
+  const disco = algorithm === 'disco';
   const spacing = Number(controls.spacing.value);
   const spaced = !document.querySelector('[name="spacing"]').closest('label').hidden;
   $('spacing-value').textContent = String(spacing);
   set('algorithm', algorithm);
   set('direction', layered || algorithm === 'mrtree' ? controls.direction.value : undefined);
   set('edgeRouting', layered ? controls.routing.value : undefined);
+  if (disco && !Object.keys(options).some(k => k.endsWith('componentLayoutAlgorithm'))) {
+    options['elk.disco.componentCompaction.componentLayoutAlgorithm'] = 'layered';
+  }
   if (changed === null || changed === controls.spacing || changed === controls.algorithm) {
-    set('spacing.nodeNode', spaced ? String(spacing) : undefined);
+    set('spacing.nodeNode', spaced && !disco ? String(spacing) : undefined);
+    set('spacing.componentComponent', disco ? String(spacing) : undefined);
     set('layered.spacing.nodeNodeBetweenLayers', layered ? String(Math.round(spacing * 1.7)) : undefined);
   }
   graph.layoutOptions = options;
@@ -489,10 +531,103 @@ $('remove').onclick = () => {
   run();
 };
 $('reset').onclick = () => open(controls.sample.value);
-$('stage').onclick = () => select(null);
+$('stage').onclick = () => {
+  if (dragged) { dragged = false; return; }
+  select(null);
+};
+$('zoom-in').onclick = event => {
+  event.stopPropagation();
+  const rect = $('stage').getBoundingClientRect();
+  zoomAt(0.75, rect.left + rect.width / 2, rect.top + rect.height / 2);
+};
+$('zoom-out').onclick = event => {
+  event.stopPropagation();
+  const rect = $('stage').getBoundingClientRect();
+  zoomAt(1 / 0.75, rect.left + rect.width / 2, rect.top + rect.height / 2);
+};
+$('zoom-fit').onclick = event => { event.stopPropagation(); fitView(true); };
+
+// Wheel zoom + pointer drag pan + 2-finger pinch zoom
+const stageEl = $('stage');
+const pointers = new Map();
+let panStart = null;
+let pinchStart = null;
+
+stageEl.addEventListener('wheel', event => {
+  if (!shown.view) return;
+  event.preventDefault();
+  const factor = Math.exp(event.deltaY * 0.0015);
+  zoomAt(factor, event.clientX, event.clientY);
+}, { passive: false });
+
+stageEl.addEventListener('pointerdown', event => {
+  if (event.button !== 0 || event.target.closest('.zoom, .message')) return;
+  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  if (pointers.size === 1) {
+    panStart = { id: event.pointerId, x: event.clientX, y: event.clientY, view: shown.view ? [...shown.view] : null, moved: false };
+    pinchStart = null;
+  } else if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    pinchStart = { dist: Math.hypot(b.x - a.x, b.y - a.y) || 1, midX: (a.x + b.x) / 2, midY: (a.y + b.y) / 2, view: shown.view ? [...shown.view] : null };
+    panStart = null;
+    dragged = true;
+  }
+});
+
+stageEl.addEventListener('pointermove', event => {
+  if (!pointers.has(event.pointerId)) return;
+  pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+  if (pinchStart && pointers.size === 2 && pinchStart.view) {
+    const [a, b] = [...pointers.values()];
+    const dist = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
+    const rect = stageEl.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const [vx, vy, vw, vh] = pinchStart.view;
+    const fit = view(shown.drawing);
+    const nextW = Math.min(fit[2] * 5, Math.max(fit[2] / 6, vw * (pinchStart.dist / dist)));
+    const ratio = nextW / vw;
+    const nextH = vh * ratio;
+    const rx = (pinchStart.midX - rect.left) / rect.width;
+    const ry = (pinchStart.midY - rect.top) / rect.height;
+    const dx = ((midX - pinchStart.midX) / rect.width) * nextW;
+    const dy = ((midY - pinchStart.midY) / rect.height) * nextH;
+    manualView = true;
+    setViewBox([vx + (vw - nextW) * rx - dx, vy + (vh - nextH) * ry - dy, nextW, nextH]);
+    return;
+  }
+  if (!panStart || panStart.id !== event.pointerId || !panStart.view) return;
+  const dxPx = event.clientX - panStart.x;
+  const dyPx = event.clientY - panStart.y;
+  if (!panStart.moved && Math.hypot(dxPx, dyPx) < 4) return;
+  if (!panStart.moved) {
+    panStart.moved = true;
+    dragged = true;
+    stageEl.classList.add('panning');
+    try { stageEl.setPointerCapture(event.pointerId); } catch {}
+  }
+  cancelAnimationFrame(frame);
+  const rect = stageEl.getBoundingClientRect();
+  if (!rect.width || !rect.height) return;
+  const [vx, vy, vw, vh] = panStart.view;
+  manualView = true;
+  setViewBox([vx - (dxPx / rect.width) * vw, vy - (dyPx / rect.height) * vh, vw, vh]);
+});
+
+function endPointer(event) {
+  pointers.delete(event.pointerId);
+  if (panStart?.id === event.pointerId) {
+    if (panStart.moved) stageEl.classList.remove('panning');
+    panStart = null;
+  }
+  if (pointers.size < 2) pinchStart = null;
+}
+stageEl.addEventListener('pointerup', endPointer);
+stageEl.addEventListener('pointercancel', endPointer);
 document.addEventListener('keydown', event => { if (event.key === 'Escape') select(null); });
 
 function open(name, animate = true) {
+  manualView = false;
   graph = structuredClone(samples[name]);
   select(null);
   const options = optionsOf(graph);
@@ -548,7 +683,7 @@ $('copy').onclick = async () => {
 
 new ResizeObserver(() => {
   const { clientWidth, clientHeight } = $('stage');
-  if (shown.drawing && clientWidth > 0 && clientHeight > 0) draw(shown.drawing, false);
+  if (shown.drawing && clientWidth > 0 && clientHeight > 0 && !manualView) draw(shown.drawing, false);
 }).observe($('stage'));
 
 // Gallery

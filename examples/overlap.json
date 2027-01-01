@@ -1,0 +1,27 @@
+{
+  "id": "root",
+  "layoutOptions": {
+    "algorithm": "sporeOverlap",
+    "elk.spacing.nodeNode": "18",
+    "elk.randomSeed": "1"
+  },
+  "children": [
+    { "id": "Core", "x": 90, "y": 70, "width": 70, "height": 36, "labels": [{ "text": "Core", "width": 32, "height": 16 }], "layoutOptions": { "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER" } },
+    { "id": "API", "x": 115, "y": 60, "width": 64, "height": 36, "labels": [{ "text": "API", "width": 24, "height": 16 }], "layoutOptions": { "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER" } },
+    { "id": "UI", "x": 130, "y": 85, "width": 64, "height": 36, "labels": [{ "text": "UI", "width": 16, "height": 16 }], "layoutOptions": { "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER" } },
+    { "id": "Cache", "x": 70, "y": 90, "width": 70, "height": 36, "labels": [{ "text": "Cache", "width": 40, "height": 16 }], "layoutOptions": { "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER" } },
+    { "id": "Queue", "x": 100, "y": 98, "width": 72, "height": 36, "labels": [{ "text": "Queue", "width": 42, "height": 16 }], "layoutOptions": { "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER" } },
+    { "id": "Store", "x": 65, "y": 55, "width": 68, "height": 36, "labels": [{ "text": "Store", "width": 34, "height": 16 }], "layoutOptions": { "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER" } },
+    { "id": "Worker", "x": 125, "y": 105, "width": 76, "height": 36, "labels": [{ "text": "Worker", "width": 46, "height": 16 }], "layoutOptions": { "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER" } },
+    { "id": "Logs", "x": 85, "y": 48, "width": 64, "height": 36, "labels": [{ "text": "Logs", "width": 30, "height": 16 }], "layoutOptions": { "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER" } }
+  ],
+  "edges": [
+    { "id": "e1", "sources": ["UI"], "targets": ["API"] },
+    { "id": "e2", "sources": ["API"], "targets": ["Core"] },
+    { "id": "e3", "sources": ["Core"], "targets": ["Cache"] },
+    { "id": "e4", "sources": ["Core"], "targets": ["Queue"] },
+    { "id": "e5", "sources": ["Core"], "targets": ["Store"] },
+    { "id": "e6", "sources": ["Queue"], "targets": ["Worker"] },
+    { "id": "e7", "sources": ["Core"], "targets": ["Logs"] }
+  ]
+}

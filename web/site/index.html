@@ -40,6 +40,8 @@
           <option value="radial">Modules</option>
           <option value="stress">Mesh</option>
           <option value="packing">Dashboard</option>
+          <option value="components">Components</option>
+          <option value="overlap">Overlaps</option>
         </select>
       </label>
       <label>Algorithm
@@ -51,6 +53,9 @@
           <option>force</option>
           <option>rectpacking</option>
           <option>box</option>
+          <option>disco</option>
+          <option>sporeOverlap</option>
+          <option>sporeCompaction</option>
         </select>
       </label>
       <label data-only="layered mrtree">Direction
@@ -68,13 +73,18 @@
           <option value="SPLINES">Splines</option>
         </select>
       </label>
-      <label data-only="layered mrtree radial rectpacking box"><span>Spacing <output id="spacing-value">26</output></span>
+      <label data-only="layered mrtree radial rectpacking box disco sporeOverlap sporeCompaction"><span>Spacing <output id="spacing-value">26</output></span>
         <input type="range" name="spacing" min="6" max="70" value="26">
       </label>
     </form>
 
     <div class="stage" id="stage">
       <svg id="graph" role="group" aria-label="The graph"></svg>
+      <div class="zoom" role="group" aria-label="Zoom">
+        <button type="button" id="zoom-in" aria-label="Zoom in" title="Zoom in">+</button>
+        <button type="button" id="zoom-out" aria-label="Zoom out" title="Zoom out">−</button>
+        <button type="button" id="zoom-fit" aria-label="Fit graph" title="Fit graph">Fit</button>
+      </div>
       <p class="message" id="message" role="alert" hidden></p>
     </div>
 

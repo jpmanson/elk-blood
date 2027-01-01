@@ -1,0 +1,29 @@
+{
+  "id": "root",
+  "layoutOptions": {
+    "algorithm": "disco",
+    "elk.disco.componentCompaction.componentLayoutAlgorithm": "layered",
+    "elk.spacing.componentComponent": "24",
+    "elk.aspectRatio": "1.6"
+  },
+  "children": [
+    { "id": "Ingest", "width": 72, "height": 36, "labels": [{ "text": "Ingest", "width": 40, "height": 16 }], "layoutOptions": { "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER" } },
+    { "id": "Parse", "width": 66, "height": 36, "labels": [{ "text": "Parse", "width": 36, "height": 16 }], "layoutOptions": { "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER" } },
+    { "id": "Index", "width": 66, "height": 36, "labels": [{ "text": "Index", "width": 36, "height": 16 }], "layoutOptions": { "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER" } },
+    { "id": "Search", "width": 74, "height": 36, "labels": [{ "text": "Search", "width": 44, "height": 16 }], "layoutOptions": { "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER" } },
+    { "id": "Auth", "width": 64, "height": 36, "labels": [{ "text": "Auth", "width": 30, "height": 16 }], "layoutOptions": { "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER" } },
+    { "id": "Session", "width": 78, "height": 36, "labels": [{ "text": "Session", "width": 48, "height": 16 }], "layoutOptions": { "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER" } },
+    { "id": "Audit", "width": 64, "height": 36, "labels": [{ "text": "Audit", "width": 34, "height": 16 }], "layoutOptions": { "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER" } },
+    { "id": "Cron", "width": 64, "height": 36, "labels": [{ "text": "Cron", "width": 32, "height": 16 }], "layoutOptions": { "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER" } },
+    { "id": "Backup", "width": 76, "height": 36, "labels": [{ "text": "Backup", "width": 46, "height": 16 }], "layoutOptions": { "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER" } },
+    { "id": "Metrics", "width": 76, "height": 36, "labels": [{ "text": "Metrics", "width": 46, "height": 16 }], "layoutOptions": { "elk.nodeLabels.placement": "INSIDE H_CENTER V_CENTER" } }
+  ],
+  "edges": [
+    { "id": "e1", "sources": ["Ingest"], "targets": ["Parse"] },
+    { "id": "e2", "sources": ["Parse"], "targets": ["Index"] },
+    { "id": "e3", "sources": ["Index"], "targets": ["Search"] },
+    { "id": "e4", "sources": ["Auth"], "targets": ["Session"] },
+    { "id": "e5", "sources": ["Session"], "targets": ["Audit"] },
+    { "id": "e6", "sources": ["Cron"], "targets": ["Backup"] }
+  ]
+}
