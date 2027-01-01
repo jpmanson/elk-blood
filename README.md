@@ -22,7 +22,7 @@ Lee y escribe el mismo JSON que `elkjs`.
 | `layered`: comentarios (`commentBox`), alineación (`alignment`, `contentAlignment`), `directionCongruency`, puertos que cambian de lado, `portSortingStrategy` y espacios propios de un nodo (`spacing.individual`, `individualSpacings`, `spacing.baseValue`, `portsSurrounding`) | hecho |
 | `layered`: compactación tras el trazado (`postCompaction`) y de componentes conexas (`compaction.connectedComponents`) | hecho |
 | `layered`: self loops interiores (`insideSelfLoops.activate`, `insideSelfLoops.yo`) | hecho |
-| `layered`: opciones `topdown` | pendiente: devuelven `Error.Unsupported` |
+| `layered`: layout `topdown` (`topdownLayout`, `topdown.nodeType`, `hierarchicalNodeWidth`, `hierarchicalNodeAspectRatio`, `scaleCap`, `scaleFactor`) | hecho |
 | Resto de algoritmos | pendiente: devuelven `Error.Unsupported` |
 
 ## Uso
@@ -60,7 +60,8 @@ capa. `ROUTING=polyline` y `ROUTING=splines` trazan así la mayoría de las aris
 `feedbackEdges`, particiones, `nodePromotion` y `highDegreeNodes`. `ORDERING=1` elige otras formas de reducir los cruces
 y de seguir el orden de entrada. `SHAPING=1` corta grafos en filas, reparte capas y añade hipernodos.
 `DETAILS=1` añade comentarios, alineaciones, rotación y espacios propios de los nodos. `COMPACTION=1` activa la
-compactación tras el trazado y de componentes conexas. `INSIDE_LOOPS=1` traza self loops por dentro de su nodo. Las opciones se pueden combinar, salvo los
+compactación tras el trazado y de componentes conexas. `INSIDE_LOOPS=1` traza self loops por dentro de su nodo y
+`TOPDOWN=1` calcula grafos anidados desde la raíz hacia dentro. Las opciones se pueden combinar, salvo los
 valores de una misma.
 
 `TOLERANCE=0` exige igualdad exacta; `REASONS=1` muestra los errores en que coinciden ambos.
@@ -70,7 +71,7 @@ valores de una misma.
 - **`float`:** Java redondea algunas opciones a 32 bits y `elkjs` no. Este port sigue a `elkjs`, así que puede
   diferir de Java en torno a 1e-8.
 - **`randomSeed: 0`:** ELK usa el reloj; aquí es una semilla más, para que el resultado se repita.
-- **Sin portar aún:** layout topdown, ids de opciones antiguos
+- **Sin portar aún:** `topdown.sizeApproximator` (que `elkjs` tampoco sabe leer desde JSON), ids de opciones antiguos
   (`de.cau.cs.kieler.*`) y las referencias entre secciones de una arista (se copian sin validar).
 - **Fallos de `elkjs`:** en algunos grafos con etiquetas, self loops o niveles anidados con puertos al norte o al sur,
   `elkjs` se cae con un error interno y este port devuelve un layout. `compare.js` los cuenta en `onlyElkFails`.
@@ -121,6 +122,9 @@ valores de una misma.
   anidados que solo tienen puertos exteriores, `elkjs` calcula un espacio infinito y devuelve `NaN`, mientras que este
   port usa `0`. Con `connectedComponents` y aristas hacia puertos exteriores con varios tramos, `elkjs` falla con
   `returnVal is not defined` (variable sin declarar en el código generado por GWT), y este port calcula el layout.
+- **`topdownLayout` con `direction: UP` en el padre:** al invertir el padre verticalmente, ELK muta en sitio el
+  `nodeLabels.placement` de los hijos y no lo restaura antes de calcular el interior del hijo. Este port no altera las
+  opciones del hijo, así que la posición interior puede diferir en ese caso.
 
 ## Diseño
 

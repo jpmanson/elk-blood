@@ -5,6 +5,7 @@
 // EDGE_LABELS=1 adds labels to edges, and options that place them.
 // LOOPS=1 adds self loops, and options that place them.
 // INSIDE_LOOPS=1 routes some self loops inside their node.
+// TOPDOWN=1 lays out nested graphs from the root down.
 // NESTED=ports puts graphs with ports of their own inside nodes, and leads edges from there to their inner nodes.
 // NESTED=tree also lays out most of those together with the graph around them, and adds edges between any levels.
 // STRATEGIES=1 adds other strategies for cycles and layers, and nodes that have to go to the first or last layer.
@@ -52,6 +53,7 @@ const withCompaction = !!process.env.COMPACTION;
 const withDetails = !!process.env.DETAILS;
 const withLoops = !!process.env.LOOPS || !!process.env.INSIDE_LOOPS;
 const withInsideLoops = !!process.env.INSIDE_LOOPS;
+const withTopdown = !!process.env.TOPDOWN;
 const withEdgeLabels = !!process.env.EDGE_LABELS;
 const strategies = ['MEDIAN_LAYER', 'TAIL_LAYER', 'HEAD_LAYER', 'SPACE_EFFICIENT_LAYER', 'WIDEST_LAYER', 'CENTER_LAYER'];
 const inline = withEdgeLabels && pick([0, 0, 0.3, 1]);
@@ -376,6 +378,17 @@ function graph(n) {
       edges.push(edge);
     }
     const graph = { id, layoutOptions: own, children, edges };
+    if (withTopdown) {
+      own['elk.topdownLayout'] = true;
+      own['elk.topdown.nodeType'] = depth === 0 ? 'ROOT_NODE' : 'HIERARCHICAL_NODE';
+      if (depth > 0) {
+        own['elk.nodeSize.fixedGraphSize'] = true;
+        if (chance(0.5)) own['elk.topdown.hierarchicalNodeWidth'] = pick([80, 120, 150, 220]);
+        if (chance(0.5)) own['elk.topdown.hierarchicalNodeAspectRatio'] = pick([0.8, 1.0, 1.414, 2.0]);
+        if (chance(0.5)) own['elk.topdown.scaleCap'] = pick([0.5, 1.0, 2.0]);
+        if (chance(0.6)) own['elk.contentAlignment'] = pick(['V_TOP H_LEFT', 'V_CENTER H_CENTER', 'V_BOTTOM H_RIGHT', 'V_CENTER H_RIGHT']);
+      }
+    }
     if (nested && depth) nest(graph, direction, p => `${p}${n}_${ids++}`);
     if (withLabels && chance(0.4)) addLabels(graph, p => `${p}${n}_${ids++}`);
     return graph;

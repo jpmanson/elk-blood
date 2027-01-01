@@ -504,6 +504,9 @@ priv fn export_graph(mut g: elk.graph.Graph, mut a: Arena, levels: Vec<Level>, l
             if level.external || !g.nodes[level.origin.i].props.flag(elk.options.FIXED_GRAPH_SIZE) {
                 elk.core.resize_node(mut g, level.origin, size.x, size.y, !level.external, true)
             }
+            if g.nodes[level.origin.i].props.bits(elk.options.NODE_SIZE_OPTIONS, elk.options.SIZE_OPTION_DEFAULT_MINIMUM_SIZE) & 4 != 0 {
+                g.nodes[level.origin.i].props.set(elk.options.PADDING, elk.options.Value.Spacing(pad))
+            }
         }
         let kept = 0u64
         if level.settings.size_for_port_labels { kept = elk.options.SIZE_CONSTRAINT_PORT_LABELS }

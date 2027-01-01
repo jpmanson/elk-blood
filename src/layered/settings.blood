@@ -89,6 +89,17 @@ org.eclipse.elk.interactive false
 
 /// Options that this port follows, or that have no effect in ELK either: the last eight are for tools around it.
 priv const HANDLED: str = """
+org.eclipse.elk.topdownLayout
+org.eclipse.elk.topdown.nodeType
+org.eclipse.elk.topdown.hierarchicalNodeWidth
+org.eclipse.elk.topdown.hierarchicalNodeAspectRatio
+org.eclipse.elk.topdown.scaleFactor
+org.eclipse.elk.topdown.scaleCap
+org.eclipse.elk.topdown.sizeCategories
+org.eclipse.elk.topdown.sizeCategoriesHierarchicalNodeWeight
+org.eclipse.elk.childAreaWidth
+org.eclipse.elk.childAreaHeight
+org.eclipse.elk.margins
 org.eclipse.elk.insideSelfLoops.activate
 org.eclipse.elk.insideSelfLoops.yo
 org.eclipse.elk.layered.compaction.connectedComponents

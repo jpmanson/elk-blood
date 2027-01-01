@@ -40,7 +40,7 @@ test "bad input and unported algorithms fail with a reason" {
     assert failure("{").starts_with("Error.InvalidJson")
     assert failure(r#"{"id":"r","children":[{"id":"r"}]}"#).contains("Duplicate id")
     assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"force"},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
-    assert failure(r#"{"id":"r","layoutOptions":{"elk.topdownLayout":true},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
+    assert failure(r#"{"id":"r","layoutOptions":{"elk.interactive":true},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
     assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"nope"},"children":[{"id":"a"}]}"#).contains("not found")
 }
 
@@ -1360,4 +1360,17 @@ test "layered routes inside self loops" {
     assert at(tree, "children/0/width")? == 54.0
     assert at(tree, "edges/0/sections/0/startPoint/x")? == 12.0
     assert at(tree, "edges/0/sections/0/endPoint/x")? == 78.0
+}
+
+test "layered supports topdown layout" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.topdownLayout":true,"elk.topdown.nodeType":"ROOT_NODE"},"children":[{"id":"a","layoutOptions":{"elk.topdownLayout":true,"elk.topdown.nodeType":"HIERARCHICAL_NODE","elk.nodeSize.fixedGraphSize":true,"elk.topdown.hierarchicalNodeWidth":100,"elk.topdown.hierarchicalNodeAspectRatio":2.0,"elk.topdown.scaleCap":0.8,"elk.contentAlignment":"V_CENTER H_CENTER"},"children":[{"id":"a1","width":80,"height":60},{"id":"a2","width":80,"height":60}],"edges":[{"id":"e1","sources":["a1"],"targets":["a2"]}]},{"id":"b","width":30,"height":30}],"edges":[{"id":"e2","sources":["a"],"targets":["b"]}]}"#)?)?
+    assert at(out, "width")? == 198.0
+    assert at(out, "height")? == 98.0
+    assert at(out, "children/0/width")? == 124.0
+    assert at(out, "children/0/height")? == 74.0
+    assert (at(out, "children/0/children/0/x")? - 21.6).abs() < 1e-9
+    assert (at(out, "children/0/children/0/y")? - 36.6).abs() < 1e-9
+    assert (at(out, "children/0/children/1/x")? - 121.6).abs() < 1e-9
+    assert failure(r#"{"id":"r","layoutOptions":{"elk.topdownLayout":true},"children":[{"id":"a"}]}"#).contains("top-down node type")
+    assert failure(r#"{"id":"r","layoutOptions":{"elk.topdownLayout":true,"elk.topdown.nodeType":"ROOT_NODE","elk.hierarchyHandling":"INCLUDE_CHILDREN"},"children":[{"id":"a"}]}"#).contains("hierarchy handling")
 }

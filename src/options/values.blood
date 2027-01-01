@@ -43,6 +43,7 @@ priv fn enum_names(id: str) -> Option<Vec<str>> {
         "org.eclipse.elk.edgeRouting" => .Some("UNDEFINED POLYLINE ORTHOGONAL SPLINES".split(" "))
         "org.eclipse.elk.alignment" => .Some("AUTOMATIC LEFT RIGHT TOP BOTTOM CENTER".split(" "))
         "org.eclipse.elk.contentAlignment" => .Some("V_TOP V_CENTER V_BOTTOM H_LEFT H_CENTER H_RIGHT".split(" "))
+        "org.eclipse.elk.topdown.nodeType" => .Some("PARALLEL_NODE HIERARCHICAL_NODE ROOT_NODE".split(" "))
         "org.eclipse.elk.layered.directionCongruency" => .Some("READING_DIRECTION ROTATION".split(" "))
         "org.eclipse.elk.layered.portSortingStrategy" => .Some("INPUT_ORDER PORT_DEGREE".split(" "))
         "org.eclipse.elk.layered.wrapping.strategy" => .Some("OFF SINGLE_EDGE MULTI_EDGE".split(" "))

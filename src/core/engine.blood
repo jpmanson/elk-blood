@@ -82,6 +82,154 @@ priv const HIERARCHY_HANDLING: str = "org.eclipse.elk.hierarchyHandling"
 priv const INCLUDE_CHILDREN: u64 = 1
 priv const SEPARATE_CHILDREN: u64 = 2
 
+priv const TOPDOWN_HIERARCHICAL: u64 = 1
+priv const TOPDOWN_ROOT: u64 = 2
+
+priv const DEFAULT_PADDING: elk.options.Spacing = elk.options.Spacing { top: 12.0, right: 12.0, bottom: 12.0, left: 12.0 }
+
+priv fn execute_algorithm(mut g: elk.graph.Graph, algorithm: Algorithm, node: elk.graph.NodeId) fails { elk.Error } {
+    match algorithm {
+        .Fixed => layout_fixed(mut g, node)?
+        .Layered => elk.layered.layout(mut g, node)?
+        .Random => layout_random(mut g, node)?
+    }
+}
+
+/// `ElkUtil.computeChildAreaDimensions`.
+priv fn compute_child_area_dimensions(mut g: elk.graph.Graph, node: elk.graph.NodeId) {
+    let min_x = std.f64.INFINITY
+    let min_y = std.f64.INFINITY
+    let max_x = 0.0
+    let max_y = 0.0
+    for label in g.nodes[node.i].labels {
+        let r = g.labels[label.i].rect
+        let m = g.labels[label.i].props.spacing(elk.options.MARGINS, elk.options.Spacing {})
+        if min_x > r.x - m.left { min_x = r.x - m.left }
+        if min_y > r.y - m.top { min_y = r.y - m.top }
+        if max_x < r.x + r.width + m.right { max_x = r.x + r.width + m.right }
+        if max_y < r.y + r.height + m.bottom { max_y = r.y + r.height + m.bottom }
+    }
+    for child in g.nodes[node.i].children {
+        let r = g.nodes[child.i].rect
+        let m = g.nodes[child.i].props.spacing(elk.options.MARGINS, elk.options.Spacing {})
+        if min_x > r.x - m.left { min_x = r.x - m.left }
+        if min_y > r.y - m.top { min_y = r.y - m.top }
+        if max_x < r.x + r.width + m.right { max_x = r.x + r.width + m.right }
+        if max_y < r.y + r.height + m.bottom { max_y = r.y + r.height + m.bottom }
+    }
+    for i in 0..g.edges.len() {
+        if g.edges[i].container != node { continue }
+        for label in g.edges[i].labels {
+            let r = g.labels[label.i].rect
+            let m = g.labels[label.i].props.spacing(elk.options.MARGINS, elk.options.Spacing {})
+            if min_x > r.x - m.left { min_x = r.x - m.left }
+            if min_y > r.y - m.top { min_y = r.y - m.top }
+            if max_x < r.x + r.width + m.right { max_x = r.x + r.width + m.right }
+            if max_y < r.y + r.height + m.bottom { max_y = r.y + r.height + m.bottom }
+        }
+        for section in g.edges[i].sections {
+            min_x = elk.util.java_min(min_x, elk.util.java_min(section.start.x, section.end.x))
+            max_x = elk.util.java_max(max_x, elk.util.java_max(section.start.x, section.end.x))
+            min_y = elk.util.java_min(min_y, elk.util.java_min(section.start.y, section.end.y))
+            max_y = elk.util.java_max(max_y, elk.util.java_max(section.start.y, section.end.y))
+            for bp in section.bends {
+                min_x = elk.util.java_min(min_x, bp.x)
+                max_x = elk.util.java_max(max_x, bp.x)
+                min_y = elk.util.java_min(min_y, bp.y)
+                max_y = elk.util.java_max(max_y, bp.y)
+            }
+        }
+    }
+    g.nodes[node.i].props.set(elk.options.CHILD_AREA_WIDTH, elk.options.Value.Double(max_x - min_x))
+    g.nodes[node.i].props.set(elk.options.CHILD_AREA_HEIGHT, elk.options.Value.Double(max_y - min_y))
+}
+
+/// Topdown layout step executed before recursing into `node`'s children.
+priv fn layout_topdown(mut g: elk.graph.Graph, algorithm: Algorithm, node: elk.graph.NodeId) fails { elk.Error } {
+    if !g.nodes[node.i].props.has(elk.options.TOPDOWN_NODE_TYPE) {
+        fail elk.Error.InvalidGraph("${g.nodes[node.i].id} has not been assigned a top-down node type.")
+    }
+    let node_type = g.nodes[node.i].props.ordinal(elk.options.TOPDOWN_NODE_TYPE)
+    if node_type == TOPDOWN_HIERARCHICAL || node_type == TOPDOWN_ROOT {
+        for child in g.nodes[node.i].children.clone() {
+            if g.nodes[child.i].children.is_empty() { continue }
+            let pad = g.nodes[child.i].props.spacing(elk.options.PADDING, DEFAULT_PADDING)
+            let w = g.nodes[child.i].props.double(elk.options.TOPDOWN_HIERARCHICAL_NODE_WIDTH, 150.0)
+            let ar = g.nodes[child.i].props.double(elk.options.TOPDOWN_HIERARCHICAL_NODE_ASPECT_RATIO, 1.414)
+            let h = w / ar
+            g.nodes[child.i].rect.width = elk.util.java_max(g.nodes[child.i].rect.width, w + pad.left + pad.right)
+            g.nodes[child.i].rect.height = elk.util.java_max(g.nodes[child.i].rect.height, h + pad.top + pad.bottom)
+        }
+    }
+    let pad = g.nodes[node.i].props.spacing(elk.options.PADDING, DEFAULT_PADDING)
+    let avail_w = g.nodes[node.i].rect.width - (pad.left + pad.right)
+    let avail_h = g.nodes[node.i].rect.height - (pad.top + pad.bottom)
+    g.nodes[node.i].props.set(elk.options.ASPECT_RATIO, elk.options.Value.Double(avail_w / avail_h))
+    execute_algorithm(mut g, algorithm, node)?
+    pad = g.nodes[node.i].props.spacing(elk.options.PADDING, DEFAULT_PADDING)
+    if node_type == TOPDOWN_ROOT {
+        compute_child_area_dimensions(mut g, node)
+        let cw = g.nodes[node.i].props.double(elk.options.CHILD_AREA_WIDTH, 0.0)
+        let ch = g.nodes[node.i].props.double(elk.options.CHILD_AREA_HEIGHT, 0.0)
+        g.nodes[node.i].rect.width = pad.left + cw + pad.right
+        g.nodes[node.i].rect.height = pad.top + ch + pad.bottom
+    }
+    if node_type == TOPDOWN_HIERARCHICAL {
+        if avail_w < 0.0 || avail_h < 0.0 {
+            fail elk.Error.InvalidGraph("The size defined by the parent parallel node is too small for the space provided by the paddings of the child hierarchical node. ${g.nodes[node.i].id}")
+        }
+        if !g.nodes[node.i].props.has(elk.options.CHILD_AREA_WIDTH) && !g.nodes[node.i].props.has(elk.options.CHILD_AREA_HEIGHT) {
+            compute_child_area_dimensions(mut g, node)
+        }
+        let desired_w = g.nodes[node.i].props.double(elk.options.CHILD_AREA_WIDTH, 0.0)
+        let desired_h = g.nodes[node.i].props.double(elk.options.CHILD_AREA_HEIGHT, 0.0)
+        let sf_x = avail_w / desired_w
+        let sf_y = avail_h / desired_h
+        let cap = g.nodes[node.i].props.double(elk.options.TOPDOWN_SCALE_CAP, 1.0)
+        let sf = elk.util.java_min(sf_x, elk.util.java_min(sf_y, cap))
+        g.nodes[node.i].props.set(elk.options.TOPDOWN_SCALE_FACTOR, elk.options.Value.Double(sf))
+        let content = g.nodes[node.i].props.bits(elk.options.CONTENT_ALIGNMENT, 0)
+        let align_x = 0.0
+        let align_y = 0.0
+        if sf < sf_x {
+            if content & (1u64 << 4) != 0 { align_x = (avail_w / 2.0 - desired_w * sf / 2.0) / sf }
+            else if content & (1u64 << 5) != 0 { align_x = (avail_w - desired_w * sf) / sf }
+        }
+        if sf < sf_y {
+            if content & (1u64 << 1) != 0 { align_y = (avail_h / 2.0 - desired_h * sf / 2.0) / sf }
+            else if content & (1u64 << 2) != 0 { align_y = (avail_h - desired_h * sf) / sf }
+        }
+        let dx = align_x + (pad.left / sf - pad.left)
+        let dy = align_y + (pad.top / sf - pad.top)
+        for child in g.nodes[node.i].children.clone() {
+            g.nodes[child.i].rect.x = g.nodes[child.i].rect.x + dx
+            g.nodes[child.i].rect.y = g.nodes[child.i].rect.y + dy
+        }
+        for i in 0..g.edges.len() {
+            if g.edges[i].container != node { continue }
+            for s in 0..g.edges[i].sections.len() {
+                g.edges[i].sections[s].start.x = g.edges[i].sections[s].start.x + dx
+                g.edges[i].sections[s].start.y = g.edges[i].sections[s].start.y + dy
+                g.edges[i].sections[s].end.x = g.edges[i].sections[s].end.x + dx
+                g.edges[i].sections[s].end.y = g.edges[i].sections[s].end.y + dy
+                for k in 0..g.edges[i].sections[s].bends.len() {
+                    g.edges[i].sections[s].bends[k].x = g.edges[i].sections[s].bends[k].x + dx
+                    g.edges[i].sections[s].bends[k].y = g.edges[i].sections[s].bends[k].y + dy
+                }
+            }
+            for label in g.edges[i].labels.clone() {
+                g.labels[label.i].rect.x = g.labels[label.i].rect.x + dx
+                g.labels[label.i].rect.y = g.labels[label.i].rect.y + dy
+            }
+            if g.edges[i].props.has(elk.options.JUNCTION_POINTS) {
+                let pts = g.edges[i].props.chain(elk.options.JUNCTION_POINTS)
+                let shifted = [elk.graph.Point { x: p.x + dx, y: p.y + dy } for p in pts]
+                g.edges[i].props.set(elk.options.JUNCTION_POINTS, elk.options.Value.Chain(move shifted))
+            }
+        }
+    }
+}
+
 /// `evaluateHierarchyHandlingInheritance`.
 priv fn settle_handling(mut g: elk.graph.Graph, node: elk.graph.NodeId) {
     if g.nodes[node.i].props.ordinal(HIERARCHY_HANDLING) != 0 { return }
@@ -98,13 +246,14 @@ priv fn layout_node(mut g: elk.graph.Graph, registry: elk.options.Registry, node
     if !has_children && !has_inside { return [] }
     let algorithm = algorithm_of(registry, g.nodes[node.i])?
     let supports_inside = algorithm == .Layered
-    if g.nodes[node.i].props.flag(elk.options.TOPDOWN_LAYOUT) {
-        fail elk.Error.Unsupported("Topdown layout is not ported yet (node '${g.nodes[node.i].id}').")
-    }
     settle_handling(mut g, node)
     if !has_children && has_inside && !supports_inside { return [] }
     let child_loops: Vec<elk.graph.EdgeId> = []
+    let is_topdown = g.nodes[node.i].props.flag(elk.options.TOPDOWN_LAYOUT)
     if algorithm == .Layered && g.nodes[node.i].props.ordinal(HIERARCHY_HANDLING) == INCLUDE_CHILDREN {
+        if is_topdown {
+            fail elk.Error.InvalidGraph("Topdown layout cannot be used together with hierarchy handling.")
+        }
         // Only what is not part of this layout has to be laid out before.
         let queue = g.nodes[node.i].children.clone()
         let next = 0u64
@@ -125,6 +274,7 @@ priv fn layout_node(mut g: elk.graph.Graph, registry: elk.options.Registry, node
             }
         }
     } else {
+        if is_topdown { layout_topdown(mut g, algorithm, node)? }
         for k in 0..g.nodes[node.i].children.len() {
             let child = g.nodes[node.i].children[k]
             for e in layout_node(mut g, registry, child)? { child_loops.push(e) }
@@ -132,11 +282,7 @@ priv fn layout_node(mut g: elk.graph.Graph, registry: elk.options.Registry, node
         }
     }
     for e in child_loops { g.edges[e.i].props.set(elk.options.NO_LAYOUT, elk.options.Value.Bool(true)) }
-    match algorithm {
-        .Fixed => layout_fixed(mut g, node)?
-        .Layered => elk.layered.layout(mut g, node)?
-        .Random => layout_random(mut g, node)?
-    }
+    if !is_topdown { execute_algorithm(mut g, algorithm, node)? }
     post_process_inside_self_loops(mut g, child_loops)
     if has_inside && supports_inside { inside_loops } else { [] }
 }

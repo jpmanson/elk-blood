@@ -90,6 +90,8 @@ pub struct NodeBox {
     pub spacing: BoxSpacing
     /// Whether the node has children.
     pub compound: bool
+    /// Whether `topdownLayout` is enabled on this node.
+    pub topdown: bool
     /// Whether the node never gets smaller.
     pub grows: bool
     /// Whether labels in the same cell go side by side, not one below the other.
@@ -141,6 +143,7 @@ pub fn node_box(g: elk.graph.Graph, node: elk.graph.NodeId) -> NodeBox {
         alignment: [port_alignment(props, side) for side in ["north", "east", "south", "west"]]
         spacing: read_box_spacing(around, props.own_spacings())
         compound: !g.nodes[node.i].children.is_empty() || props.flag(elk.options.INSIDE_SELF_LOOPS_ACTIVATE)
+        topdown: props.flag(elk.options.TOPDOWN_LAYOUT)
         grows: around.flag(elk.options.FIXED_GRAPH_SIZE)
         sideways: direction == .Down || direction == .Up
     }
@@ -799,6 +802,7 @@ priv fn set_width(mut n: NodeBox, mut frame: Frame, mut c: LabelCells) {
         if n.constraints & FOR_MINIMUM != 0 && n.options & MINIMUM_FOR_CONTENT == 0 {
             width = elk.util.java_max(width, least_size(n).x)
         }
+        if n.topdown { width = elk.util.java_max(n.size.x, width) }
     }
     n.size.x = if n.grows { elk.util.java_max(n.size.x, width) } else { width }
     let at = 0.0 + frame.pad.left
@@ -838,6 +842,7 @@ priv fn set_height(mut n: NodeBox, mut frame: Frame, mut c: LabelCells) {
             height = elk.util.java_max(height, frame.y[1].minimum())
             height = elk.util.java_max(height, frame.y[3].minimum())
         }
+        if n.topdown { height = elk.util.java_max(n.size.y, height) }
     }
     n.size.y = if n.grows { elk.util.java_max(n.size.y, height) } else { height }
     let rows: Vec<f64> = [needed(frame.y[0], true), middle, needed(frame.y[2], true)]
