@@ -1,5 +1,6 @@
 Package {
     name: "elk.cli"
     entry: "elk.cli.main"
+    caps: [.Env, .Stdio]
     deps: [Dep { name: "elk" }]
 }

@@ -18,7 +18,7 @@ Austria GmbH. The history of the ELK repository has the authors of each file.
 ## License
 
 This program and the accompanying materials are made available under the terms of the Eclipse Public License 2.0, which is
-in [LICENSE.md](LICENSE.md) and at https://www.eclipse.org/legal/epl-2.0.
+in [LICENSE](LICENSE) and at https://www.eclipse.org/legal/epl-2.0.
 
 This Source Code may also be made available under the following Secondary Licenses when the conditions for such
 availability set forth in the Eclipse Public License v. 2.0 are satisfied: GPL-3.0 which is available at

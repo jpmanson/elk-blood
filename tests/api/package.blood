@@ -1,5 +1,6 @@
 Package {
     name: "elk.apitest"
     entry: "elk.apitest.main"
+    caps: [.Stdio]
     deps: [Dep { name: "elk" }]
 }

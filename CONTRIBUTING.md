@@ -3,7 +3,7 @@
 The most useful report is a graph that elk-blood and elkjs lay out differently: open an issue with its JSON, as small as you
 can make it. First check that it is not one of the [known differences](docs/differences.md).
 
-Contributions are accepted under the [EPL-2.0](LICENSE.md), like the rest of the project.
+Contributions are accepted under the [EPL-2.0](LICENSE), like the rest of the project.
 
 ## Before a pull request
 

@@ -45,7 +45,7 @@ Every picture here was laid out by elk-blood from a file in [`examples`](example
 ### As a library
 
 ```sh
-blood pkg add github:jpmanson/elk-blood@v0.1.0 --name elk
+blood pkg add github:jpmanson/elk-blood@v0.1.1 --name elk
 ```
 
 It needs no capabilities: the library only computes.
@@ -204,14 +204,14 @@ Bug reports are welcome, above all graphs that elkjs lays out differently. See [
 
 ## License
 
-[EPL-2.0](LICENSE.md), the license of ELK, from which this code is derived. In short:
+[EPL-2.0](LICENSE), the license of ELK, from which this code is derived. In short:
 
 - **You can use it commercially**, and sell products that include it, at no cost.
 - **Your own code stays yours.** Calling elk-blood from a program does not put that program under the EPL.
 - **If you distribute it**, say that it is under the EPL-2.0 and where its source code is. If you changed elk-blood itself,
   that includes your version of its source.
 
-This is a summary, not legal advice; the [license](LICENSE.md) is what counts. As in ELK, the GPL-3.0 or later is allowed as
+This is a summary, not legal advice; the [license](LICENSE) is what counts. As in ELK, the GPL-3.0 or later is allowed as
 a secondary license. Credits are in [NOTICE.md](NOTICE.md).
 
 elk-blood is an independent project. It is not affiliated with or endorsed by the Eclipse Foundation or the ELK project.
