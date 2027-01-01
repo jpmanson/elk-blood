@@ -1,0 +1,469 @@
+/// P3 `NodePlacer` and post-placement processors (`Direction`, `NodePosition`, `Compaction`, `LevelCoordinates`).
+namespace elk.mrtree
+
+/// `NodePlacer.process`: Walker's tree layout algorithm.
+priv fn place_nodes(mut a: TArena, mut tg: TGraph, settings: Settings) fails { elk.Error } {
+    if tg.direction == .Undefined { tg.direction = .Down }
+    let root: Option<TNodeId> = .None
+    for nid in tg.nodes {
+        if a.nodes[nid.i].root { root = .Some(nid); break }
+    }
+    let .Some(r) = root else { return }
+    let limit = tg.nodes.len() * 4 + 16
+    first_walk(mut a, r, settings.node_node, tg.direction, 0, limit)?
+    second_walk(mut a, r, 0.0 - a.nodes[r.i].level_height / 2.0, 0.0, settings.node_node, 0, limit)?
+}
+
+priv fn mean_node_width(a: TArena, left: TNodeId, right: TNodeId, d: elk.options.Direction) -> f64 {
+    let vert = is_vertical(d)
+    let w = if vert { a.nodes[left.i].size.x / 2.0 } else { a.nodes[left.i].size.y / 2.0 }
+    w + (if vert { a.nodes[right.i].size.x / 2.0 } else { a.nodes[right.i].size.y / 2.0 })
+}
+
+priv fn get_leftmost(a: TArena, current_level: Vec<TNodeId>, depth: i64) -> Option<TNodeId> {
+    if current_level.is_empty() { return .None }
+    if depth > 1 {
+        let next_level: Vec<TNodeId> = []
+        for cn in current_level {
+            for e in a.nodes[cn.i].outgoing { next_level.push(a.edges[e.i].target) }
+        }
+        return get_leftmost(a, next_level, depth - 1)
+    }
+    if depth < 0 {
+        let next_level: Vec<TNodeId> = []
+        for cn in current_level {
+            for e in a.nodes[cn.i].outgoing { next_level.push(a.edges[e.i].target) }
+        }
+        if !next_level.is_empty() { return get_leftmost(a, next_level, depth) }
+    }
+    .Some(current_level[0])
+}
+
+priv fn apportion(mut a: TArena, cn: TNodeId, spacing: f64, d: elk.options.Direction, limit: u64) fails { elk.Error } {
+    let leftmost: Option<TNodeId> = if a.nodes[cn.i].outgoing.is_empty() {
+        .None
+    } else {
+        .Some(a.edges[a.nodes[cn.i].outgoing[0].i].target)
+    }
+    let neighbor: Option<TNodeId> = if leftmost is .Some(lm) { a.nodes[lm.i].left_neighbor } else { .None }
+    let compare_depth = 1i64
+    let outer_steps = 0u64
+    loop {
+        if outer_steps > limit { fail elk.Error.InvalidGraph("Overflow in NodePlacer.apportion.") }
+        outer_steps += 1
+        let .Some(lm) = leftmost else { break }
+        let .Some(nb) = neighbor else { break }
+        let left_mod_sum = 0.0
+        let right_mod_sum = 0.0
+        let anc_lm = lm
+        let anc_nb = nb
+        for _ in 0..compare_depth {
+            if node_parent(a, anc_lm) is .Some(p) { anc_lm = p }
+            if node_parent(a, anc_nb) is .Some(p) { anc_nb = p }
+            right_mod_sum += a.nodes[anc_lm.i].modifier
+            left_mod_sum += a.nodes[anc_nb.i].modifier
+        }
+        let pr_n = a.nodes[nb.i].prelim
+        let pr_l = a.nodes[lm.i].prelim
+        let mean = mean_node_width(a, lm, nb, d)
+        let move_dist = pr_n + left_mod_sum + spacing + mean - pr_l - right_mod_sum
+        if 0.0 < move_dist {
+            let ls: Option<TNodeId> = .Some(cn)
+            let left_siblings = 0i64
+            while ls is .Some(cur) {
+                if cur == anc_nb { break }
+                left_siblings += 1
+                if left_siblings.to_u64() > limit { fail elk.Error.InvalidGraph("Overflow in NodePlacer.apportion.") }
+                ls = a.nodes[cur.i].left_sibling
+            }
+            if ls.is_some() {
+                let portion = move_dist / left_siblings.to_f64()
+                let cur = cn
+                while cur != anc_nb {
+                    a.nodes[cur.i].prelim = a.nodes[cur.i].prelim + move_dist
+                    a.nodes[cur.i].modifier = a.nodes[cur.i].modifier + move_dist
+                    move_dist -= portion
+                    if a.nodes[cur.i].left_sibling is .Some(prev) { cur = prev } else { break }
+                }
+            } else {
+                return
+            }
+        }
+        compare_depth += 1
+        if a.nodes[lm.i].outgoing.is_empty() {
+            let children: Vec<TNodeId> = [a.edges[e.i].target for e in a.nodes[cn.i].outgoing]
+            leftmost = get_leftmost(a, children, compare_depth)
+        } else {
+            leftmost = .Some(a.edges[a.nodes[lm.i].outgoing[0].i].target)
+        }
+        neighbor = if leftmost is .Some(next_lm) { a.nodes[next_lm.i].left_neighbor } else { .None }
+    }
+}
+
+priv fn first_walk(mut a: TArena, cn: TNodeId, spacing: f64, d: elk.options.Direction, depth: u64, limit: u64) fails { elk.Error } {
+    if depth > limit { fail elk.Error.InvalidGraph("Overflow in NodePlacer.firstWalk.") }
+    a.nodes[cn.i].modifier = 0.0
+    let ls = a.nodes[cn.i].left_sibling
+    if a.nodes[cn.i].outgoing.is_empty() {
+        if ls is .Some(l) {
+            a.nodes[cn.i].prelim = a.nodes[l.i].prelim + spacing + mean_node_width(a, l, cn, d)
+        } else {
+            a.nodes[cn.i].prelim = 0.0
+        }
+    } else {
+        let children: Vec<TNodeId> = [a.edges[e.i].target for e in a.nodes[cn.i].outgoing]
+        for child in children { first_walk(mut a, child, spacing, d, depth + 1, limit)? }
+        let lm = children[0]
+        let rm = children[children.len() - 1]
+        let midpoint = (a.nodes[rm.i].prelim + a.nodes[lm.i].prelim) / 2.0
+        if ls is .Some(l) {
+            let p = a.nodes[l.i].prelim + spacing + mean_node_width(a, l, cn, d)
+            a.nodes[cn.i].prelim = p
+            a.nodes[cn.i].modifier = p - midpoint
+            apportion(mut a, cn, spacing, d, limit)?
+        } else {
+            a.nodes[cn.i].prelim = midpoint
+        }
+    }
+}
+
+priv fn second_walk(mut a: TArena, node: TNodeId, y_coor: f64, modsum: f64, spacing: f64, depth: u64, limit: u64) fails { elk.Error } {
+    if depth > limit { fail elk.Error.InvalidGraph("Overflow in NodePlacer.secondWalk.") }
+    let x_temp = a.nodes[node.i].prelim + modsum
+    let y_temp = y_coor + a.nodes[node.i].level_height / 2.0
+    a.nodes[node.i].xcoor = java_round(x_temp)
+    a.nodes[node.i].ycoor = java_round(y_temp)
+    if !a.nodes[node.i].outgoing.is_empty() {
+        let first_child = a.edges[a.nodes[node.i].outgoing[0].i].target
+        second_walk(mut a, first_child, y_coor + a.nodes[node.i].level_height + spacing, modsum + a.nodes[node.i].modifier, spacing, depth + 1, limit)?
+    }
+    if a.nodes[node.i].right_sibling is .Some(rs) {
+        second_walk(mut a, rs, y_coor, modsum, spacing, depth + 1, limit)?
+    }
+}
+
+/// `DirectionProcessor.process`: rotates integer `(XCOOR, YCOOR)` for non-`DOWN` directions.
+priv fn process_directions(mut a: TArena, tg: TGraph) {
+    if tg.direction == .Down { return }
+    for nid in tg.nodes {
+        let x = a.nodes[nid.i].xcoor
+        let y = a.nodes[nid.i].ycoor
+        match tg.direction {
+            .Up => { y = -y }
+            .Right => { let tmp = x; x = y; y = tmp }
+            .Left => { let tmp = x; x = -y; y = tmp }
+            _ => {}
+        }
+        a.nodes[nid.i].xcoor = x
+        a.nodes[nid.i].ycoor = y
+    }
+}
+
+/// `NodePositionProcessor.process`: writes `(XCOOR, YCOOR)` to `pos` by BFS from root, then converts center to top-left.
+priv fn set_node_positions(mut a: TArena, tg: TGraph) fails { elk.Error } {
+    let root: Option<TNodeId> = .None
+    for nid in tg.nodes {
+        if a.nodes[nid.i].root {
+            root = .Some(nid)
+            a.nodes[nid.i].pos.x = a.nodes[nid.i].xcoor.to_f64()
+            a.nodes[nid.i].pos.y = a.nodes[nid.i].ycoor.to_f64()
+            break
+        }
+    }
+    if root is .Some(r) {
+        let current: Vec<TNodeId> = [a.edges[e.i].target for e in a.nodes[r.i].outgoing]
+        let depth = 0u64
+        let max_nodes = tg.nodes.len()
+        while !current.is_empty() {
+            if depth > max_nodes + 2 || current.len() > max_nodes * 16 + 16 {
+                fail elk.Error.InvalidGraph("Overflow in NodePositionProcessor.")
+            }
+            let next: Vec<TNodeId> = []
+            for nid in current {
+                for e in a.nodes[nid.i].outgoing { next.push(a.edges[e.i].target) }
+                a.nodes[nid.i].pos.x = a.nodes[nid.i].xcoor.to_f64()
+                a.nodes[nid.i].pos.y = a.nodes[nid.i].ycoor.to_f64()
+            }
+            current = move next
+            depth += 1
+        }
+    }
+    for nid in tg.nodes {
+        a.nodes[nid.i].pos.x = a.nodes[nid.i].pos.x - a.nodes[nid.i].size.x / 2.0
+        a.nodes[nid.i].pos.y = a.nodes[nid.i].pos.y - a.nodes[nid.i].size.y / 2.0
+    }
+}
+
+/// `LevelCoordinatesProcessor.process`: sets `LEVELMIN` and `LEVELMAX` on each node.
+priv fn compute_level_coordinates(mut a: TArena, tg: TGraph) {
+    let mins: Vec<f64> = []
+    let maxs: Vec<f64> = []
+    let horiz = is_horizontal(tg.direction)
+    for nid in tg.nodes {
+        let lvl = a.nodes[nid.i].tree_level.to_u64()
+        while lvl >= mins.len() {
+            mins.push(DOUBLE_MAX)
+            maxs.push(DOUBLE_MIN)
+        }
+        let lo = if horiz { a.nodes[nid.i].pos.x } else { a.nodes[nid.i].pos.y }
+        let hi = lo + (if horiz { a.nodes[nid.i].size.x } else { a.nodes[nid.i].size.y })
+        if lo < mins[lvl] { mins[lvl] = lo }
+        if hi > maxs[lvl] { maxs[lvl] = hi }
+    }
+    for nid in tg.nodes {
+        let lvl = a.nodes[nid.i].tree_level.to_u64()
+        a.nodes[nid.i].level_min = mins[lvl]
+        a.nodes[nid.i].level_max = maxs[lvl]
+    }
+}
+
+@derive(Copy) priv struct SweepPoint {
+    priv node: TNodeId
+    priv pt: elk.graph.Point
+    priv is_start: bool
+}
+
+/// `CompactionProcessor.process`: optional tree compaction along the layout direction.
+priv fn process_compaction(mut a: TArena, mut tg: TGraph, settings: Settings) {
+    if !settings.compaction { return }
+    let d = tg.direction
+    let spacing = settings.node_node
+    // setUpLevels
+    let level_min: Vec<f64> = []
+    let level_max: Vec<f64> = []
+    let horiz = is_horizontal(d)
+    for nid in tg.nodes {
+        let lvl = a.nodes[nid.i].tree_level.to_u64()
+        while lvl >= level_min.len() {
+            level_min.push(DOUBLE_MAX)
+            level_max.push(DOUBLE_MIN)
+        }
+        let lo = if horiz { a.nodes[nid.i].pos.x } else { a.nodes[nid.i].pos.y }
+        let hi = lo + (if horiz { a.nodes[nid.i].size.x } else { a.nodes[nid.i].size.y })
+        if lo < level_min[lvl] { level_min[lvl] = lo }
+        if hi > level_max[lvl] { level_max[lvl] = hi }
+    }
+    // computeNodeConstraints(tGraph, nodeNodeSpacing / 2 / 2)
+    compute_compact_constraints(mut a, tg, spacing / 4.0)
+    // Sort tg.nodes in place by dotProduct(dirVec, pos).
+    let dv = dir_vector(d)
+    let order = elk.util.java_order(tg.nodes.len(), { i, j =>
+        let vi = dot_product(dv, a.nodes[tg.nodes[i].i].pos)
+        let vj = dot_product(dv, a.nodes[tg.nodes[j].i].pos)
+        elk.util.java_compare(vi, vj)
+    })
+    tg.nodes = [tg.nodes[i] for i in order]
+    for n in tg.nodes {
+        if a.nodes[n.i].root { continue }
+        let dep = get_lowest_dependent_node(a, n, d)
+        let par = get_lowest_parent(a, n, tg)
+        let new_pos = 0.0
+        let new_pos_size = 0.0
+        if dep is .Some(dn) {
+            let pos = a.nodes[dn.i].pos
+            match d {
+                .Left => {
+                    new_pos = pos.x - spacing - a.nodes[n.i].size.x
+                    if par is .Some(pn) {
+                        if a.nodes[pn.i].pos.x - spacing - a.nodes[n.i].size.x < new_pos {
+                            new_pos = a.nodes[pn.i].pos.x - spacing - a.nodes[n.i].size.x
+                        }
+                    }
+                    new_pos_size = new_pos + a.nodes[n.i].size.x
+                }
+                .Right => {
+                    new_pos = pos.x + a.nodes[dn.i].size.x + spacing
+                    if par is .Some(pn) {
+                        if a.nodes[pn.i].pos.x + spacing > new_pos {
+                            new_pos = a.nodes[pn.i].pos.x + a.nodes[pn.i].size.x + spacing
+                        }
+                    }
+                    new_pos_size = new_pos + a.nodes[n.i].size.x
+                }
+                .Up => {
+                    new_pos = pos.y - spacing - a.nodes[n.i].size.y
+                    if par is .Some(pn) {
+                        if a.nodes[pn.i].pos.y - spacing - a.nodes[n.i].size.y < new_pos {
+                            new_pos = a.nodes[pn.i].pos.y - spacing - a.nodes[n.i].size.y
+                        }
+                    }
+                    new_pos_size = new_pos + a.nodes[n.i].size.y
+                }
+                _ => {
+                    new_pos = pos.y + a.nodes[dn.i].size.y + spacing
+                    if par is .Some(pn) {
+                        if a.nodes[pn.i].pos.y + spacing > new_pos {
+                            new_pos = a.nodes[pn.i].pos.y + a.nodes[pn.i].size.y + spacing
+                        }
+                    }
+                    new_pos_size = new_pos + a.nodes[n.i].size.y
+                }
+            }
+        } else if par is .Some(pn) {
+            match d {
+                .Left => {
+                    new_pos = a.nodes[pn.i].pos.x - spacing - a.nodes[n.i].size.x
+                    new_pos_size = new_pos + a.nodes[n.i].size.x
+                }
+                .Right => {
+                    new_pos = a.nodes[pn.i].pos.x + a.nodes[pn.i].size.x + spacing
+                    new_pos_size = new_pos + a.nodes[n.i].size.x
+                }
+                .Up => {
+                    new_pos = a.nodes[pn.i].pos.y - spacing - a.nodes[n.i].size.y
+                    new_pos_size = new_pos + a.nodes[n.i].size.y
+                }
+                _ => {
+                    new_pos = a.nodes[pn.i].pos.y + a.nodes[pn.i].size.y + spacing
+                    new_pos_size = new_pos + a.nodes[n.i].size.y
+                }
+            }
+        }
+        if settings.edge_routing_mode == ROUTING_AVOID_OVERLAP {
+            let found_idx: Option<u64> = .None
+            for k in 0..level_min.len() {
+                if level_min[k] <= new_pos && level_max[k] >= new_pos_size {
+                    found_idx = .Some(k)
+                    break
+                }
+            }
+            if found_idx.is_some() {
+                if horiz { a.nodes[n.i].pos.x = new_pos } else { a.nodes[n.i].pos.y = new_pos }
+            } else {
+                // Skip level 0.
+                for k in 1..level_min.len() {
+                    let ok = if d == .Left || d == .Up { level_min[k] <= new_pos } else { level_min[k] >= new_pos }
+                    if ok {
+                        found_idx = .Some(k)
+                        if horiz { a.nodes[n.i].pos.x = level_min[k] } else { a.nodes[n.i].pos.y = level_min[k] }
+                        break
+                    }
+                }
+            }
+            if found_idx is .Some(new_idx) {
+                if new_idx > 0 && new_idx.to_i64() != a.nodes[n.i].tree_level {
+                    a.nodes[n.i].compact_level_ascension = true
+                    a.nodes[n.i].tree_level = new_idx.to_i64()
+                }
+            }
+        } else {
+            if horiz { a.nodes[n.i].pos.x = new_pos } else { a.nodes[n.i].pos.y = new_pos }
+        }
+    }
+}
+
+priv fn compute_compact_constraints(mut a: TArena, tg: TGraph, pad: f64) {
+    let d = tg.direction
+    let right = if is_horizontal(d) { elk.options.Direction.Down } else { elk.options.Direction.Right }
+    let rvec = dir_vector(right)
+    let dvec = dir_vector(d)
+    let actual: Vec<TNodeId> = [nid for nid in tg.nodes if !a.nodes[nid.i].label.contains("SUPER_ROOT")]
+    let points: Vec<SweepPoint> = []
+    for nid in actual {
+        let p = a.nodes[nid.i].pos
+        points.push(SweepPoint { node: nid, pt: elk.graph.Point { x: p.x - pad, y: p.y - pad }, is_start: true })
+    }
+    for nid in actual {
+        let p = a.nodes[nid.i].pos
+        let s = a.nodes[nid.i].size
+        points.push(SweepPoint { node: nid, pt: elk.graph.Point { x: p.x + s.x + pad, y: p.y + s.y + pad }, is_start: false })
+    }
+    let porder = elk.util.java_order(points.len(), { i, j =>
+        elk.util.java_compare(dot_product(rvec, points[i].pt), dot_product(rvec, points[j].pt))
+    })
+    let sorted_pts = [points[i] for i in porder]
+    // Active set simulating Java `TreeSet<TNode>` ordered by `dotProduct(dvec, pos)`.
+    let active: Vec<TNodeId> = []
+    let cand: Vec<Option<TNodeId>> = Vec.filled(a.nodes.len(), .None)
+    for sp in sorted_pts {
+        let r = sp.node
+        let key_r = dot_product(dvec, a.nodes[r.i].pos)
+        if sp.is_start {
+            // TreeSet.add: insert in sorted position unless an equal key already exists.
+            let pos = active.len()
+            let exists = false
+            for k in 0..active.len() {
+                let cmp = elk.util.java_compare(key_r, dot_product(dvec, a.nodes[active[k].i].pos))
+                if cmp == .Equal { exists = true; pos = k; break }
+                if cmp == .Less { pos = k; break }
+            }
+            if !exists { active.insert(pos, r) catch { std.NotFound { .. } => {} } }
+            // headMap(r, false): strictly less than key_r
+            let head_last: Option<TNodeId> = .None
+            for k in 0..active.len() {
+                if elk.util.java_compare(dot_product(dvec, a.nodes[active[k].i].pos), key_r) == .Less {
+                    head_last = .Some(active[k])
+                } else {
+                    break
+                }
+            }
+            if head_last is .Some(hl) { cand[r.i] = .Some(hl) }
+            // tailMap(r, true): >= key_r; if size > 1, second element gets cand = r
+            let tail_start = active.len()
+            for k in 0..active.len() {
+                if elk.util.java_compare(dot_product(dvec, a.nodes[active[k].i].pos), key_r) != .Less {
+                    tail_start = k
+                    break
+                }
+            }
+            if tail_start + 1 < active.len() {
+                let right_elem = active[tail_start + 1]
+                cand[right_elem.i] = .Some(r)
+            }
+        } else {
+            // headMap(r, false)
+            let head_last: Option<TNodeId> = .None
+            for k in 0..active.len() {
+                if elk.util.java_compare(dot_product(dvec, a.nodes[active[k].i].pos), key_r) == .Less {
+                    head_last = .Some(active[k])
+                } else {
+                    break
+                }
+            }
+            if head_last is .Some(left_node) {
+                if cand[r.i] is .Some(c) {
+                    if c == left_node { a.nodes[r.i].compact_constraints.push(left_node) }
+                }
+            }
+            // tailMap(r, true)
+            let tail_start = active.len()
+            for k in 0..active.len() {
+                if elk.util.java_compare(dot_product(dvec, a.nodes[active[k].i].pos), key_r) != .Less {
+                    tail_start = k
+                    break
+                }
+            }
+            if tail_start + 1 < active.len() {
+                let right_node = active[tail_start + 1]
+                if cand[right_node.i] is .Some(c) {
+                    if c == r { a.nodes[right_node.i].compact_constraints.push(r) }
+                }
+            }
+            // TreeSet.remove(r): removes entry whose key compares equal to key_r.
+            for k in 0..active.len() {
+                if elk.util.java_compare(dot_product(dvec, a.nodes[active[k].i].pos), key_r) == .Equal {
+                    let _ = active.remove(k) catch { std.NotFound { .. } => r }
+                    break
+                }
+            }
+        }
+    }
+}
+
+priv fn get_lowest_dependent_node(a: TArena, n: TNodeId, d: elk.options.Direction) -> Option<TNodeId> {
+    let cons = a.nodes[n.i].compact_constraints
+    if cons.is_empty() { return .None }
+    if cons.len() == 1 { return .Some(cons[0]) }
+    let best = cons[0]
+    for k in 1..cons.len() {
+        let cur = cons[k]
+        let better = match d {
+            .Left => elk.util.java_compare(a.nodes[cur.i].pos.x, a.nodes[best.i].pos.x) == .Less
+            .Right => elk.util.java_compare(a.nodes[cur.i].pos.x + a.nodes[cur.i].size.x, a.nodes[best.i].pos.x + a.nodes[best.i].size.x) == .Greater
+            .Up => elk.util.java_compare(a.nodes[cur.i].pos.y, a.nodes[best.i].pos.y) == .Less
+            _ => elk.util.java_compare(a.nodes[cur.i].pos.y + a.nodes[cur.i].size.y, a.nodes[best.i].pos.y + a.nodes[best.i].size.y) == .Greater
+        }
+        if better { best = cur }
+    }
+    .Some(best)
+}

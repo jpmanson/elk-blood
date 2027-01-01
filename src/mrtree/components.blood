@@ -1,0 +1,170 @@
+/// `ComponentsProcessor` and `GraphBoundsProcessor` for `org.eclipse.elk.mrtree`.
+namespace elk.mrtree
+
+/// `GraphBoundsProcessor.process`: stores min/max coordinates of all nodes on `tg`.
+priv fn compute_graph_bounds(a: TArena, mut tg: TGraph) {
+    if tg.nodes.is_empty() { return }
+    let xmin = a.nodes[tg.nodes[0].i].pos.x
+    let ymin = a.nodes[tg.nodes[0].i].pos.y
+    let xmax = a.nodes[tg.nodes[0].i].pos.x + a.nodes[tg.nodes[0].i].size.x
+    let ymax = a.nodes[tg.nodes[0].i].pos.y + a.nodes[tg.nodes[0].i].size.y
+    for k in 1..tg.nodes.len() {
+        let n = a.nodes[tg.nodes[k].i]
+        xmin = elk.util.java_min(xmin, n.pos.x)
+        ymin = elk.util.java_min(ymin, n.pos.y)
+        xmax = elk.util.java_max(xmax, n.pos.x + n.size.x)
+        ymax = elk.util.java_max(ymax, n.pos.y + n.size.y)
+    }
+    tg.graph_xmin = xmin
+    tg.graph_ymin = ymin
+    tg.graph_xmax = xmax
+    tg.graph_ymax = ymax
+}
+
+/// `ComponentsProcessor.split`: splits `tg` into connected components if `separate_components` is true.
+priv fn split_components(mut a: TArena, move tg: TGraph, settings: Settings) -> Vec<TGraph> {
+    if !settings.separate_components { return [move tg] }
+    let n = tg.nodes.len()
+    let incidence: Vec<Vec<TEdgeId>> = []
+    for _ in 0..n { incidence.push([]) }
+    for eid in tg.edges {
+        let s = a.nodes[a.edges[eid.i].source.i].id
+        let t = a.nodes[a.edges[eid.i].target.i].id
+        incidence[s].push(eid)
+        incidence[t].push(eid)
+    }
+    let visited = Vec.filled(n, false)
+    let components: Vec<TGraph> = []
+    for nid in tg.nodes {
+        if !visited[a.nodes[nid.i].id] {
+            let comp = new_tgraph(tg.direction)
+            dfs_component(a, nid, incidence, mut visited, mut comp)
+            components.push(move comp)
+        }
+    }
+    if components.len() > 1 {
+        for c in 0..components.len() {
+            let id = 0u64
+            for nid in components[c].nodes {
+                a.nodes[nid.i].id = id
+                id += 1
+            }
+        }
+    }
+    components
+}
+
+priv fn dfs_component(
+    a: TArena,
+    node: TNodeId,
+    incidence: Vec<Vec<TEdgeId>>,
+    mut visited: Vec<bool>,
+    mut comp: TGraph,
+) {
+    let id = a.nodes[node.i].id
+    if visited[id] { return }
+    visited[id] = true
+    comp.nodes.push(node)
+    for eid in incidence[id] {
+        let s = a.edges[eid.i].source
+        let t = a.edges[eid.i].target
+        if s != node { dfs_component(a, s, incidence, mut visited, mut comp) }
+        if t != node { dfs_component(a, t, incidence, mut visited, mut comp) }
+        comp.edges.push(eid)
+    }
+}
+
+/// `ComponentsProcessor.moveGraph`: translates nodes and distinct edges of `src` and appends to `dest`.
+priv fn move_graph(mut a: TArena, mut dest: TGraph, src: TGraph, offset_x: f64, offset_y: f64) {
+    let dx = offset_x - src.bb_upleft.x
+    let dy = offset_y - src.bb_upleft.y
+    for nid in src.nodes {
+        a.nodes[nid.i].pos.x = a.nodes[nid.i].pos.x + dx
+        a.nodes[nid.i].pos.y = a.nodes[nid.i].pos.y + dy
+        dest.nodes.push(nid)
+    }
+    // Distinct edges in order of first appearance.
+    let seen_edge = Vec.filled(a.edges.len(), false)
+    for eid in src.edges {
+        if seen_edge[eid.i] { continue }
+        seen_edge[eid.i] = true
+        for k in 0..a.edges[eid.i].bend_points.len() {
+            a.edges[eid.i].bend_points[k].x = a.edges[eid.i].bend_points[k].x + dx
+            a.edges[eid.i].bend_points[k].y = a.edges[eid.i].bend_points[k].y + dy
+        }
+        dest.edges.push(eid)
+    }
+}
+
+/// `ComponentsProcessor.applyPaddingAndNormalizePositions`.
+priv fn apply_padding_and_normalize(mut a: TArena, mut g: TGraph, settings: Settings) {
+    g.bb_upleft = elk.graph.Point {}
+    let dummy = new_tgraph(g.direction)
+    move_graph(mut a, mut dummy, g, settings.padding.left - g.graph_xmin, settings.padding.top - g.graph_ymin)
+}
+
+/// `ComponentsProcessor.pack`: packs laid-out components into rows and normalizes with padding.
+priv fn pack_components(mut a: TArena, mut components: Vec<TGraph>, settings: Settings) -> TGraph {
+    if components.is_empty() { return new_tgraph(settings.direction) }
+    if components.len() == 1 {
+        apply_padding_and_normalize(mut a, mut components[0], settings)
+        return components[0].clone()
+    }
+    for c in 0..components.len() {
+        let prio = 0i64
+        let minx = INT_MAX_F64
+        let miny = INT_MAX_F64
+        let maxx = INT_MIN_F64
+        let maxy = INT_MIN_F64
+        for nid in components[c].nodes {
+            let n = a.nodes[nid.i]
+            prio += n.priority
+            minx = elk.util.java_min(minx, n.pos.x)
+            miny = elk.util.java_min(miny, n.pos.y)
+            maxx = elk.util.java_max(maxx, n.pos.x + n.size.x)
+            maxy = elk.util.java_max(maxy, n.pos.y + n.size.y)
+        }
+        components[c].priority = prio
+        components[c].bb_upleft = elk.graph.Point { x: minx, y: miny }
+        components[c].bb_lowright = elk.graph.Point { x: maxx, y: maxy }
+    }
+    let order = elk.util.java_order(components.len(), { i, j =>
+        let p = components[j].priority - components[i].priority
+        if p < 0 { return .Less }
+        if p > 0 { return .Greater }
+        let s1x = components[i].bb_lowright.x - components[i].bb_upleft.x
+        let s1y = components[i].bb_lowright.y - components[i].bb_upleft.y
+        let s2x = components[j].bb_lowright.x - components[j].bb_upleft.x
+        let s2y = components[j].bb_lowright.y - components[j].bb_upleft.y
+        elk.util.java_compare(s1x * s1y, s2x * s2y)
+    })
+    let result = new_tgraph(components[order[0]].direction)
+    let max_row_width = 0.0
+    let total_area = 0.0
+    for idx in order {
+        let sx = components[idx].bb_lowright.x - components[idx].bb_upleft.x
+        let sy = components[idx].bb_lowright.y - components[idx].bb_upleft.y
+        max_row_width = elk.util.java_max(max_row_width, sx)
+        total_area += sx * sy
+    }
+    max_row_width = elk.util.java_max(max_row_width, total_area.sqrt() * settings.aspect_ratio)
+    let spacing = settings.node_node
+    let xpos = 0.0
+    let ypos = 0.0
+    let highest_box = 0.0
+    for idx in order {
+        let sx = components[idx].bb_lowright.x - components[idx].bb_upleft.x
+        let sy = components[idx].bb_lowright.y - components[idx].bb_upleft.y
+        if xpos + sx > max_row_width {
+            xpos = 0.0
+            ypos += highest_box + spacing
+            highest_box = 0.0
+        }
+        move_graph(mut a, mut result, components[idx], xpos, ypos)
+        highest_box = elk.util.java_max(highest_box, sy)
+        xpos += sx + spacing
+    }
+    compute_graph_bounds(a, mut result)
+    apply_padding_and_normalize(mut a, mut result, settings)
+    result
+}

@@ -1393,3 +1393,29 @@ test "box layout packs nodes simply and in area groups" {
     assert at(grouped, "children/2/y")? == 65.0
     assert at(grouped, "children/3/x")? == 40.0
 }
+
+test "mrtree lays out trees, constraints, compaction, and disconnected components" {
+    let basic = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"algorithm":"mrtree"},"children":[{"id":"a","width":40,"height":20},{"id":"b","width":30,"height":20},{"id":"c","width":30,"height":20},{"id":"d","width":30,"height":20}],"edges":[{"id":"e1","sources":["a"],"targets":["b"]},{"id":"e2","sources":["a"],"targets":["c"]},{"id":"e3","sources":["b"],"targets":["d"]}]}"#)?)?
+    assert at(basic, "width")? == 120.0
+    assert at(basic, "height")? == 140.0
+    assert at(basic, "children/0/x")? == 40.0
+    assert at(basic, "children/0/y")? == 20.0
+    assert at(basic, "children/1/x")? == 20.0
+    assert at(basic, "children/2/x")? == 70.0
+    assert at(basic, "children/3/y")? == 100.0
+    assert at(basic, "edges/0/sections/0/endPoint/x")? == 35.0
+
+    let compact = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"algorithm":"mrtree","elk.direction":"RIGHT","elk.mrtree.weighting":"CONSTRAINT","elk.mrtree.compaction":true},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":20,"layoutOptions":{"elk.mrtree.positionConstraint":1}},{"id":"c","width":30,"height":20,"layoutOptions":{"elk.mrtree.positionConstraint":0}},{"id":"d","width":30,"height":20}],"edges":[{"id":"e1","sources":["a"],"targets":["b"]},{"id":"e2","sources":["a"],"targets":["c"]},{"id":"e3","sources":["b"],"targets":["d"]},{"id":"e4","sources":["a"],"targets":["d"]}]}"#)?)?
+    assert at(compact, "width")? == 170.0
+    assert at(compact, "height")? == 100.0
+    assert at(compact, "children/1/y")? == 60.0
+    assert at(compact, "children/2/y")? == 20.0
+    assert at(compact, "children/3/x")? == 120.0
+
+    let forest = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"algorithm":"mrtree","elk.mrtree.edgeRoutingMode":"MIDDLE_TO_MIDDLE"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":20},{"id":"c","width":30,"height":20,"layoutOptions":{"elk.priority":3}}],"edges":[{"id":"e1","sources":["a"],"targets":["b"]}]}"#)?)?
+    assert at(forest, "width")? == 70.0
+    assert at(forest, "height")? == 140.0
+    assert at(forest, "children/2/y")? == 20.0
+    assert at(forest, "children/0/y")? == 60.0
+    assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"mrtree","elk.mrtree.edgeRoutingMode":"NONE"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":20}],"edges":[{"id":"e1","sources":["a"],"targets":["b"]}]}"#).contains("vector chain")
+}

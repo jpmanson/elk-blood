@@ -1,0 +1,44 @@
+/// Entry point for `org.eclipse.elk.mrtree` (`TreeLayoutProvider`).
+namespace elk.mrtree
+
+/// Runs `MrTree` on a single connected component in ELK's exact phase/processor order.
+priv fn layout_component(mut a: TArena, mut comp: TGraph, settings: Settings) fails { elk.Error } {
+    // P1: Treeification
+    dfs_treeify(mut a, mut comp, settings)
+    // Before P2: ROOT_PROC, FAN_PROC, LEVEL_PROC
+    find_roots(mut a, mut comp)
+    compute_fan(mut a, comp)?
+    compute_levels(mut a, comp)?
+    // P2: Node ordering
+    order_nodes(mut a, comp, settings)?
+    // Before P3: NEIGHBORS_PROC, LEVEL_HEIGHT
+    set_neighbors(mut a, comp)?
+    compute_level_heights(mut a, comp)?
+    // P3: Node placement
+    place_nodes(mut a, mut comp, settings)?
+    // Before P4: DIRECTION_PROC, NODE_POSITION_PROC, COMPACTION_PROC, LEVEL_COORDS, GRAPH_BOUNDS_PROC, DETREEIFYING_PROC
+    process_directions(mut a, comp)
+    set_node_positions(mut a, comp)?
+    process_compaction(mut a, mut comp, settings)
+    compute_level_coordinates(mut a, comp)
+    compute_graph_bounds(a, mut comp)
+    untreeify(mut a, comp)
+    // P4: Edge routing
+    route_edges(mut a, comp, settings)
+}
+
+/// `TreeLayoutProvider.layout`: lays out `parent`'s children with ELK Mr. Tree.
+pub fn layout(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Error } {
+    let settings = read_settings(g.nodes[parent.i].props)
+    if !settings.omit_micro_layout {
+        elk.core.node_micro_layout(mut g, parent)?
+    }
+    let arena = new_tarena()
+    let tg = import_graph(mut arena, g, parent, settings)
+    let components = split_components(mut arena, move tg, settings)
+    for k in 0..components.len() {
+        layout_component(mut arena, mut components[k], settings)?
+    }
+    let packed = pack_components(mut arena, mut components, settings)
+    apply_layout(arena, packed, mut g, parent, settings)?
+}

@@ -1,0 +1,286 @@
+/// P1 `DFSTreeifyer`, `Untreeifyer`, and tree structure processors (`Root`, `Fan`, `Level`, `Neighbors`, `LevelHeight`).
+namespace elk.mrtree
+
+/// `DFSTreeifyer.process`: extracts a spanning tree using DFS or BFS and stores eliminated edges.
+priv fn dfs_treeify(mut a: TArena, mut tg: TGraph, settings: Settings) {
+    let n = tg.nodes.len()
+    let id = 0u64
+    for nid in tg.nodes {
+        a.nodes[nid.i].id = id
+        id += 1
+    }
+    let visited = Vec.filled(n, 0i64)
+    let eliminated: Vec<TEdgeId> = []
+    for nid in tg.nodes {
+        let u = a.nodes[nid.i].id
+        if visited[u] == 0 {
+            if settings.search_order == SEARCH_BFS {
+                bfs_treeify_from(a, nid, mut visited, mut eliminated)
+            } else {
+                dfs_treeify_from(a, nid, mut visited, mut eliminated)
+            }
+            visited[u] = 2
+        }
+    }
+    for eid in eliminated {
+        let src = a.edges[eid.i].source
+        let tgt = a.edges[eid.i].target
+        remove_first_edge(mut a.nodes[src.i].outgoing, eid)
+        remove_first_edge(mut a.nodes[tgt.i].incoming, eid)
+    }
+    tg.removable_edges = move eliminated
+}
+
+priv fn remove_first_edge(mut list: Vec<TEdgeId>, target: TEdgeId) {
+    for k in 0..list.len() {
+        if list[k] == target {
+            let _ = list.remove(k) catch { std.NotFound { .. } => target }
+            return
+        }
+    }
+}
+
+priv fn dfs_treeify_from(a: TArena, node: TNodeId, mut visited: Vec<i64>, mut eliminated: Vec<TEdgeId>) {
+    visited[a.nodes[node.i].id] = 1
+    for eid in a.nodes[node.i].outgoing {
+        let tgt = a.edges[eid.i].target
+        let v = a.nodes[tgt.i].id
+        if visited[v] == 1 {
+            eliminated.push(eid)
+        } else if visited[v] == 2 {
+            visited[v] = 1
+        } else {
+            dfs_treeify_from(a, tgt, mut visited, mut eliminated)
+        }
+    }
+}
+
+priv fn bfs_treeify_from(a: TArena, start: TNodeId, mut visited: Vec<i64>, mut eliminated: Vec<TEdgeId>) {
+    let queue: Vec<TNodeId> = [start]
+    let head = 0u64
+    while head < queue.len() {
+        let node = queue[head]
+        head += 1
+        visited[a.nodes[node.i].id] = 1
+        for eid in a.nodes[node.i].outgoing {
+            let tgt = a.edges[eid.i].target
+            let v = a.nodes[tgt.i].id
+            if visited[v] == 1 {
+                eliminated.push(eid)
+            } else if visited[v] == 2 {
+                visited[v] = 1
+            } else {
+                queue.push(tgt)
+            }
+        }
+    }
+}
+
+/// `Untreeifyer.process`: restores removed edges to node adjacency lists before edge routing.
+priv fn untreeify(mut a: TArena, tg: TGraph) {
+    for eid in tg.removable_edges {
+        let src = a.edges[eid.i].source
+        let tgt = a.edges[eid.i].target
+        a.nodes[src.i].outgoing.push(eid)
+        a.nodes[tgt.i].incoming.push(eid)
+    }
+}
+
+/// `RootProcessor.process`: ensures the tree has a single root (creating `DUMMY_ROOT` or `SUPER_ROOT` if needed).
+priv fn find_roots(mut a: TArena, mut tg: TGraph) {
+    let roots: Vec<TNodeId> = []
+    for nid in tg.nodes {
+        if a.nodes[nid.i].incoming.is_empty() {
+            a.nodes[nid.i].root = true
+            roots.push(nid)
+        }
+    }
+    if roots.is_empty() {
+        let rn = new_tnode(0, .None, "DUMMY_ROOT")
+        rn.root = true
+        rn.dummy = true
+        let rid = add_tnode(mut a, move rn)
+        tg.nodes.push(rid)
+    } else if roots.len() > 1 {
+        let sr = new_tnode(0, .None, "SUPER_ROOT")
+        sr.root = true
+        sr.dummy = true
+        let srid = add_tnode(mut a, move sr)
+        for r in roots {
+            let eid = add_tedge(mut a, new_tedge(.None, srid, r, true))
+            tg.edges.push(eid)
+            a.nodes[srid.i].outgoing.push(eid)
+            a.nodes[r.i].incoming.push(eid)
+            a.nodes[r.i].root = false
+        }
+        tg.nodes.push(srid)
+    }
+}
+
+priv fn format_right(value: u64, len: u64) -> str {
+    let s = "$value"
+    while s.len() < len { s = "0$s" }
+    s
+}
+
+/// `FanProcessor.process`: computes `FAN` (max subtree breadth at any deeper level) and `DESCENDANTS`.
+priv fn compute_fan(mut a: TArena, tg: TGraph) fails { elk.Error } {
+    let root: Option<TNodeId> = .None
+    for nid in tg.nodes {
+        if a.nodes[nid.i].root { root = .Some(nid); break }
+    }
+    let .Some(r) = root else { return }
+    let glo_fan: Map<str, i64> = Map.new()
+    let glo_desc: Map<str, i64> = Map.new()
+    calculate_fan_level(mut a, [r], mut glo_fan, mut glo_desc, 0, tg.nodes.len())?
+    for nid in tg.nodes {
+        let key = a.nodes[nid.i].fan_id.clone()
+        let fan = glo_fan.get_cloned_str(key) ?? 0i64
+        let desc = 1i64 + (glo_desc.get_cloned_str(key) ?? 0i64)
+        a.nodes[nid.i].fan = fan
+        a.nodes[nid.i].descendants = desc
+    }
+}
+
+priv fn calculate_fan_level(
+    mut a: TArena,
+    current_level: Vec<TNodeId>,
+    mut glo_fan: Map<str, i64>,
+    mut glo_desc: Map<str, i64>,
+    depth: u64,
+    max_nodes: u64,
+) fails { elk.Error } {
+    if current_level.is_empty() { return }
+    if depth > max_nodes + 2 || current_level.len() > max_nodes * 16 + 16 {
+        fail elk.Error.InvalidGraph("Overflow in FanProcessor.")
+    }
+    let next_level: Vec<TNodeId> = []
+    let id = ""
+    let has_pid = false
+    let pid = ""
+    let digits = (current_level.len().to_f64().log10().floor() + 1.0).to_i64().to_u64()
+    let index = 0u64
+    for nid in current_level {
+        let cur_id = a.nodes[nid.i].fan_id.clone()
+        if !has_pid || pid != cur_id {
+            has_pid = true
+            pid = cur_id
+            index = 0
+        }
+        id = if pid.is_empty() { format_right(index, digits) } else { "$pid${format_right(index, digits)}" }
+        index += 1
+        a.nodes[nid.i].fan_id = id.clone()
+        for eid in a.nodes[nid.i].outgoing {
+            let child = a.edges[eid.i].target
+            next_level.push(child)
+            a.nodes[child.i].fan_id = id.clone()
+        }
+    }
+    let loc_fan: Map<str, i64> = Map.new()
+    if id.len() > digits {
+        let limit = id.len() - digits
+        for i in 0..limit {
+            for nid in current_level {
+                let fid = a.nodes[nid.i].fan_id
+                if i + 1 > fid.len() {
+                    fail elk.Error.InvalidGraph("StringIndexOutOfBounds in FanProcessor.")
+                }
+                let key = fid[0..(i + 1)].clone()
+                let prev = loc_fan.get_cloned_str(key) ?? 0i64
+                loc_fan.insert(move key, prev + 1)
+            }
+        }
+    }
+    for key in loc_fan.keys() {
+        let val = loc_fan.get_cloned_str(key) ?? 0i64
+        let prev_desc = glo_desc.get_cloned_str(key) ?? 0i64
+        glo_desc.insert(key.clone(), prev_desc + val)
+        let prev_fan = glo_fan.get_cloned_str(key)
+        let update = if prev_fan is .Some(f) { f < val } else { true }
+        if update { glo_fan.insert(key.clone(), val) }
+    }
+    calculate_fan_level(mut a, next_level, mut glo_fan, mut glo_desc, depth + 1, max_nodes)?
+}
+
+/// `LevelProcessor.process`: sets `TREE_LEVEL` on every node by BFS depth from roots.
+priv fn compute_levels(mut a: TArena, tg: TGraph) fails { elk.Error } {
+    let roots: Vec<TNodeId> = [nid for nid in tg.nodes if a.nodes[nid.i].root]
+    let level_map: Map<u64, i64> = Map.new()
+    let current = move roots
+    let level = 0i64
+    let max_depth = tg.nodes.len().to_i64() + 2
+    while !current.is_empty() {
+        if level > max_depth { fail elk.Error.InvalidGraph("Overflow in LevelProcessor.") }
+        let next: Vec<TNodeId> = []
+        for nid in current {
+            level_map.insert(a.nodes[nid.i].id, level)
+            for eid in a.nodes[nid.i].outgoing { next.push(a.edges[eid.i].target) }
+        }
+        current = move next
+        level += 1
+    }
+    for nid in tg.nodes {
+        a.nodes[nid.i].tree_level = level_map.get_cloned(a.nodes[nid.i].id) ?? 0i64
+    }
+}
+
+/// `NeighborsProcessor.process`: links `LEFTNEIGHBOR`, `RIGHTNEIGHBOR`, `LEFTSIBLING`, `RIGHTSIBLING` per level.
+priv fn set_neighbors(mut a: TArena, tg: TGraph) fails { elk.Error } {
+    let root: Option<TNodeId> = .None
+    for nid in tg.nodes {
+        if a.nodes[nid.i].root { root = .Some(nid); break }
+    }
+    let .Some(r) = root else { return }
+    let current: Vec<TNodeId> = [a.edges[e.i].target for e in a.nodes[r.i].outgoing]
+    let depth = 0u64
+    let max_nodes = tg.nodes.len()
+    while !current.is_empty() {
+        if depth > max_nodes + 2 || current.len() > max_nodes * 16 + 16 {
+            fail elk.Error.InvalidGraph("Overflow in NeighborsProcessor.")
+        }
+        let next: Vec<TNodeId> = []
+        let left: Option<TNodeId> = .None
+        for c in current {
+            for e in a.nodes[c.i].outgoing { next.push(a.edges[e.i].target) }
+            if left is .Some(l) {
+                a.nodes[l.i].right_neighbor = .Some(c)
+                a.nodes[c.i].left_neighbor = .Some(l)
+                if node_parent(a, c) == node_parent(a, l) {
+                    a.nodes[l.i].right_sibling = .Some(c)
+                    a.nodes[c.i].left_sibling = .Some(l)
+                }
+            }
+            left = .Some(c)
+        }
+        current = move next
+        depth += 1
+    }
+}
+
+/// `LevelHeightProcessor.process`: computes maximum node thickness in each tree level.
+priv fn compute_level_heights(mut a: TArena, tg: TGraph) fails { elk.Error } {
+    let root: Option<TNodeId> = .None
+    for nid in tg.nodes {
+        if a.nodes[nid.i].root { root = .Some(nid); break }
+    }
+    let .Some(r) = root else { return }
+    let horiz = is_horizontal(tg.direction)
+    let current: Vec<TNodeId> = [r]
+    let depth = 0u64
+    let max_nodes = tg.nodes.len()
+    while !current.is_empty() {
+        if depth > max_nodes + 2 || current.len() > max_nodes * 16 + 16 {
+            fail elk.Error.InvalidGraph("Overflow in LevelHeightProcessor.")
+        }
+        let next: Vec<TNodeId> = []
+        let height = 0.0
+        for c in current {
+            for e in a.nodes[c.i].outgoing { next.push(a.edges[e.i].target) }
+            let h = if horiz { a.nodes[c.i].size.x } else { a.nodes[c.i].size.y }
+            if height < h { height = h }
+        }
+        for c in current { a.nodes[c.i].level_height = height }
+        current = move next
+        depth += 1
+    }
+}

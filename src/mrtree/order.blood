@@ -1,0 +1,178 @@
+/// P2 `NodeOrderer`: orders children of each node according to `mrtree.weighting`.
+namespace elk.mrtree
+
+priv fn order_nodes(mut a: TArena, tg: TGraph, settings: Settings) fails { elk.Error } {
+    let root: Option<TNodeId> = .None
+    for nid in tg.nodes {
+        if a.nodes[nid.i].root { root = .Some(nid); break }
+    }
+    let .Some(r) = root else { return }
+    let limit = tg.nodes.len() + 2
+    if settings.weighting == WEIGHTING_FAN || settings.weighting == WEIGHTING_DESCENDANTS {
+        order_level_fan_descendants(mut a, [r], settings.weighting, 0, limit)?
+    } else if settings.weighting == WEIGHTING_CONSTRAINT {
+        order_level_constraint(mut a, [r], 0, limit)?
+    }
+}
+
+priv fn sort_key_weight(a: TArena, nid: TNodeId, weighting: u64) -> i64 {
+    if weighting == WEIGHTING_DESCENDANTS { a.nodes[nid.i].descendants } else { a.nodes[nid.i].fan }
+}
+
+priv fn order_level_fan_descendants(mut a: TArena, current_level: Vec<TNodeId>, weighting: u64, depth: u64, limit: u64) fails { elk.Error } {
+    if depth > limit { fail elk.Error.InvalidGraph("Overflow in NodeOrderer.") }
+    let order = elk.util.java_order(current_level.len(), { i, j =>
+        let wi = sort_key_weight(a, current_level[i], weighting)
+        let wj = sort_key_weight(a, current_level[j], weighting)
+        if wi < wj { .Less } else if wi > wj { .Greater } else { .Equal }
+    })
+    let sorted = [current_level[i] for i in order]
+    let first_occ = sorted.len()
+    while first_occ > 0 && sort_key_weight(a, sorted[first_occ - 1], weighting) == 0 {
+        first_occ -= 1
+    }
+    let inners: Vec<TNodeId> = [sorted[k] for k in 0..first_occ]
+    let leaves: Vec<TNodeId> = [sorted[k] for k in first_occ..sorted.len()]
+    let pos = 0i64
+    if inners.is_empty() {
+        for n in leaves {
+            a.nodes[n.i].position = pos
+            pos += 1
+        }
+        return
+    }
+    for pnode in inners {
+        a.nodes[pnode.i].position = pos
+        pos += 1
+        let children: Vec<TNodeId> = [a.edges[e.i].target for e in a.nodes[pnode.i].outgoing]
+        order_level_fan_descendants(mut a, children.clone(), weighting, depth + 1, limit)?
+        // Sort children by POSITION descending (reverseOrder).
+        let corder = elk.util.java_order(children.len(), { i, j =>
+            let pi = a.nodes[children[i].i].position
+            let pj = a.nodes[children[j].i].position
+            if pi > pj { .Less } else if pi < pj { .Greater } else { .Equal }
+        })
+        let sorted_children = [children[i] for i in corder]
+        let sorted_out: Vec<TEdgeId> = []
+        for child in sorted_children {
+            for e in a.nodes[pnode.i].outgoing {
+                if a.edges[e.i].target == child { sorted_out.push(e) }
+            }
+        }
+        a.nodes[pnode.i].outgoing = move sorted_out
+        let fill_gap = a.nodes[pnode.i].outgoing.len()
+        while fill_gap > 0 && !leaves.is_empty() {
+            let last_idx = leaves.len() - 1
+            let leaf = leaves[last_idx]
+            if sort_key_weight(a, leaf, weighting) == 0 {
+                a.nodes[leaf.i].position = pos
+                pos += 1
+                fill_gap -= 1
+                let _ = leaves.pop() catch { std.NotFound { .. } => leaf }
+            } else {
+                break
+            }
+        }
+    }
+}
+
+priv fn order_level_constraint(mut a: TArena, current_level: Vec<TNodeId>, depth: u64, limit: u64) fails { elk.Error } {
+    if depth > limit { fail elk.Error.InvalidGraph("Overflow in NodeOrderer.") }
+    let n = current_level.len()
+    let undefined_nodes: Vec<TNodeId> = []
+    let in_bound: Vec<TNodeId> = []
+    let out_of_bound: Vec<TNodeId> = []
+    for nid in current_level {
+        let c = a.nodes[nid.i].position_constraint
+        if c < 0 {
+            undefined_nodes.push(nid)
+        } else if c.to_u64() < n {
+            in_bound.push(nid)
+        } else {
+            out_of_bound.push(nid)
+        }
+    }
+    let sorted_nodes: Vec<Option<TNodeId>> = Vec.filled(n, .None)
+    // Pass 1: exact placement when targetPos < in_bound.len() (matches Java's shrinking loop).
+    let i0 = 0u64
+    while i0 < in_bound.len() {
+        let cur = in_bound[i0]
+        let tp = a.nodes[cur.i].position_constraint
+        if tp >= 0 && tp.to_u64() < in_bound.len() && sorted_nodes[tp.to_u64()].is_none() {
+            sorted_nodes[tp.to_u64()] = .Some(cur)
+            let _ = in_bound.remove(i0) catch { std.NotFound { .. } => cur }
+        } else {
+            i0 += 1
+        }
+    }
+    // Pass 2: probe targetPos + j then targetPos - j.
+    while !in_bound.is_empty() {
+        let cur = in_bound[0]
+        let tp = a.nodes[cur.i].position_constraint
+        let j = 0i64
+        let placed = false
+        while !placed {
+            let p1 = tp + j
+            if p1 >= 0 && p1.to_u64() < n && sorted_nodes[p1.to_u64()].is_none() {
+                sorted_nodes[p1.to_u64()] = .Some(cur)
+                let _ = in_bound.remove(0) catch { std.NotFound { .. } => cur }
+                placed = true
+            } else {
+                let p2 = tp - j
+                if p2 >= 0 && p2.to_u64() < n && sorted_nodes[p2.to_u64()].is_none() {
+                    sorted_nodes[p2.to_u64()] = .Some(cur)
+                    let _ = in_bound.remove(0) catch { std.NotFound { .. } => cur }
+                    placed = true
+                } else {
+                    j += 1
+                }
+            }
+        }
+    }
+    // Pass 3: out_of_bound sorted by positionConstraint descending, placed from right to left.
+    let oob_order = elk.util.java_order(out_of_bound.len(), { i, j =>
+        let ci = a.nodes[out_of_bound[i].i].position_constraint
+        let cj = a.nodes[out_of_bound[j].i].position_constraint
+        if ci > cj { .Less } else if ci < cj { .Greater } else { .Equal }
+    })
+    let oob_sorted = [out_of_bound[i] for i in oob_order]
+    let oob_idx = 0u64
+    let i2 = n
+    while i2 > 0 {
+        i2 -= 1
+        if sorted_nodes[i2].is_none() && oob_idx < oob_sorted.len() {
+            sorted_nodes[i2] = .Some(oob_sorted[oob_idx])
+            oob_idx += 1
+        }
+    }
+    // Pass 4: undefined nodes placed left to right.
+    let undef_idx = 0u64
+    for i3 in 0..n {
+        if sorted_nodes[i3].is_none() && undef_idx < undefined_nodes.len() {
+            sorted_nodes[i3] = .Some(undefined_nodes[undef_idx])
+            undef_idx += 1
+        }
+    }
+    for i in 0..n {
+        if sorted_nodes[i] is .Some(nid) { a.nodes[nid.i].position = i.to_i64() }
+    }
+    // Recurse on inner nodes (FAN != 0).
+    let inners: Vec<TNodeId> = [nid for nid in current_level if a.nodes[nid.i].fan != 0]
+    for pnode in inners {
+        let children: Vec<TNodeId> = [a.edges[e.i].target for e in a.nodes[pnode.i].outgoing]
+        order_level_constraint(mut a, children.clone(), depth + 1, limit)?
+        let corder = elk.util.java_order(children.len(), { i, j =>
+            let pi = a.nodes[children[i].i].position
+            let pj = a.nodes[children[j].i].position
+            if pi < pj { .Less } else if pi > pj { .Greater } else { .Equal }
+        })
+        let sorted_children = [children[i] for i in corder]
+        let sorted_out: Vec<TEdgeId> = []
+        for child in sorted_children {
+            for e in a.nodes[pnode.i].outgoing {
+                if a.edges[e.i].target == child { sorted_out.push(e) }
+            }
+        }
+        a.nodes[pnode.i].outgoing = move sorted_out
+    }
+}

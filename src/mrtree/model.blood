@@ -1,0 +1,388 @@
+/// Data model, settings, import/export, and shared utilities for `org.eclipse.elk.mrtree`.
+namespace elk.mrtree
+
+priv const DEFAULT_PADDING: elk.options.Spacing = elk.options.Spacing { top: 20.0, right: 20.0, bottom: 20.0, left: 20.0 }
+priv const DEFAULT_ASPECT_RATIO: f64 = 1.600000023841858
+priv const INT_MAX_F64: f64 = 2147483647.0
+priv const INT_MIN_F64: f64 = -2147483648.0
+priv const DOUBLE_MAX: f64 = 1.7976931348623157e308
+priv const DOUBLE_MIN: f64 = -1.7976931348623157e308
+
+priv const WEIGHTING_MODEL_ORDER: u64 = 0
+priv const WEIGHTING_DESCENDANTS: u64 = 1
+priv const WEIGHTING_FAN: u64 = 2
+priv const WEIGHTING_CONSTRAINT: u64 = 3
+
+priv const SEARCH_DFS: u64 = 0
+priv const SEARCH_BFS: u64 = 1
+
+priv const ROUTING_NONE: u64 = 0
+priv const ROUTING_MIDDLE_TO_MIDDLE: u64 = 1
+priv const ROUTING_AVOID_OVERLAP: u64 = 2
+
+@derive(Copy, Eq) priv struct TNodeId { priv i: u64 }
+@derive(Copy, Eq) priv struct TEdgeId { priv i: u64 }
+
+priv struct Settings {
+    priv padding: elk.options.Spacing
+    priv node_node: f64
+    priv edge_node: f64
+    priv aspect_ratio: f64
+    priv separate_components: bool
+    priv direction: elk.options.Direction
+    priv weighting: u64
+    priv search_order: u64
+    priv edge_routing_mode: u64
+    priv compaction: bool
+    priv edge_end_texture_length: f64
+    priv fixed_graph_size: bool
+    priv omit_micro_layout: bool
+}
+
+priv fn read_settings(props: elk.options.Props) -> Settings {
+    let sep = if props.has(elk.options.SEPARATE_CONNECTED_COMPONENTS) {
+        props.flag(elk.options.SEPARATE_CONNECTED_COMPONENTS)
+    } else {
+        true
+    }
+    let routing = if props.has(elk.options.MRTREE_EDGE_ROUTING_MODE) {
+        props.ordinal(elk.options.MRTREE_EDGE_ROUTING_MODE)
+    } else {
+        ROUTING_AVOID_OVERLAP
+    }
+    Settings {
+        padding: props.spacing(elk.options.PADDING, DEFAULT_PADDING)
+        node_node: props.double(elk.options.SPACING_NODE_NODE, 20.0)
+        edge_node: props.double(elk.options.SPACING_EDGE_NODE, 3.0)
+        aspect_ratio: props.double(elk.options.ASPECT_RATIO, DEFAULT_ASPECT_RATIO)
+        separate_components: sep
+        direction: props.direction()
+        weighting: props.ordinal(elk.options.MRTREE_WEIGHTING)
+        search_order: props.ordinal(elk.options.MRTREE_SEARCH_ORDER)
+        edge_routing_mode: routing
+        compaction: props.flag(elk.options.MRTREE_COMPACTION)
+        edge_end_texture_length: props.double(elk.options.MRTREE_EDGE_END_TEXTURE_LENGTH, 7.0)
+        fixed_graph_size: props.flag(elk.options.FIXED_GRAPH_SIZE)
+        omit_micro_layout: props.flag(elk.options.OMIT_NODE_MICRO_LAYOUT)
+    }
+}
+
+priv struct TNode {
+    priv id: u64
+    priv origin: Option<elk.graph.NodeId>
+    priv label: str
+    priv pos: elk.graph.Point
+    priv size: elk.graph.Point
+    priv outgoing: Vec<TEdgeId>
+    priv incoming: Vec<TEdgeId>
+    priv priority: i64
+    priv position_constraint: i64
+    priv tree_level: i64
+    priv root: bool
+    priv dummy: bool
+    priv fan: i64
+    priv descendants: i64
+    priv fan_id: str
+    priv position: i64
+    priv left_neighbor: Option<TNodeId>
+    priv right_neighbor: Option<TNodeId>
+    priv left_sibling: Option<TNodeId>
+    priv right_sibling: Option<TNodeId>
+    priv level_height: f64
+    priv level_min: f64
+    priv level_max: f64
+    priv prelim: f64
+    priv modifier: f64
+    priv xcoor: i64
+    priv ycoor: i64
+    priv compact_level_ascension: bool
+    priv compact_constraints: Vec<TNodeId>
+}
+
+priv fn new_tnode(id: u64, origin: Option<elk.graph.NodeId>, label: str) -> TNode {
+    TNode {
+        id, origin, label: label.clone()
+        pos: elk.graph.Point {}, size: elk.graph.Point {}
+        outgoing: [], incoming: []
+        priority: 1, position_constraint: -1, tree_level: 0
+        root: false, dummy: false
+        fan: 0, descendants: 0, fan_id: "", position: 0
+        left_neighbor: .None, right_neighbor: .None
+        left_sibling: .None, right_sibling: .None
+        level_height: 0.0, level_min: 0.0, level_max: 0.0
+        prelim: 0.0, modifier: 0.0, xcoor: 0, ycoor: 0
+        compact_level_ascension: false, compact_constraints: []
+    }
+}
+
+priv struct TEdge {
+    priv origin: Option<elk.graph.EdgeId>
+    priv source: TNodeId
+    priv target: TNodeId
+    priv bend_points: Vec<elk.graph.Point>
+    priv dummy: bool
+}
+
+priv fn new_tedge(origin: Option<elk.graph.EdgeId>, source: TNodeId, target: TNodeId, dummy: bool) -> TEdge {
+    TEdge { origin, source, target, bend_points: [], dummy }
+}
+
+priv struct TGraph {
+    priv nodes: Vec<TNodeId>
+    priv edges: Vec<TEdgeId>
+    priv removable_edges: Vec<TEdgeId>
+    priv direction: elk.options.Direction
+    priv priority: i64
+    priv bb_upleft: elk.graph.Point
+    priv bb_lowright: elk.graph.Point
+    priv graph_xmin: f64
+    priv graph_ymin: f64
+    priv graph_xmax: f64
+    priv graph_ymax: f64
+}
+
+priv fn new_tgraph(direction: elk.options.Direction) -> TGraph {
+    TGraph {
+        nodes: [], edges: [], removable_edges: []
+        direction, priority: 1
+        bb_upleft: elk.graph.Point {}, bb_lowright: elk.graph.Point {}
+        graph_xmin: 0.0, graph_ymin: 0.0, graph_xmax: 0.0, graph_ymax: 0.0
+    }
+}
+
+priv struct TArena {
+    priv nodes: Vec<TNode>
+    priv edges: Vec<TEdge>
+}
+
+priv fn new_tarena() -> TArena { TArena { nodes: [], edges: [] } }
+
+priv fn add_tnode(mut a: TArena, move node: TNode) -> TNodeId {
+    let i = a.nodes.len()
+    a.nodes.push(move node)
+    TNodeId { i }
+}
+
+priv fn add_tedge(mut a: TArena, move edge: TEdge) -> TEdgeId {
+    let i = a.edges.len()
+    a.edges.push(move edge)
+    TEdgeId { i }
+}
+
+/// Java/JS `Math.round(x)` (half towards +infinity) cast to `i64`.
+priv fn java_round(x: f64) -> i64 { (x + 0.5).floor().to_i64() }
+
+priv fn is_horizontal(d: elk.options.Direction) -> bool { d == .Left || d == .Right }
+priv fn is_vertical(d: elk.options.Direction) -> bool { d == .Up || d == .Down }
+
+priv fn dir_vector(d: elk.options.Direction) -> elk.graph.Point {
+    match d {
+        .Up => elk.graph.Point { x: 0.0, y: -1.0 }
+        .Right => elk.graph.Point { x: 1.0, y: 0.0 }
+        .Left => elk.graph.Point { x: -1.0, y: 0.0 }
+        _ => elk.graph.Point { x: 0.0, y: 1.0 }
+    }
+}
+
+priv fn dot_product(a: elk.graph.Point, b: elk.graph.Point) -> f64 { a.x * b.x + a.y * b.y }
+
+priv fn node_parent(a: TArena, n: TNodeId) -> Option<TNodeId> {
+    if a.nodes[n.i].incoming.is_empty() { return .None }
+    .Some(a.edges[a.nodes[n.i].incoming[0].i].source)
+}
+
+priv fn node_to_string(a: TArena, n: TNodeId) -> str {
+    if a.nodes[n.i].label.is_empty() { "n_${a.nodes[n.i].id}" } else { "n_${a.nodes[n.i].label}" }
+}
+
+priv fn edge_to_string(a: TArena, e: TEdgeId) -> str {
+    "${node_to_string(a, a.edges[e.i].source)}->${node_to_string(a, a.edges[e.i].target)}"
+}
+
+priv fn is_cycle_inducing(a: TArena, e: TEdgeId, d: elk.options.Direction) -> bool {
+    let s = a.edges[e.i].source
+    let t = a.edges[e.i].target
+    let diff = elk.graph.Point { x: a.nodes[t.i].pos.x - a.nodes[s.i].pos.x, y: a.nodes[t.i].pos.y - a.nodes[s.i].pos.y }
+    dot_product(dir_vector(d), diff) <= 0.0
+}
+
+/// `TreeUtil.getLowestParent`.
+priv fn get_lowest_parent(a: TArena, n: TNodeId, g: TGraph) -> Option<TNodeId> {
+    let dv = dir_vector(g.direction)
+    if a.nodes[n.i].incoming.is_empty() { return .None }
+    let sources: Vec<TNodeId> = [a.edges[e.i].source for e in a.nodes[n.i].incoming]
+    let parents: Vec<TNodeId> = []
+    for node in g.nodes {
+        let found = false
+        for s in sources { if s == node { found = true; break } }
+        if found { parents.push(node) }
+    }
+    if parents.is_empty() { return .None }
+    let best_pos = DOUBLE_MIN
+    let best_node = parents[0]
+    let has_best = false
+    for p in parents {
+        let center = elk.graph.Point { x: a.nodes[p.i].pos.x + a.nodes[p.i].size.x / 2.0, y: a.nodes[p.i].pos.y + a.nodes[p.i].size.y / 2.0 }
+        let v = dot_product(center, dv)
+        if !has_best || elk.util.java_compare(v, best_pos) == .Greater {
+            best_pos = v
+            best_node = p
+            has_best = true
+        }
+    }
+    for p in parents {
+        let center = elk.graph.Point { x: a.nodes[p.i].pos.x + a.nodes[p.i].size.x / 2.0, y: a.nodes[p.i].pos.y + a.nodes[p.i].size.y / 2.0 }
+        if dot_product(center, dv) == best_pos { return .Some(p) }
+    }
+    .Some(best_node)
+}
+
+/// `TreeUtil.getAllIncomingEdges`.
+priv fn get_all_incoming_edges(a: TArena, n: TNodeId, g: TGraph) -> Vec<TEdgeId> {
+    let re: Vec<TEdgeId> = []
+    let seen: Vec<str> = []
+    for e in g.edges {
+        let src = a.edges[e.i].source
+        let tgt = a.edges[e.i].target
+        if a.nodes[tgt.i].id == a.nodes[n.i].id && a.nodes[src.i].tree_level != a.nodes[tgt.i].tree_level {
+            let key = edge_to_string(a, e)
+            let dup = false
+            for s in seen { if s == key { dup = true; break } }
+            if !dup {
+                seen.push(move key)
+                re.push(e)
+            }
+        }
+    }
+    let order = elk.util.java_order(re.len(), { i, j =>
+        elk.util.java_compare(a.nodes[a.edges[re[i].i].source.i].pos.x, a.nodes[a.edges[re[j].i].source.i].pos.x)
+    })
+    [re[i] for i in order]
+}
+
+/// `TreeUtil.getAllOutgoingEdges`.
+priv fn get_all_outgoing_edges(a: TArena, n: TNodeId, g: TGraph) -> Vec<TEdgeId> {
+    let re: Vec<TEdgeId> = []
+    let seen: Vec<str> = []
+    for e in g.edges {
+        let src = a.edges[e.i].source
+        let tgt = a.edges[e.i].target
+        if a.nodes[src.i].id == a.nodes[n.i].id && a.nodes[src.i].label != "SUPER_ROOT" && a.nodes[src.i].tree_level != a.nodes[tgt.i].tree_level {
+            let key = edge_to_string(a, e)
+            let dup = false
+            for s in seen { if s == key { dup = true; break } }
+            if !dup {
+                seen.push(move key)
+                re.push(e)
+            }
+        }
+    }
+    let order = elk.util.java_order(re.len(), { i, j =>
+        elk.util.java_compare(a.nodes[a.edges[re[i].i].target.i].pos.x, a.nodes[a.edges[re[j].i].target.i].pos.x)
+    })
+    [re[i] for i in order]
+}
+
+/// `TreeUtil.toNodeBorder`: moves `center` along the segment to `next` onto the border of a box of `size`.
+priv fn to_node_border(center: elk.graph.Point, next: elk.graph.Point, size: elk.graph.Point) -> elk.graph.Point {
+    let wh = size.x / 2.0
+    let hh = size.y / 2.0
+    let absx = (next.x - center.x).abs()
+    let absy = (next.y - center.y).abs()
+    let xscale = 1.0
+    let yscale = 1.0
+    if absx > wh { xscale = wh / absx }
+    if absy > hh { yscale = hh / absy }
+    let scale = elk.util.java_min(xscale, yscale)
+    elk.graph.Point { x: center.x + scale * (next.x - center.x), y: center.y + scale * (next.y - center.y) }
+}
+
+/// `ElkGraphImporter.importGraph`: builds `TGraph` from `parent`'s direct children and internal edges.
+priv fn import_graph(mut a: TArena, g: elk.graph.Graph, parent: elk.graph.NodeId, settings: Settings) -> TGraph {
+    let tg = new_tgraph(settings.direction)
+    let elem_map: Vec<Option<TNodeId>> = Vec.filled(g.nodes.len(), .None)
+    let index = 0u64
+    for child in g.nodes[parent.i].children {
+        let en = g.nodes[child.i]
+        let label = if en.labels.is_empty() { "" } else { g.labels[en.labels[0].i].text.clone() }
+        let tn = new_tnode(index, .Some(child), label)
+        index += 1
+        tn.priority = en.props.int(elk.options.PRIORITY, 1)
+        tn.position_constraint = en.props.int(elk.options.MRTREE_POSITION_CONSTRAINT, -1)
+        tn.tree_level = en.props.int(elk.options.MRTREE_TREE_LEVEL, 0)
+        tn.pos = elk.graph.Point { x: en.rect.x + en.rect.width / 2.0, y: en.rect.y + en.rect.height / 2.0 }
+        tn.size = elk.graph.Point { x: elk.util.java_max(en.rect.width, 1.0), y: elk.util.java_max(en.rect.height, 1.0) }
+        let tid = add_tnode(mut a, move tn)
+        tg.nodes.push(tid)
+        elem_map[child.i] = .Some(tid)
+    }
+    for child in g.nodes[parent.i].children {
+        let outgoing: Vec<elk.graph.EdgeId> = []
+        for e in g.nodes[child.i].outgoing { outgoing.push(e) }
+        for p in g.nodes[child.i].ports {
+            for e in g.ports[p.i].outgoing { outgoing.push(e) }
+        }
+        for eid in outgoing {
+            let ee = g.edges[eid.i]
+            if ee.sources.is_empty() || ee.targets.is_empty() { continue }
+            let src_node = g.node_of(ee.sources[0])
+            let tgt_node = g.node_of(ee.targets[0])
+            // Skip hierarchical edges and self-loops.
+            if src_node == tgt_node { continue }
+            if g.nodes[src_node.i].parent != g.nodes[tgt_node.i].parent { continue }
+            if elem_map[child.i] is .Some(src_tid) {
+                if elem_map[tgt_node.i] is .Some(tgt_tid) {
+                    let teid = add_tedge(mut a, new_tedge(.Some(eid), src_tid, tgt_tid, false))
+                    a.nodes[src_tid.i].outgoing.push(teid)
+                    a.nodes[tgt_tid.i].incoming.push(teid)
+                    tg.edges.push(teid)
+                }
+            }
+        }
+    }
+    tg
+}
+
+/// `ElkGraphImporter.applyLayout`: writes node positions, edge sections, and parent size back to `Graph`.
+priv fn apply_layout(a: TArena, tg: TGraph, mut g: elk.graph.Graph, parent: elk.graph.NodeId, settings: Settings) fails { elk.Error } {
+    let min_x = INT_MAX_F64
+    let min_y = INT_MAX_F64
+    let max_x = INT_MIN_F64
+    let max_y = INT_MIN_F64
+    for tid in tg.nodes {
+        let pos = a.nodes[tid.i].pos
+        let sz = a.nodes[tid.i].size
+        min_x = elk.util.java_min(min_x, pos.x - sz.x / 2.0)
+        min_y = elk.util.java_min(min_y, pos.y - sz.y / 2.0)
+        max_x = elk.util.java_max(max_x, pos.x + sz.x / 2.0)
+        max_y = elk.util.java_max(max_y, pos.y + sz.y / 2.0)
+    }
+    for tid in tg.nodes {
+        if a.nodes[tid.i].origin is .Some(nid) {
+            g.nodes[nid.i].rect.x = a.nodes[tid.i].pos.x
+            g.nodes[nid.i].rect.y = a.nodes[tid.i].pos.y
+            g.nodes[nid.i].props.set(elk.options.MRTREE_TREE_LEVEL, elk.options.Value.Int(a.nodes[tid.i].tree_level))
+        }
+    }
+    for eid in tg.edges {
+        if a.edges[eid.i].origin is .Some(geid) {
+            let bps = a.edges[eid.i].bend_points
+            if bps.len() < 2 {
+                fail elk.Error.InvalidGraph("The vector chain must contain at least a source and a target point.")
+            }
+            let sec = elk.graph.Section.new()
+            sec.start = bps[0]
+            sec.end = bps[bps.len() - 1]
+            for k in 1..(bps.len() - 1) { sec.bends.push(bps[k]) }
+            g.edges[geid.i].sections = [move sec]
+        }
+    }
+    let pad = settings.padding
+    let width = max_x - min_x + (pad.left + pad.right)
+    let height = max_y - min_y + (pad.top + pad.bottom)
+    if !settings.fixed_graph_size {
+        elk.core.resize_node(mut g, parent, width, height, false, false)
+    }
+    g.nodes[parent.i].props.set(elk.options.CHILD_AREA_WIDTH, elk.options.Value.Double(width - (pad.left + pad.right)))
+    g.nodes[parent.i].props.set(elk.options.CHILD_AREA_HEIGHT, elk.options.Value.Double(height - (pad.top + pad.bottom)))
+}

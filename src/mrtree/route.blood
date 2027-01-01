@@ -1,0 +1,530 @@
+/// P4 `EdgeRouter` and `MultiLevelEdgeNodeNodeGap` for `org.eclipse.elk.mrtree`.
+namespace elk.mrtree
+
+priv fn route_edges(mut a: TArena, tg: TGraph, settings: Settings) {
+    if settings.edge_routing_mode == ROUTING_MIDDLE_TO_MIDDLE {
+        middle_to_middle(mut a, tg)
+    } else if settings.edge_routing_mode == ROUTING_AVOID_OVERLAP {
+        let pad = settings.edge_node
+        let tex = settings.edge_end_texture_length
+        let d = tg.direction
+        avoid_overlap_set_start_points(mut a, tg, d, pad)
+        avoid_overlap_special_edges(mut a, tg, d, pad, tex)
+        avoid_overlap_set_end_points(mut a, tg, d, pad, tex)
+        for eid in tg.edges {
+            if a.edges[eid.i].bend_points.len() < 2 {
+                middle_to_middle_edge(mut a, eid)
+            }
+        }
+    }
+}
+
+priv fn middle_to_middle(mut a: TArena, tg: TGraph) {
+    for eid in tg.edges { middle_to_middle_edge(mut a, eid) }
+}
+
+priv fn prepend_point(mut list: Vec<elk.graph.Point>, p: elk.graph.Point) {
+    list.insert(0, p) catch { std.NotFound { .. } => { list.push(p) } }
+}
+
+priv fn middle_to_middle_edge(mut a: TArena, eid: TEdgeId) {
+    let s = a.edges[eid.i].source
+    let t = a.edges[eid.i].target
+    let sp = elk.graph.Point { x: a.nodes[s.i].pos.x + a.nodes[s.i].size.x / 2.0, y: a.nodes[s.i].pos.y + a.nodes[s.i].size.y / 2.0 }
+    let tp = elk.graph.Point { x: a.nodes[t.i].pos.x + a.nodes[t.i].size.x / 2.0, y: a.nodes[t.i].pos.y + a.nodes[t.i].size.y / 2.0 }
+    prepend_point(mut a.edges[eid.i].bend_points, sp)
+    a.edges[eid.i].bend_points.push(tp)
+    let n = a.edges[eid.i].bend_points.len()
+    let next_from_s = a.edges[eid.i].bend_points[1]
+    a.edges[eid.i].bend_points[0] = to_node_border(sp, next_from_s, a.nodes[s.i].size)
+    let prev_from_t = a.edges[eid.i].bend_points[n - 2]
+    a.edges[eid.i].bend_points[n - 1] = to_node_border(tp, prev_from_t, a.nodes[t.i].size)
+}
+
+priv fn avoid_overlap_set_start_points(mut a: TArena, tg: TGraph, d: elk.options.Direction, pad: f64) {
+    let horiz = is_horizontal(d)
+    for nid in tg.nodes {
+        if a.nodes[nid.i].label == "SUPER_ROOT" { continue }
+        let outs = get_all_outgoing_edges(a, nid, tg)
+        let order = elk.util.java_order(outs.len(), { i, j =>
+            let ei = outs[i]
+            let ej = outs[j]
+            let pi = if a.edges[ei.i].bend_points.is_empty() { a.nodes[a.edges[ei.i].target.i].pos } else { a.edges[ei.i].bend_points[0] }
+            let pj = if a.edges[ej.i].bend_points.is_empty() { a.nodes[a.edges[ej.i].target.i].pos } else { a.edges[ej.i].bend_points[0] }
+            if horiz { elk.util.java_compare(pi.y, pj.y) } else { elk.util.java_compare(pi.x, pj.x) }
+        })
+        let sorted_outs = [outs[i] for i in order]
+        let num = sorted_outs.len()
+        for i in 0..num {
+            let eid = sorted_outs[i]
+            if a.nodes[nid.i].compact_level_ascension && !is_cycle_inducing(a, eid, d) { continue }
+            let interp = if num == 1 { 0.5 } else { (i + 1).to_f64() / (num + 1).to_f64() }
+            let n = a.nodes[nid.i]
+            match d {
+                .Left => {
+                    let y = n.pos.y + n.size.y * interp
+                    prepend_point(mut a.edges[eid.i].bend_points, elk.graph.Point { x: elk.util.java_min(n.level_min, n.pos.x - pad), y })
+                    prepend_point(mut a.edges[eid.i].bend_points, elk.graph.Point { x: n.pos.x, y })
+                }
+                .Right => {
+                    let y = n.pos.y + n.size.y * interp
+                    prepend_point(mut a.edges[eid.i].bend_points, elk.graph.Point { x: n.level_max + pad, y })
+                    prepend_point(mut a.edges[eid.i].bend_points, elk.graph.Point { x: n.pos.x + n.size.x, y })
+                }
+                .Up => {
+                    let x = n.pos.x + n.size.x * interp
+                    prepend_point(mut a.edges[eid.i].bend_points, elk.graph.Point { x, y: elk.util.java_min(n.pos.y - pad, n.level_min) })
+                    prepend_point(mut a.edges[eid.i].bend_points, elk.graph.Point { x, y: n.pos.y })
+                }
+                _ => {
+                    let x = n.pos.x + n.size.x * interp
+                    prepend_point(mut a.edges[eid.i].bend_points, elk.graph.Point { x, y: n.level_max + pad })
+                    prepend_point(mut a.edges[eid.i].bend_points, elk.graph.Point { x, y: n.pos.y + n.size.y })
+                }
+            }
+        }
+    }
+}
+
+@derive(Copy) priv struct GapEntry {
+    priv edge: TEdgeId
+    priv bend1_idx: u64
+    priv bend2_idx: u64
+}
+
+priv struct MultiLevelGap {
+    priv neighbor_one: Option<TNodeId>
+    priv neighbor_two: Option<TNodeId>
+    priv entries: Vec<GapEntry>
+    priv d: elk.options.Direction
+    priv pad: f64
+    priv on_first_side: bool
+    priv on_last_side: bool
+}
+
+priv fn update_gap_bend_points(mut a: TArena, mut gap: MultiLevelGap) {
+    let count = gap.entries.len()
+    for i in 0..count {
+        let interp = (i + 1).to_f64() / (count + 1).to_f64()
+        let b1 = elk.graph.Point {}
+        let b2 = elk.graph.Point {}
+        if gap.neighbor_one.is_none() && gap.neighbor_two.is_none() {
+            return
+        } else if gap.neighbor_one is .Some(n1) {
+            if gap.neighbor_two is .Some(n2) {
+                let p1 = a.nodes[n1.i]
+                let p2 = a.nodes[n2.i]
+                match gap.d {
+                    .Left => {
+                        let tmp = p2.pos.y * interp + (p1.pos.y + p1.size.y) * (1.0 - interp)
+                        b1 = elk.graph.Point { x: p1.level_max + gap.pad, y: tmp }
+                        b2 = elk.graph.Point { x: p1.level_min - gap.pad, y: tmp }
+                    }
+                    .Right => {
+                        let tmp = p2.pos.y * interp + (p1.pos.y + p1.size.y) * (1.0 - interp)
+                        b1 = elk.graph.Point { x: p1.level_min - gap.pad, y: tmp }
+                        b2 = elk.graph.Point { x: p1.level_max + gap.pad, y: tmp }
+                    }
+                    .Up => {
+                        let tmp = p2.pos.x * interp + (p1.pos.x + p1.size.x) * (1.0 - interp)
+                        b1 = elk.graph.Point { x: tmp, y: p1.level_max + gap.pad }
+                        b2 = elk.graph.Point { x: tmp, y: p1.level_min - gap.pad }
+                    }
+                    _ => {
+                        let tmp = p2.pos.x * interp + (p1.pos.x + p1.size.x) * (1.0 - interp)
+                        b1 = elk.graph.Point { x: tmp, y: p1.level_min - gap.pad }
+                        b2 = elk.graph.Point { x: tmp, y: p1.level_max + gap.pad }
+                    }
+                }
+            } else {
+                gap.on_last_side = true
+                let p1 = a.nodes[n1.i]
+                match gap.d {
+                    .Left => {
+                        let tmp = p1.pos.y + p1.size.y + gap.pad * (i + 1).to_f64()
+                        b1 = elk.graph.Point { x: p1.level_max + gap.pad, y: tmp }
+                        b2 = elk.graph.Point { x: p1.level_min - gap.pad, y: tmp }
+                    }
+                    .Right => {
+                        let tmp = p1.pos.y + p1.size.y + gap.pad * (i + 1).to_f64()
+                        b1 = elk.graph.Point { x: p1.level_min - gap.pad, y: tmp }
+                        b2 = elk.graph.Point { x: p1.level_max + gap.pad, y: tmp }
+                    }
+                    .Up => {
+                        let tmp = p1.pos.x + p1.size.x + gap.pad * (i + 1).to_f64()
+                        b1 = elk.graph.Point { x: tmp, y: p1.level_max + gap.pad }
+                        b2 = elk.graph.Point { x: tmp, y: p1.level_min - gap.pad }
+                    }
+                    _ => {
+                        let tmp = p1.pos.x + p1.size.x + gap.pad * (i + 1).to_f64()
+                        b1 = elk.graph.Point { x: tmp, y: p1.level_min - gap.pad }
+                        b2 = elk.graph.Point { x: tmp, y: p1.level_max + gap.pad }
+                    }
+                }
+            }
+        } else if gap.neighbor_two is .Some(n2) {
+            gap.on_first_side = true
+            let p2 = a.nodes[n2.i]
+            match gap.d {
+                .Left => {
+                    let tmp = p2.pos.y - gap.pad * (i + 1).to_f64()
+                    b1 = elk.graph.Point { x: p2.level_max + gap.pad, y: tmp }
+                    b2 = elk.graph.Point { x: p2.level_min - gap.pad, y: tmp }
+                }
+                .Right => {
+                    let tmp = p2.pos.y - gap.pad * (i + 1).to_f64()
+                    b1 = elk.graph.Point { x: p2.level_min - gap.pad, y: tmp }
+                    b2 = elk.graph.Point { x: p2.level_max + gap.pad, y: tmp }
+                }
+                .Up => {
+                    let tmp = p2.pos.x - gap.pad * (i + 1).to_f64()
+                    b1 = elk.graph.Point { x: tmp, y: p2.level_max + gap.pad }
+                    b2 = elk.graph.Point { x: tmp, y: p2.level_min - gap.pad }
+                }
+                _ => {
+                    let tmp = p2.pos.x - gap.pad * (i + 1).to_f64()
+                    b1 = elk.graph.Point { x: tmp, y: p2.level_min - gap.pad }
+                    b2 = elk.graph.Point { x: tmp, y: p2.level_max + gap.pad }
+                }
+            }
+        }
+        let ent = gap.entries[i]
+        a.edges[ent.edge.i].bend_points[ent.bend1_idx] = b1
+        a.edges[ent.edge.i].bend_points[ent.bend2_idx] = b2
+    }
+}
+
+priv fn avoid_overlap_special_edges(mut a: TArena, tg: TGraph, d: elk.options.Direction, pad: f64, tex: f64) {
+    if tg.nodes.is_empty() { return }
+    let side_one = 0i64
+    let side_two = 0i64
+    let gaps: Vec<MultiLevelGap> = []
+    let gap_keys: Map<u64, u64> = Map.new()
+    let max_level = a.nodes[tg.nodes[0].i].tree_level
+    for k in 1..tg.nodes.len() {
+        let lvl = a.nodes[tg.nodes[k].i].tree_level
+        if lvl > max_level { max_level = lvl }
+    }
+    let max_len = (max_level + 1).to_u64()
+    let outs_per_level = Vec.filled(max_len, 0i64)
+    let ins_per_level = Vec.filled(max_len, 0i64)
+    let horiz = is_horizontal(d)
+    // Distinct edges in order of first appearance.
+    let seen_edge = Vec.filled(a.edges.len(), false)
+    let distinct_edges: Vec<TEdgeId> = []
+    for eid in tg.edges {
+        if !seen_edge[eid.i] {
+            seen_edge[eid.i] = true
+            distinct_edges.push(eid)
+        }
+    }
+    for eid in distinct_edges {
+        let s = a.edges[eid.i].source
+        let t = a.edges[eid.i].target
+        let s_lvl = a.nodes[s.i].tree_level
+        let t_lvl = a.nodes[t.i].tree_level
+        let diff = t_lvl - s_lvl
+        if diff > 1 {
+            for cur_lvl in (s_lvl + 1)..t_lvl {
+                let level_nodes: Vec<TNodeId> = [nid for nid in tg.nodes if a.nodes[nid.i].tree_level == cur_lvl]
+                let norder = elk.util.java_order(level_nodes.len(), { i, j =>
+                    if horiz {
+                        elk.util.java_compare(a.nodes[level_nodes[i].i].pos.y, a.nodes[level_nodes[j].i].pos.y)
+                    } else {
+                        elk.util.java_compare(a.nodes[level_nodes[i].i].pos.x, a.nodes[level_nodes[j].i].pos.x)
+                    }
+                })
+                let sorted_lvl = [level_nodes[i] for i in norder]
+                let i = 0u64
+                let interp = (cur_lvl - s_lvl).to_f64() / (t_lvl - s_lvl).to_f64()
+                if horiz {
+                    let target_y = a.nodes[s.i].pos.y * (1.0 - interp) + a.nodes[t.i].pos.y * interp
+                    while i < sorted_lvl.len() {
+                        if a.nodes[sorted_lvl[i].i].pos.y > target_y { break }
+                        i += 1
+                    }
+                    if !sorted_lvl.is_empty() {
+                        let bps = a.edges[eid.i].bend_points
+                        let start = if bps.is_empty() { a.nodes[s.i].pos } else { bps[bps.len() - 1] }
+                        let last_n = a.nodes[sorted_lvl[sorted_lvl.len() - 1].i]
+                        let last = elk.graph.Point { x: last_n.pos.x + last_n.size.x, y: last_n.pos.y + last_n.size.y }
+                        let first_n = a.nodes[sorted_lvl[0].i]
+                        let first = elk.graph.Point { x: first_n.pos.x + first_n.size.x, y: first_n.pos.y + first_n.size.y }
+                        if i + 1 >= sorted_lvl.len() && start.y > last.y && a.nodes[t.i].pos.y > last.y { continue }
+                        // Faithful to ELK's `start.y < first.x && target.pos.y < first.y`.
+                        if i == 0 && start.y < first.x && a.nodes[t.i].pos.y < first.y { continue }
+                    }
+                } else {
+                    let target_x = a.nodes[s.i].pos.x * (1.0 - interp) + a.nodes[t.i].pos.x * interp
+                    while i < sorted_lvl.len() {
+                        if a.nodes[sorted_lvl[i].i].pos.x > target_x { break }
+                        i += 1
+                    }
+                    if !sorted_lvl.is_empty() {
+                        let bps = a.edges[eid.i].bend_points
+                        let start = if bps.is_empty() { a.nodes[s.i].pos } else { bps[bps.len() - 1] }
+                        let last_n = a.nodes[sorted_lvl[sorted_lvl.len() - 1].i]
+                        let last = elk.graph.Point { x: last_n.pos.x + last_n.size.x, y: last_n.pos.y + last_n.size.y }
+                        let first_n = a.nodes[sorted_lvl[0].i]
+                        let first = elk.graph.Point { x: first_n.pos.x + first_n.size.x, y: first_n.pos.y + first_n.size.y }
+                        if i + 1 >= sorted_lvl.len() && start.x > last.x && a.nodes[t.i].pos.x > last.x { continue }
+                        if i == 0 && start.x < first.x && a.nodes[t.i].pos.x < first.x { continue }
+                    }
+                }
+                let b1_idx = a.edges[eid.i].bend_points.len()
+                a.edges[eid.i].bend_points.push(elk.graph.Point {})
+                let b2_idx = a.edges[eid.i].bend_points.len()
+                a.edges[eid.i].bend_points.push(elk.graph.Point {})
+                let entry = GapEntry { edge: eid, bend1_idx: b1_idx, bend2_idx: b2_idx }
+                let key = (cur_lvl.to_u64() << 32) | (i & 0xffffffffu64)
+                let gap_idx = 0u64
+                if gap_keys.get_cloned(key) is .Some(existing) {
+                    gap_idx = existing
+                    gaps[gap_idx].entries.push(entry)
+                    let eorder = elk.util.java_order(gaps[gap_idx].entries.len(), { p, q =>
+                        let tp = a.nodes[a.edges[gaps[gap_idx].entries[p].edge.i].target.i].pos
+                        let tq = a.nodes[a.edges[gaps[gap_idx].entries[q].edge.i].target.i].pos
+                        if horiz { elk.util.java_compare(tp.y, tq.y) } else { elk.util.java_compare(tp.x, tq.x) }
+                    })
+                    gaps[gap_idx].entries = [gaps[gap_idx].entries[p] for p in eorder]
+                    update_gap_bend_points(mut a, mut gaps[gap_idx])
+                } else {
+                    let n1: Option<TNodeId> = if i == 0 { .None } else { .Some(sorted_lvl[i - 1]) }
+                    let n2: Option<TNodeId> = if i == sorted_lvl.len() { .None } else { .Some(sorted_lvl[i]) }
+                    let gap = MultiLevelGap {
+                        neighbor_one: n1, neighbor_two: n2, entries: [entry]
+                        d, pad, on_first_side: false, on_last_side: false
+                    }
+                    update_gap_bend_points(mut a, mut gap)
+                    gap_idx = gaps.len()
+                    gaps.push(move gap)
+                    gap_keys.insert(key, gap_idx)
+                }
+                if horiz {
+                    if gaps[gap_idx].on_first_side {
+                        if gaps[gap_idx].neighbor_two is .Some(n2) {
+                            if a.nodes[n2.i].pos.y <= tg.graph_ymin { side_one += 1 }
+                        }
+                    }
+                    if gaps[gap_idx].on_last_side {
+                        if gaps[gap_idx].neighbor_one is .Some(n1) {
+                            if a.nodes[n1.i].pos.y + a.nodes[n1.i].size.y >= tg.graph_ymax { side_two += 1 }
+                        }
+                    }
+                } else {
+                    if gaps[gap_idx].on_first_side {
+                        if gaps[gap_idx].neighbor_two is .Some(n2) {
+                            if a.nodes[n2.i].pos.x <= tg.graph_xmin { side_one += 1 }
+                        }
+                    }
+                    if gaps[gap_idx].on_last_side {
+                        if gaps[gap_idx].neighbor_one is .Some(n1) {
+                            if a.nodes[n1.i].pos.x + a.nodes[n1.i].size.x >= tg.graph_xmax { side_two += 1 }
+                        }
+                    }
+                }
+            }
+        } else if diff == 0 {
+            middle_to_middle_edge(mut a, eid)
+        } else if diff < 0 {
+            outs_per_level[s_lvl.to_u64()] += 1
+            ins_per_level[t_lvl.to_u64()] += 1
+            let (s1, s2) = avoid_overlap_handle_cycle_inducing(
+                mut a, eid, d, tg, side_one, side_two, pad, tex,
+                ins_per_level[t_lvl.to_u64()], outs_per_level[s_lvl.to_u64()]
+            )
+            side_one = s1
+            side_two = s2
+        }
+    }
+}
+
+priv fn avoid_overlap_handle_cycle_inducing(
+    mut a: TArena,
+    eid: TEdgeId,
+    d: elk.options.Direction,
+    tg: TGraph,
+    side_one: i64,
+    side_two: i64,
+    pad: f64,
+    tex: f64,
+    ins_count: i64,
+    outs_count: i64,
+) -> (i64, i64) {
+    let s1 = side_one
+    let s2 = side_two
+    let s = a.edges[eid.i].source
+    let t = a.edges[eid.i].target
+    let sn = a.nodes[s.i]
+    let tn = a.nodes[t.i]
+    let bend_tmp = 0.0
+    let horiz = is_horizontal(d)
+    if horiz {
+        let sum = 0.0
+        for nid in tg.nodes { sum += a.nodes[nid.i].pos.y + a.nodes[nid.i].size.y / 2.0 }
+        let middle = sum / tg.nodes.len().to_f64()
+        if sn.pos.y + sn.size.y / 2.0 > middle {
+            s2 += 1
+            let best = a.nodes[tg.nodes[0].i].pos.y + a.nodes[tg.nodes[0].i].size.y + pad * s2.to_f64()
+            for k in 1..tg.nodes.len() {
+                let v = a.nodes[tg.nodes[k].i].pos.y + a.nodes[tg.nodes[k].i].size.y + pad * s2.to_f64()
+                if elk.util.java_compare(v, best) == .Greater { best = v }
+            }
+            bend_tmp = best
+        } else {
+            s1 += 1
+            let best = a.nodes[tg.nodes[0].i].pos.y - pad * s1.to_f64()
+            for k in 1..tg.nodes.len() {
+                let v = a.nodes[tg.nodes[k].i].pos.y - pad * s1.to_f64()
+                if elk.util.java_compare(v, best) == .Less { best = v }
+            }
+            bend_tmp = best
+        }
+    } else {
+        let sum = 0.0
+        for nid in tg.nodes { sum += a.nodes[nid.i].pos.x + a.nodes[nid.i].size.x / 2.0 }
+        let middle = sum / tg.nodes.len().to_f64()
+        if sn.pos.x + sn.size.x / 2.0 > middle {
+            s2 += 1
+            let best = a.nodes[tg.nodes[0].i].pos.x + a.nodes[tg.nodes[0].i].size.x + pad * s2.to_f64()
+            for k in 1..tg.nodes.len() {
+                let v = a.nodes[tg.nodes[k].i].pos.x + a.nodes[tg.nodes[k].i].size.x + pad * s2.to_f64()
+                if elk.util.java_compare(v, best) == .Greater { best = v }
+            }
+            bend_tmp = best
+        } else {
+            s1 += 1
+            let best = a.nodes[tg.nodes[0].i].pos.x - pad * s1.to_f64()
+            for k in 1..tg.nodes.len() {
+                let v = a.nodes[tg.nodes[k].i].pos.x - pad * s1.to_f64()
+                if elk.util.java_compare(v, best) == .Less { best = v }
+            }
+            bend_tmp = best
+        }
+    }
+    match d {
+        .Left => {
+            a.edges[eid.i].bend_points.push(elk.graph.Point { x: sn.level_min - pad, y: bend_tmp })
+            a.edges[eid.i].bend_points.push(elk.graph.Point { x: tn.pos.x + tn.size.x + pad + tex, y: bend_tmp })
+            a.edges[eid.i].bend_points.push(elk.graph.Point { x: tn.pos.x + tn.size.x + pad + tex, y: tn.pos.y + tn.size.y / 2.0 })
+            a.edges[eid.i].bend_points.push(elk.graph.Point { x: tn.pos.x + tn.size.x, y: tn.pos.y + tn.size.y / 2.0 })
+        }
+        .Right => {
+            a.edges[eid.i].bend_points.push(elk.graph.Point { x: sn.level_max + pad, y: sn.pos.y + sn.size.y / 2.0 })
+            a.edges[eid.i].bend_points.push(elk.graph.Point { x: sn.pos.x + sn.size.x + pad, y: bend_tmp })
+            a.edges[eid.i].bend_points.push(elk.graph.Point { x: tn.pos.x - pad - tex, y: bend_tmp })
+            a.edges[eid.i].bend_points.push(elk.graph.Point { x: tn.pos.x - pad - tex, y: tn.pos.y + tn.size.y / 2.0 })
+            a.edges[eid.i].bend_points.push(elk.graph.Point { x: tn.pos.x, y: tn.pos.y + tn.size.y / 2.0 })
+        }
+        .Up => {
+            a.edges[eid.i].bend_points.push(elk.graph.Point { x: bend_tmp, y: sn.level_min - pad })
+            a.edges[eid.i].bend_points.push(elk.graph.Point { x: bend_tmp, y: tn.pos.y + tn.size.y + pad + tex })
+            a.edges[eid.i].bend_points.push(elk.graph.Point { x: tn.pos.x + tn.size.x / 2.0, y: tn.pos.y + tn.size.y + pad + tex })
+            a.edges[eid.i].bend_points.push(elk.graph.Point { x: tn.pos.x + tn.size.x / 2.0, y: tn.pos.y + tn.size.y + pad })
+        }
+        _ => {
+            let bp_len = a.edges[eid.i].bend_points.len()
+            if bp_len > 0 {
+                a.edges[eid.i].bend_points[bp_len - 1].y = sn.level_max + pad * outs_count.to_f64()
+            }
+            a.edges[eid.i].bend_points.push(elk.graph.Point { x: bend_tmp, y: sn.level_max + pad * outs_count.to_f64() })
+            a.edges[eid.i].bend_points.push(elk.graph.Point { x: bend_tmp, y: tn.pos.y - pad * ins_count.to_f64() - tex })
+        }
+    }
+    (s1, s2)
+}
+
+priv fn avoid_overlap_set_end_points(mut a: TArena, tg: TGraph, d: elk.options.Direction, pad: f64, tex: f64) {
+    let horiz = is_horizontal(d)
+    for nid in tg.nodes {
+        if a.nodes[nid.i].label == "SUPER_ROOT" { continue }
+        let ins = get_all_incoming_edges(a, nid, tg)
+        let order = elk.util.java_order(ins.len(), { i, j =>
+            let ei = ins[i]
+            let ej = ins[j]
+            let pi = if a.edges[ei.i].bend_points.is_empty() {
+                a.nodes[a.edges[ei.i].source.i].pos
+            } else {
+                a.edges[ei.i].bend_points[a.edges[ei.i].bend_points.len() - 1]
+            }
+            let pj = if a.edges[ej.i].bend_points.is_empty() {
+                a.nodes[a.edges[ej.i].source.i].pos
+            } else {
+                a.edges[ej.i].bend_points[a.edges[ej.i].bend_points.len() - 1]
+            }
+            if horiz { elk.util.java_compare(pi.y, pj.y) } else { elk.util.java_compare(pi.x, pj.x) }
+        })
+        let sorted_ins = [ins[i] for i in order]
+        let num = sorted_ins.len()
+        let n = a.nodes[nid.i]
+        for i in 0..num {
+            let eid = sorted_ins[i]
+            let interp = if num == 1 { 0.5 } else { (1 + i).to_f64() / (num + 1).to_f64() }
+            match d {
+                .Left => {
+                    let level_start = n.level_max
+                    if n.pos.x + n.size.x + tex < level_start {
+                        a.edges[eid.i].bend_points.push(elk.graph.Point { x: level_start + pad, y: n.pos.y + n.size.y * interp })
+                    } else if !a.edges[eid.i].bend_points.is_empty() {
+                        let last = a.edges[eid.i].bend_points[a.edges[eid.i].bend_points.len() - 1]
+                        let next_x = n.pos.x + n.size.x / 2.0
+                        let next_y = n.pos.y + n.size.y / 2.0
+                        if tex > 0.0 && (last.y - next_y).abs() / ((last.x - next_x).abs() / 40.0) > 50.0 {
+                            let by = if next_y > last.y { n.pos.y + n.size.y * interp - tex / 2.0 } else { n.pos.y + n.size.y * interp + tex / 2.0 }
+                            a.edges[eid.i].bend_points.push(elk.graph.Point { x: n.pos.x + n.size.x + tex / 5.3, y: by })
+                        }
+                    }
+                    a.edges[eid.i].bend_points.push(elk.graph.Point { x: n.pos.x + n.size.x, y: n.pos.y + n.size.y * interp })
+                }
+                .Right => {
+                    let level_start = n.level_min
+                    if n.pos.x - tex > level_start {
+                        a.edges[eid.i].bend_points.push(elk.graph.Point { x: level_start - pad, y: n.pos.y + n.size.y * interp })
+                    } else if !a.edges[eid.i].bend_points.is_empty() {
+                        let last = a.edges[eid.i].bend_points[a.edges[eid.i].bend_points.len() - 1]
+                        let next_x = n.pos.x + n.size.x / 2.0
+                        let next_y = n.pos.y + n.size.y / 2.0
+                        if tex > 0.0 && (last.y - next_y).abs() / ((last.x - next_x).abs() / 40.0) > 50.0 {
+                            let by = if next_y > last.y { n.pos.y + n.size.y * interp - tex / 2.0 } else { n.pos.y + n.size.y * interp + tex / 2.0 }
+                            a.edges[eid.i].bend_points.push(elk.graph.Point { x: n.pos.x - tex / 5.3, y: by })
+                        }
+                    }
+                    a.edges[eid.i].bend_points.push(elk.graph.Point { x: n.pos.x, y: n.pos.y + n.size.y * interp })
+                }
+                .Up => {
+                    let level_start = n.level_max
+                    if n.pos.y + n.size.y + tex < level_start {
+                        a.edges[eid.i].bend_points.push(elk.graph.Point { x: n.pos.x + n.size.x * interp, y: level_start + pad })
+                    } else if !a.edges[eid.i].bend_points.is_empty() {
+                        let last = a.edges[eid.i].bend_points[a.edges[eid.i].bend_points.len() - 1]
+                        let next_x = n.pos.x + n.size.x / 2.0
+                        let next_y = n.pos.y + n.size.y / 2.0
+                        if tex > 0.0 && (last.x - next_x).abs() / ((last.y - next_y).abs() / 40.0) > 50.0 {
+                            let bx = if next_x > last.x { n.pos.x + n.size.x * interp - tex / 2.0 } else { n.pos.x + n.size.x * interp + tex / 2.0 }
+                            a.edges[eid.i].bend_points.push(elk.graph.Point { x: bx, y: n.pos.y + tex / 5.3 + n.size.y })
+                        }
+                    }
+                    a.edges[eid.i].bend_points.push(elk.graph.Point { x: n.pos.x + n.size.x * interp, y: n.pos.y + n.size.y })
+                }
+                _ => {
+                    let level_start = n.level_min
+                    if is_cycle_inducing(a, eid, d) {
+                        let last_y = a.edges[eid.i].bend_points[a.edges[eid.i].bend_points.len() - 1].y
+                        a.edges[eid.i].bend_points.push(elk.graph.Point { x: n.pos.x + n.size.x * interp, y: last_y })
+                    } else if n.pos.y - tex > level_start {
+                        a.edges[eid.i].bend_points.push(elk.graph.Point { x: n.pos.x + n.size.x * interp, y: level_start - pad })
+                    } else if !a.edges[eid.i].bend_points.is_empty() {
+                        let last = a.edges[eid.i].bend_points[a.edges[eid.i].bend_points.len() - 1]
+                        let next_x = n.pos.x + n.size.x / 2.0
+                        let next_y = n.pos.y + n.size.y / 2.0
+                        if tex > 0.0 && (last.x - next_x).abs() / ((last.y - next_y).abs() / 40.0) > 50.0 {
+                            let bx = if next_x > last.x { n.pos.x + n.size.x * interp - tex / 2.0 } else { n.pos.x + n.size.x * interp + tex / 2.0 }
+                            a.edges[eid.i].bend_points.push(elk.graph.Point { x: bx, y: n.pos.y - tex / 5.3 })
+                        }
+                    }
+                    a.edges[eid.i].bend_points.push(elk.graph.Point { x: n.pos.x + n.size.x * interp, y: n.pos.y })
+                }
+            }
+        }
+    }
+}
