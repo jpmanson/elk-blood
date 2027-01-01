@@ -777,16 +777,19 @@ $('source').oninput = () => {
   }, 250);
 };
 
-$('copy').onclick = async () => {
-  try {
-    await navigator.clipboard.writeText($('install').textContent);
-    $('copy').textContent = 'Copied';
-  } catch {
-    getSelection().selectAllChildren($('install'));
-    $('copy').textContent = 'Press copy';
-  }
-  setTimeout(() => { $('copy').textContent = 'Copy'; }, 1600);
-};
+for (const button of document.querySelectorAll('.copy')) {
+  button.onclick = async () => {
+    const command = button.previousElementSibling;
+    try {
+      await navigator.clipboard.writeText(command.textContent);
+      button.textContent = 'Copied';
+    } catch {
+      getSelection().selectAllChildren(command);
+      button.textContent = 'Press copy';
+    }
+    setTimeout(() => { button.textContent = 'Copy'; }, 1600);
+  };
+}
 
 new ResizeObserver(() => {
   const { clientWidth, clientHeight } = $('stage');

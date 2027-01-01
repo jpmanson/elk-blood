@@ -24,7 +24,7 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://github.com/jpmanson/elk-blood"
-Demo = "https://jpmanson.github.io/elk-blood/"
+Demo = "https://jpmanson.github.io/elk-blood/#python"
 Changelog = "https://github.com/jpmanson/elk-blood/blob/main/CHANGELOG.md"
 Issues = "https://github.com/jpmanson/elk-blood/issues"
 

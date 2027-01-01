@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>elk-blood: automatic graph layout for Blood</title>
-<meta name="description" content="A native Blood port of the Eclipse Layout Kernel (ELK). Edit a graph and watch it being laid out in your browser.">
-<meta property="og:title" content="elk-blood: automatic graph layout for Blood">
+<title>elk-blood: automatic graph layout for Blood and Python</title>
+<meta name="description" content="A native port of the Eclipse Layout Kernel (ELK), for Blood and Python. Edit a graph and watch it being laid out in your browser.">
+<meta property="og:title" content="elk-blood: automatic graph layout for Blood and Python">
 <meta property="og:description" content="Edit a graph and watch it being laid out in your browser.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://jpmanson.github.io/elk-blood/">
@@ -18,7 +18,8 @@
 <header class="top">
   <a class="name" href="./"><img src="icon.svg" alt="" width="24" height="24">elk-blood</a>
   <nav aria-label="Main">
-    <a href="#use">Use it</a>
+    <a href="#blood">Blood</a>
+    <a href="#python">Python</a>
     <a href="#algorithms">Algorithms</a>
     <a href="https://github.com/jpmanson/elk-blood">GitHub</a>
   </nav>
@@ -26,7 +27,7 @@
 
 <main id="main">
   <section class="intro">
-    <h1>Automatic graph layout for Blood</h1>
+    <h1>Automatic graph layout for Blood and Python</h1>
     <p>Give elk-blood nodes and edges. It gives back positions, sizes and routed edges. Try it: change this graph, and it is laid out again in your browser.</p>
   </section>
 
@@ -107,13 +108,13 @@
     </details>
   </section>
 
-  <section class="use" id="use">
+  <section class="use" id="blood">
     <div>
-      <h2>Use it in your program</h2>
+      <h2>Use it from Blood</h2>
       <p>Add the library to your package. It only computes, so it asks for no capabilities.</p>
       <div class="install">
-        <code id="install">blood pkg add github:jpmanson/elk-blood@v0.2.0 <span>--name elk</span></code>
-        <button type="button" id="copy">Copy</button>
+        <code>blood pkg add github:jpmanson/elk-blood@v0.2.0 <span>--name elk</span></code>
+        <button type="button" class="copy">Copy</button>
       </div>
       <p>Build a graph, call <code>layout</code>, and read where everything goes. Positions are measured from the corner of the whole graph, ready to draw.</p>
       <p>If you already have JSON for elkjs, <code>elk.layout_json</code> takes its text and returns the same document with coordinates.</p>
@@ -130,6 +131,38 @@ g.set_option(.Graph, <i>"elk.direction"</i>, <i>"DOWN"</i>)?
 layout.node_rect(pay)       <em>// x, y, width, height</em>
 layout.edge_points(charge)  <em>// start, bends, end</em>
 layout.to_svg()             <em>// standalone SVG</em></code></pre>
+  </section>
+
+  <section class="use" id="python">
+    <div>
+      <h2>Use it from Python</h2>
+      <p>Install the package. It has the native library inside, so it needs neither Blood nor Node.js.</p>
+      <div class="install">
+        <code>pip install elk-blood</code>
+        <button type="button" class="copy">Copy</button>
+      </div>
+      <p>Write the graph as a dictionary, in the format of elkjs. <code>layout</code> returns a new one with the coordinates, and <code>layout_svg</code> draws it.</p>
+      <p>It works with Python 3.9 or later, on Linux and on macOS 15 or later with Apple silicon.</p>
+      <p><a href="https://pypi.org/project/elk-blood/">See it on PyPI</a></p>
+    </div>
+    <pre tabindex="0" aria-label="Example in Python"><code><b>import</b> elk_blood
+
+graph = {
+    <i>"id"</i>: <i>"root"</i>,
+    <i>"layoutOptions"</i>: {<i>"elk.direction"</i>: <i>"DOWN"</i>},
+    <i>"children"</i>: [
+        {<i>"id"</i>: <i>"cart"</i>, <i>"width"</i>: 80, <i>"height"</i>: 40},
+        {<i>"id"</i>: <i>"pay"</i>, <i>"width"</i>: 80, <i>"height"</i>: 40},
+    ],
+    <i>"edges"</i>: [
+        {<i>"id"</i>: <i>"charge"</i>, <i>"sources"</i>: [<i>"cart"</i>], <i>"targets"</i>: [<i>"pay"</i>]},
+    ],
+}
+
+result = elk_blood.layout(graph)
+result[<i>"children"</i>][1][<i>"y"</i>]      <em># x, y, width, height</em>
+result[<i>"edges"</i>][0][<i>"sections"</i>]  <em># start, bends, end</em>
+elk_blood.layout_svg(graph)     <em># standalone SVG</em></code></pre>
   </section>
 
   <section id="algorithms">
