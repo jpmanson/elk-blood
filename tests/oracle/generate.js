@@ -1,6 +1,8 @@
 // Prints random ELK graphs, one per line. Usage: node generate.js [count] [seed]
+// Set BOX=1 to test only org.eclipse.elk.box with all its options.
 const count = +(process.argv[2] ?? 1000);
 let state = +(process.argv[3] ?? 1);
+const onlyBox = !!process.env.BOX;
 const next = () => (state = (state * 48271) % 2147483647) / 2147483647;
 const int = (a, b) => a + Math.floor(next() * (b - a + 1));
 const chance = p => next() < p;
@@ -17,7 +19,14 @@ function graph(n) {
   const label = () => placed({ text: 'l', width: int(1, 40), height: int(1, 15), foo: { kept: [1, null] }, ...options(position({})) }, 0.5);
   const labels = p => chance(p) ? { labels: Array.from({ length: int(1, 2) }, label) } : {};
   function container(depth) {
-    const o = { [pick(['algorithm', 'elk.algorithm', 'org.eclipse.elk.algorithm'])]: pick(['random', 'fixed', 'org.eclipse.elk.random', 'elk.fixed']) };
+    const algo = onlyBox ? pick(['box', 'elk.box', 'org.eclipse.elk.box']) : pick(['random', 'fixed', 'box', 'org.eclipse.elk.random', 'elk.fixed', 'org.eclipse.elk.box']);
+    const o = { [pick(['algorithm', 'elk.algorithm', 'org.eclipse.elk.algorithm'])]: algo };
+    if (algo.endsWith('box')) {
+      if (chance(0.7)) o['elk.box.packingMode'] = pick(['SIMPLE', 'GROUP_DEC', 'GROUP_MIXED', 'GROUP_INC']);
+      if (chance(0.4)) o['elk.expandNodes'] = true;
+      if (chance(0.3)) o['elk.interactive'] = true;
+      if (chance(0.4)) o['elk.contentAlignment'] = pick(['V_TOP H_LEFT', 'V_CENTER H_CENTER', 'V_BOTTOM H_RIGHT', 'V_CENTER H_RIGHT']);
+    }
     o['elk.randomSeed'] = chance(0.5) ? int(1, 1e6) : String(-int(1, 1e9));
     if (chance(0.3)) o['elk.padding'] = `[top=${int(0, 50)},left=${int(0, 50)},bottom=${int(0, 50)},right=${num()}]`;
     if (chance(0.3)) o[pick(['spacing.nodeNode', 'elk.spacing.nodeNode'])] = num() + 1;
@@ -41,6 +50,7 @@ function graph(n) {
     if (chance(0.3)) o['nodeSize.minimum'] = `(${num()}, ${num()})`;
     if (chance(0.1)) o['nodeSize.options'] = pick(['', 'DEFAULT_MINIMUM_SIZE', 'COMPUTE_PADDING']);
     if (chance(0.1) && depth) o['org.eclipse.elk.scaleFactor'] = pick([0.5, 2]);
+    if (onlyBox && depth && chance(0.4)) o['elk.priority'] = int(-3, 5);
     if (chance(0.2)) o.portConstraints = pick(['FIXED_POS', 'FREE']);
     Object.assign(x, options(o), labels(0.3));
     if (depth) ends.push(x.id);

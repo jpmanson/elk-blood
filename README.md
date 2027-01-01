@@ -8,7 +8,7 @@ Lee y escribe el mismo JSON que `elkjs`.
 | Parte | Estado |
 |---|---|
 | Grafo, JSON, opciones, motor recursivo | hecho |
-| `fixed`, `random` | hecho |
+| `fixed`, `random`, `box` | hecho |
 | `layered` (el algoritmo por defecto), grafos planos | hecho |
 | `layered`: puertos, etiquetas de nodos, puertos y aristas, self loops | hecho |
 | `layered`: grafos anidados, con puertos que conectan hacia dentro o con `INCLUDE_CHILDREN` | hecho |
@@ -45,7 +45,7 @@ node compare.js 5000 1    # cantidad y semilla; exige build/elk al día
 ```
 
 `compare.js` genera grafos al azar, los calcula con `elkjs` 0.12.2 y con este port, y compara todos los campos.
-Por defecto prueba `fixed` y `random`. Para `layered`:
+Por defecto prueba `fixed`, `random` y `box` (`BOX=1` prueba solo `box`). Para `layered`:
 
 ```sh
 GENERATOR=generate_layered.js SIZE=30 node compare.js 1000 1  # SIZE: máximo de nodos

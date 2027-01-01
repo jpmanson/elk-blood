@@ -42,6 +42,7 @@ priv fn enum_names(id: str) -> Option<Vec<str>> {
         "org.eclipse.elk.hierarchyHandling" => .Some("INHERIT INCLUDE_CHILDREN SEPARATE_CHILDREN".split(" "))
         "org.eclipse.elk.edgeRouting" => .Some("UNDEFINED POLYLINE ORTHOGONAL SPLINES".split(" "))
         "org.eclipse.elk.alignment" => .Some("AUTOMATIC LEFT RIGHT TOP BOTTOM CENTER".split(" "))
+        "org.eclipse.elk.box.packingMode" => .Some("SIMPLE GROUP_DEC GROUP_MIXED GROUP_INC".split(" "))
         "org.eclipse.elk.contentAlignment" => .Some("V_TOP V_CENTER V_BOTTOM H_LEFT H_CENTER H_RIGHT".split(" "))
         "org.eclipse.elk.topdown.nodeType" => .Some("PARALLEL_NODE HIERARCHICAL_NODE ROOT_NODE".split(" "))
         "org.eclipse.elk.layered.directionCongruency" => .Some("READING_DIRECTION ROTATION".split(" "))

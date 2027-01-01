@@ -1374,3 +1374,22 @@ test "layered supports topdown layout" {
     assert failure(r#"{"id":"r","layoutOptions":{"elk.topdownLayout":true},"children":[{"id":"a"}]}"#).contains("top-down node type")
     assert failure(r#"{"id":"r","layoutOptions":{"elk.topdownLayout":true,"elk.topdown.nodeType":"ROOT_NODE","elk.hierarchyHandling":"INCLUDE_CHILDREN"},"children":[{"id":"a"}]}"#).contains("hierarchy handling")
 }
+
+test "box layout packs nodes simply and in area groups" {
+    let simple = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"algorithm":"box","elk.expandNodes":true},"children":[{"id":"a","width":40,"height":30},{"id":"b","width":20,"height":50},{"id":"c","width":60,"height":20,"layoutOptions":{"elk.priority":2}}]}"#)?)?
+    assert at(simple, "width")? == 105.0
+    assert at(simple, "height")? == 115.0
+    assert at(simple, "children/0/x")? == 50.0
+    assert at(simple, "children/0/height")? == 50.0
+    assert at(simple, "children/2/x")? == 15.0
+    assert at(simple, "children/2/y")? == 15.0
+    assert at(simple, "children/2/width")? == 75.0
+
+    let grouped = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"algorithm":"box","elk.box.packingMode":"GROUP_MIXED"},"children":[{"id":"a","width":10,"height":10},{"id":"b","width":10,"height":10},{"id":"c","width":10,"height":10},{"id":"d","width":80,"height":80}]}"#)?)?
+    assert at(grouped, "width")? == 135.0
+    assert at(grouped, "height")? == 110.0
+    assert at(grouped, "children/0/y")? == 40.0
+    assert at(grouped, "children/1/y")? == 15.0
+    assert at(grouped, "children/2/y")? == 65.0
+    assert at(grouped, "children/3/x")? == 40.0
+}

@@ -1,0 +1,509 @@
+/// `BoxLayoutProvider`: packs unconnected boxes into rows or area-grouped rectangles.
+namespace elk.core
+
+priv const BOX_DEFAULT_PADDING: elk.options.Spacing = elk.options.Spacing { top: 15.0, right: 15.0, bottom: 15.0, left: 15.0 }
+priv const BOX_DEFAULT_ASPECT_RATIO: f64 = 1.2999999523162842
+
+priv const PACK_SIMPLE: u64 = 0
+priv const PACK_GROUP_DEC: u64 = 1
+priv const PACK_GROUP_MIXED: u64 = 2
+priv const PACK_GROUP_INC: u64 = 3
+
+/// `BoxLayoutProvider.layout`.
+priv fn layout_box(mut g: elk.graph.Graph, parent: elk.graph.NodeId) {
+    let props = g.nodes[parent.i].props.clone()
+    let spacing = props.double(elk.options.SPACING_NODE_NODE, 15.0)
+    let padding = props.spacing(elk.options.PADDING, BOX_DEFAULT_PADDING)
+    let expand = props.flag(elk.options.EXPAND_NODES)
+    let interactive = props.flag(elk.options.INTERACTIVE)
+    let mode = props.ordinal(elk.options.BOX_PACKING_MODE)
+    if mode == PACK_SIMPLE {
+        let children = g.nodes[parent.i].children.clone()
+        let order = elk.util.java_order(children.len(), { i, j =>
+            let c1 = children[i]
+            let c2 = children[j]
+            let p1 = g.nodes[c1.i].props.int(elk.options.PRIORITY, 0)
+            let p2 = g.nodes[c2.i].props.int(elk.options.PRIORITY, 0)
+            if p1 > p2 { return .Less }
+            if p1 < p2 { return .Greater }
+            if interactive {
+                let cy = elk.util.java_compare(g.nodes[c1.i].rect.y, g.nodes[c2.i].rect.y)
+                if cy != .Equal { return cy }
+                let cx = elk.util.java_compare(g.nodes[c1.i].rect.x, g.nodes[c2.i].rect.x)
+                if cx != .Equal { return cx }
+            }
+            let a1 = g.nodes[c1.i].rect.width * g.nodes[c1.i].rect.height
+            let a2 = g.nodes[c2.i].rect.width * g.nodes[c2.i].rect.height
+            elk.util.java_compare(a1, a2)
+        })
+        let sorted = [children[i] for i in order]
+        let min_size = minimum_size(props)
+        let aspect = props.double(elk.options.ASPECT_RATIO, BOX_DEFAULT_ASPECT_RATIO)
+        if aspect <= 0.0 { aspect = 1.3 }
+        let size = place_boxes_simple(mut g, sorted, spacing, padding, min_size.x, min_size.y, expand, aspect)
+        resize_node(mut g, parent, size.x, size.y, false, true)
+    } else {
+        place_boxes_grouping(mut g, parent, spacing, padding, expand, mode)
+    }
+}
+
+priv fn area_stddev_nodes(g: elk.graph.Graph, boxes: Vec<elk.graph.NodeId>, mean: f64) -> f64 {
+    let variance = 0.0
+    for b in boxes {
+        let diff = g.nodes[b.i].rect.width * g.nodes[b.i].rect.height - mean
+        variance += diff * diff
+    }
+    (variance / (boxes.len().to_f64() - 1.0)).sqrt()
+}
+
+/// `BoxLayoutProvider.placeBoxes`.
+priv fn place_boxes_simple(
+    mut g: elk.graph.Graph,
+    boxes: Vec<elk.graph.NodeId>,
+    spacing: f64,
+    padding: elk.options.Spacing,
+    min_w: f64,
+    min_h: f64,
+    expand: bool,
+    aspect: f64,
+) -> elk.graph.Point {
+    let max_row_width = 0.0
+    let total_area = 0.0
+    for b in boxes {
+        resize_box_node(mut g, b)
+        max_row_width = elk.util.java_max(max_row_width, g.nodes[b.i].rect.width)
+        total_area += g.nodes[b.i].rect.width * g.nodes[b.i].rect.height
+    }
+    let n = boxes.len().to_f64()
+    let mean = total_area / n
+    let stddev = area_stddev_nodes(g, boxes, mean)
+    total_area += n * stddev
+    total_area += total_area.sqrt() * (padding.bottom + padding.top)
+    total_area += total_area.sqrt() * padding.right
+    max_row_width = elk.util.java_max(max_row_width, (total_area * aspect).sqrt()) + padding.left
+
+    let xpos = padding.left
+    let ypos = padding.top
+    let highest = 0.0
+    let broadest = padding.left + padding.right
+    let row_indices: Vec<u64> = [0]
+    let row_heights: Vec<f64> = []
+    for k in 0..boxes.len() {
+        let b = boxes[k]
+        let w = g.nodes[b.i].rect.width
+        let h = g.nodes[b.i].rect.height
+        if xpos + w > max_row_width {
+            if expand {
+                row_heights.push(highest)
+                row_indices.push(k)
+            }
+            xpos = padding.left
+            ypos += highest + spacing
+            highest = 0.0
+            broadest = elk.util.java_max(broadest, padding.left + padding.right + w)
+        }
+        g.nodes[b.i].rect.x = xpos
+        g.nodes[b.i].rect.y = ypos
+        broadest = elk.util.java_max(broadest, xpos + w + padding.right)
+        highest = elk.util.java_max(highest, h)
+        xpos += w + spacing
+    }
+    broadest = elk.util.java_max(broadest, min_w)
+    let total_height = ypos + highest + padding.bottom
+    if total_height < min_h {
+        highest += min_h - total_height
+        total_height = min_h
+    }
+    if expand {
+        xpos = padding.left
+        row_indices.push(boxes.len())
+        row_heights.push(highest)
+        let ri = 0u64
+        let next_row = row_indices[ri]
+        ri += 1
+        let rh = 0.0
+        let hi = 0u64
+        for k in 0..boxes.len() {
+            if k == next_row {
+                xpos = padding.left
+                rh = row_heights[hi]
+                hi += 1
+                next_row = row_indices[ri]
+                ri += 1
+            }
+            let b = boxes[k]
+            let old_h = g.nodes[b.i].rect.height
+            g.nodes[b.i].rect.height = rh
+            if k + 1 == next_row {
+                let new_w = broadest - xpos - padding.right
+                let old_w = g.nodes[b.i].rect.width
+                g.nodes[b.i].rect.width = new_w
+                align_contents(mut g, b, elk.graph.Point { x: new_w, y: rh }, elk.graph.Point { x: old_w, y: old_h })
+            }
+            xpos += g.nodes[b.i].rect.width + spacing
+        }
+    }
+    elk.graph.Point { x: broadest, y: total_height }
+}
+
+/// `BoxLayoutProvider.Group`, stored in a flat arena.
+priv struct BoxGroup {
+    priv node: Option<elk.graph.NodeId>
+    priv groups: Vec<u64>
+    priv bottom: Vec<u64>
+    priv right: Vec<u64>
+    priv size: elk.graph.Point
+}
+
+priv struct BoxPool {
+    priv all: Vec<BoxGroup>
+}
+
+pub fn BoxPool.add_node(mut p: BoxPool, mut g: elk.graph.Graph, node: elk.graph.NodeId) -> u64 {
+    g.nodes[node.i].rect.x = 0.0
+    g.nodes[node.i].rect.y = 0.0
+    let idx = p.all.len()
+    p.all.push(BoxGroup { node: .Some(node), groups: [], bottom: [], right: [], size: elk.graph.Point {} })
+    idx
+}
+
+pub fn BoxPool.add_group(mut p: BoxPool, move members: Vec<u64>) -> u64 {
+    let idx = p.all.len()
+    p.all.push(BoxGroup { node: .None, groups: move members, bottom: [], right: [], size: elk.graph.Point {} })
+    idx
+}
+
+pub fn BoxPool.width(p: BoxPool, g: elk.graph.Graph, id: u64) -> f64 {
+    if p.all[id].node is .Some(n) { g.nodes[n.i].rect.width } else { p.all[id].size.x }
+}
+
+pub fn BoxPool.height(p: BoxPool, g: elk.graph.Graph, id: u64) -> f64 {
+    if p.all[id].node is .Some(n) { g.nodes[n.i].rect.height } else { p.all[id].size.y }
+}
+
+pub fn BoxPool.area(p: BoxPool, g: elk.graph.Graph, id: u64) -> f64 {
+    p.width(g, id) * p.height(g, id)
+}
+
+pub fn BoxPool.set_height(p: BoxPool, mut g: elk.graph.Graph, id: u64, h: f64) {
+    if p.all[id].node is .Some(n) {
+        g.nodes[n.i].rect.height = h
+    } else {
+        let delta = h - p.height(g, id)
+        for sub in p.all[id].bottom.clone() {
+            p.set_height(mut g, sub, p.height(g, sub) + delta)
+        }
+    }
+}
+
+pub fn BoxPool.set_width(p: BoxPool, mut g: elk.graph.Graph, id: u64, w: f64) {
+    if p.all[id].node is .Some(n) {
+        g.nodes[n.i].rect.width = w
+    } else {
+        let delta = w - p.width(g, id)
+        for sub in p.all[id].right.clone() {
+            p.set_width(mut g, sub, p.width(g, sub) + delta)
+        }
+    }
+}
+
+pub fn BoxPool.translate(p: BoxPool, mut g: elk.graph.Graph, id: u64, dx: f64, dy: f64) {
+    if p.all[id].node is .Some(n) {
+        g.nodes[n.i].rect.x = g.nodes[n.i].rect.x + dx
+        g.nodes[n.i].rect.y = g.nodes[n.i].rect.y + dy
+    } else {
+        for sub in p.all[id].groups.clone() {
+            p.translate(mut g, sub, dx, dy)
+        }
+    }
+}
+
+pub fn BoxPool.translate_inner(p: BoxPool, mut g: elk.graph.Graph, id: u64, dx: f64, dy: f64) {
+    if p.all[id].node is .Some(n) {
+        translate_contents(mut g, n, dx, dy)
+    } else {
+        for sub in p.all[id].groups.clone() {
+            p.translate_inner(mut g, sub, dx, dy)
+        }
+    }
+}
+
+/// `BoxLayoutProvider.placeBoxesGrouping`.
+priv fn place_boxes_grouping(mut g: elk.graph.Graph, parent: elk.graph.NodeId, spacing: f64, padding: elk.options.Spacing, expand: bool, mode: u64) {
+    let props = g.nodes[parent.i].props.clone()
+    let raw_min = props.vector(elk.options.NODE_SIZE_MINIMUM) ?? elk.graph.Point {}
+    let min_w = elk.util.java_max(raw_min.x - padding.left - padding.right, 0.0)
+    let min_h = elk.util.java_max(raw_min.y - padding.top - padding.bottom, 0.0)
+    let aspect = props.double(elk.options.ASPECT_RATIO, BOX_DEFAULT_ASPECT_RATIO)
+    if aspect <= 0.0 { aspect = 1.3 }
+    let pool = BoxPool { all: [] }
+    let groups: Vec<u64> = []
+    for child in g.nodes[parent.i].children.clone() {
+        groups.push(pool.add_node(mut g, child))
+    }
+    let to_place = match mode {
+        PACK_GROUP_INC => merge_and_place_inc(mut pool, mut g, move groups, spacing, min_w, min_h, expand)
+        PACK_GROUP_DEC => merge_and_place_dec(mut pool, mut g, move groups, spacing, min_w, min_h, expand)
+        _ => merge_and_place_mixed(mut pool, mut g, move groups, spacing, min_w, min_h, expand)
+    }
+    let final_group = pool.add_group(move to_place)
+    let parent_size = place_inner_boxes(mut pool, mut g, final_group, spacing, padding, min_w, min_h, expand, aspect)
+    resize_node(mut g, parent, parent_size.x, parent_size.y, false, true)
+}
+
+priv fn merge_and_place_dec(mut pool: BoxPool, mut g: elk.graph.Graph, move groups: Vec<u64>, spacing: f64, min_w: f64, min_h: f64, expand: bool) -> Vec<u64> {
+    let order = elk.util.java_order(groups.len(), { i, j =>
+        elk.util.java_compare(pool.area(g, groups[j]), pool.area(g, groups[i]))
+    })
+    let queue = [groups[i] for i in order]
+    let to_place: Vec<u64> = []
+    let maybe: Vec<u64> = []
+    let beat: Option<u64> = .None
+    let collected = 0.0
+    for k in 0..queue.len() {
+        let box = queue[k]
+        let beat_smaller = if beat is .Some(b) { pool.area(g, b) / 2.0 < pool.area(g, box) } else { true }
+        if beat_smaller {
+            beat = .Some(box)
+            to_place.push(box)
+        } else {
+            collected += pool.area(g, box)
+            maybe.push(box)
+            let beat_id = beat ?? box
+            if maybe.len() > 1 && (collected > pool.area(g, beat_id) / 2.0 || k + 1 == queue.len()) {
+                let inner = pool.add_group(maybe.clone())
+                let inner_ar = pool.width(g, beat_id) / pool.height(g, beat_id)
+                let size = place_inner_boxes(mut pool, mut g, inner, spacing, elk.options.Spacing {}, min_w, min_h, expand, inner_ar)
+                pool.all[inner].size = size
+                beat = .Some(inner)
+                to_place.push(inner)
+                collected = 0.0
+                maybe.clear()
+            }
+        }
+    }
+    for m in maybe { to_place.push(m) }
+    to_place
+}
+
+priv fn merge_and_place_inc(mut pool: BoxPool, mut g: elk.graph.Graph, move groups: Vec<u64>, spacing: f64, min_w: f64, min_h: f64, expand: bool) -> Vec<u64> {
+    let order = elk.util.java_order(groups.len(), { i, j =>
+        elk.util.java_compare(pool.area(g, groups[i]), pool.area(g, groups[j]))
+    })
+    let sorted = [groups[i] for i in order]
+    let to_place: Vec<u64> = []
+    let common_area = 0.0
+    for grp in sorted {
+        if !to_place.is_empty() && pool.area(g, grp) > common_area * 2.0 {
+            let merged = pool.add_group(to_place.clone())
+            let inner_ar = pool.width(g, grp) / pool.height(g, grp)
+            let size = place_inner_boxes(mut pool, mut g, merged, spacing, elk.options.Spacing {}, min_w, min_h, expand, inner_ar)
+            pool.all[merged].size = size
+            to_place.clear()
+            to_place.push(merged)
+            to_place.push(grp)
+            common_area = pool.area(g, merged) + pool.area(g, grp)
+        } else {
+            to_place.push(grp)
+            common_area += pool.area(g, grp)
+        }
+    }
+    to_place
+}
+
+/// Binary min-heap matching GWT's `PriorityQueue` (`offer`, `addAll`/`makeHeap`, and `poll`/`mergeHeaps`).
+priv fn pq_merge_heaps(mut heap: Vec<u64>, pool: BoxPool, g: elk.graph.Graph, start: u64) {
+    let n = heap.len()
+    let node = start
+    let val = heap[node]
+    while node * 2 + 1 < n {
+        let left = node * 2 + 1
+        let right = left + 1
+        let smallest = left
+        if right < n && elk.util.java_compare(pool.area(g, heap[right]), pool.area(g, heap[left])) == .Less {
+            smallest = right
+        }
+        if elk.util.java_compare(pool.area(g, val), pool.area(g, heap[smallest])) == .Less { break }
+        heap[node] = heap[smallest]
+        node = smallest
+    }
+    heap[node] = val
+}
+
+priv fn pq_make_heap(mut heap: Vec<u64>, pool: BoxPool, g: elk.graph.Graph, node: u64) {
+    if node * 2 + 1 >= heap.len() { return }
+    pq_make_heap(mut heap, pool, g, 2 * node + 1)
+    let right = 2 * node + 2
+    if right < heap.len() { pq_make_heap(mut heap, pool, g, right) }
+    pq_merge_heaps(mut heap, pool, g, node)
+}
+
+priv fn pq_add_all(mut heap: Vec<u64>, pool: BoxPool, g: elk.graph.Graph, items: Vec<u64>) {
+    if items.is_empty() { return }
+    for item in items { heap.push(item) }
+    pq_make_heap(mut heap, pool, g, 0)
+}
+
+priv fn pq_push(mut heap: Vec<u64>, pool: BoxPool, g: elk.graph.Graph, val: u64) {
+    let k = heap.len()
+    heap.push(val)
+    while k > 0 {
+        let p = (k - 1) / 2
+        if elk.util.java_compare(pool.area(g, heap[p]), pool.area(g, val)) != .Greater { break }
+        heap[k] = heap[p]
+        k = p
+    }
+    heap[k] = val
+}
+
+priv fn pq_pop(mut heap: Vec<u64>, pool: BoxPool, g: elk.graph.Graph) -> u64 {
+    let result = heap[0]
+    let n = heap.len() - 1
+    let x = heap[n]
+    let _ = heap.try_remove(n)
+    if n > 0 {
+        heap[0] = x
+        pq_merge_heaps(mut heap, pool, g, 0)
+    }
+    result
+}
+
+priv fn merge_and_place_mixed(mut pool: BoxPool, mut g: elk.graph.Graph, move groups: Vec<u64>, spacing: f64, min_w: f64, min_h: f64, expand: bool) -> Vec<u64> {
+    let cum_area = Vec.filled(groups.len(), 0.0f64)
+    let heap: Vec<u64> = []
+    pq_add_all(mut heap, pool, g, groups)
+    let index = 0u64
+    let to_place: Vec<u64> = []
+    while !heap.is_empty() {
+        let box = heap[0]
+        if index > 1 && pool.area(g, box) / 2.0 > cum_area[0] {
+            let an_index = 0u64
+            while an_index + 1 < to_place.len() && pool.area(g, box) / 2.0 > cum_area[an_index] {
+                an_index += 1
+            }
+            let select = [to_place[k] for k in 0..an_index + 1]
+            let inner = pool.add_group(move select)
+            let inner_ar = pool.width(g, box) / pool.height(g, box)
+            let size = place_inner_boxes(mut pool, mut g, inner, spacing, elk.options.Spacing {}, min_w, min_h, expand, inner_ar)
+            pool.all[inner].size = size
+            pq_push(mut heap, pool, g, inner)
+            let remain = [to_place[k] for k in an_index + 1..to_place.len()]
+            pq_add_all(mut heap, pool, g, remain)
+            to_place.clear()
+            index = 0
+            for k in 0..cum_area.len() { cum_area[k] = 0.0 }
+        } else {
+            let _ = pq_pop(mut heap, pool, g)
+            if index > 0 { cum_area[index] = cum_area[index - 1] }
+            cum_area[index] += pool.area(g, box)
+            index += 1
+            to_place.push(box)
+        }
+    }
+    to_place
+}
+
+priv fn area_stddev_groups(pool: BoxPool, g: elk.graph.Graph, groups: Vec<u64>, mean: f64) -> f64 {
+    let variance = 0.0
+    for grp in groups {
+        let diff = pool.area(g, grp) - mean
+        variance += diff * diff
+    }
+    (variance / (groups.len().to_f64() - 1.0)).sqrt()
+}
+
+/// `BoxLayoutProvider.placeInnerBoxes`.
+priv fn place_inner_boxes(
+    mut pool: BoxPool,
+    mut g: elk.graph.Graph,
+    group_id: u64,
+    spacing: f64,
+    padding: elk.options.Spacing,
+    min_w: f64,
+    min_h: f64,
+    expand: bool,
+    aspect: f64,
+) -> elk.graph.Point {
+    let members = pool.all[group_id].groups.clone()
+    let max_row_width = 0.0
+    let total_area = 0.0
+    for box in members {
+        if pool.all[box].node is .Some(n) { resize_box_node(mut g, n) }
+        max_row_width = elk.util.java_max(max_row_width, pool.width(g, box))
+        total_area += pool.area(g, box)
+    }
+    let n = members.len().to_f64()
+    let mean = total_area / n
+    let stddev = area_stddev_groups(pool, g, members, mean)
+    total_area += n * stddev
+    max_row_width = elk.util.java_max(max_row_width, (total_area * aspect).sqrt()) + padding.left
+
+    let xpos = padding.left
+    let ypos = padding.top
+    let highest = 0.0
+    let broadest = padding.left + padding.right
+    let row_indices: Vec<u64> = [0]
+    let row_heights: Vec<f64> = []
+    let last: Option<u64> = .None
+    let bottoms: Vec<u64> = []
+    for k in 0..members.len() {
+        let box = members[k]
+        let w = pool.width(g, box)
+        let h = pool.height(g, box)
+        if xpos + w > max_row_width {
+            if expand {
+                row_heights.push(highest)
+                row_indices.push(k)
+                if last is .Some(l) { pool.all[group_id].right.push(l) }
+                bottoms.clear()
+            }
+            xpos = padding.left
+            ypos += highest + spacing
+            highest = 0.0
+            broadest = elk.util.java_max(broadest, padding.left + padding.right + w)
+        }
+        bottoms.push(box)
+        pool.translate(mut g, box, xpos, ypos)
+        broadest = elk.util.java_max(broadest, xpos + w + padding.right)
+        highest = elk.util.java_max(highest, h)
+        xpos += w + spacing
+        last = .Some(box)
+    }
+    for b in bottoms { pool.all[group_id].bottom.push(b) }
+    if !bottoms.is_empty() { pool.all[group_id].right.push(bottoms[bottoms.len() - 1]) }
+    broadest = elk.util.java_max(broadest, min_w)
+    let total_height = ypos + highest + padding.bottom
+    if total_height < min_h {
+        highest += min_h - total_height
+        total_height = min_h
+    }
+    if expand {
+        xpos = padding.left
+        row_indices.push(members.len())
+        row_heights.push(highest)
+        let ri = 0u64
+        let next_row = row_indices[ri]
+        ri += 1
+        let rh = 0.0
+        let hi = 0u64
+        for k in 0..members.len() {
+            if k == next_row {
+                xpos = padding.left
+                rh = row_heights[hi]
+                hi += 1
+                next_row = row_indices[ri]
+                ri += 1
+            }
+            let box = members[k]
+            pool.set_height(mut g, box, rh)
+            if k + 1 == next_row {
+                let new_w = broadest - xpos - padding.right
+                let old_w = pool.width(g, box)
+                pool.set_width(mut g, box, new_w)
+                pool.translate_inner(mut g, box, (new_w - old_w) / 2.0, 0.0)
+            }
+            xpos += pool.width(g, box) + spacing
+        }
+    }
+    elk.graph.Point { x: broadest, y: total_height }
+}

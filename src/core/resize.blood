@@ -36,6 +36,99 @@ pub fn port_side(node: elk.graph.Rect, port: elk.graph.Rect, direction: elk.opti
     if down < 0.5 { .North } else { .South }
 }
 
+/// `ElkUtil.resizeNode(ElkNode)`: resizes a leaf node to fit its ports and minimum size.
+pub fn resize_box_node(mut g: elk.graph.Graph, node: elk.graph.NodeId) {
+    let constraints = g.nodes[node.i].props.bits(elk.options.NODE_SIZE_CONSTRAINTS, 0)
+    if constraints == 0 { return }
+    let new_w = 0.0
+    let new_h = 0.0
+    if constraints & 1 != 0 {
+        let fixed = g.nodes[node.i].props.ordinal(elk.options.PORT_CONSTRAINTS) == elk.options.PORT_CONSTRAINTS_FIXED_POS
+        let min_n = 2.0
+        let min_e = 2.0
+        let min_s = 2.0
+        let min_w = 2.0
+        let above = g.nodes[node.i].parent ?? node
+        let direction = g.nodes[above.i].props.direction()
+        let old = g.nodes[node.i].rect
+        for k in 0..g.nodes[node.i].ports.len() {
+            let port = g.nodes[node.i].ports[k]
+            let r = g.ports[port.i].rect
+            let side = g.ports[port.i].props.port_side()
+            if side == .Undefined {
+                side = port_side(old, r, direction)
+                g.ports[port.i].props.set_port_side(side)
+            }
+            if fixed {
+                match side {
+                    .North => { min_n = elk.util.java_max(min_n, r.x + r.width) }
+                    .East => { min_e = elk.util.java_max(min_e, r.y + r.height) }
+                    .South => { min_s = elk.util.java_max(min_s, r.x + r.width) }
+                    .West => { min_w = elk.util.java_max(min_w, r.y + r.height) }
+                    .Undefined => {}
+                }
+            } else {
+                match side {
+                    .North => { min_n += r.width + 2.0 }
+                    .East => { min_e += r.height + 2.0 }
+                    .South => { min_s += r.width + 2.0 }
+                    .West => { min_w += r.height + 2.0 }
+                    .Undefined => {}
+                }
+            }
+        }
+        new_w = elk.util.java_max(min_n, min_s)
+        new_h = elk.util.java_max(min_e, min_w)
+    }
+    resize_node(mut g, node, new_w, new_h, true, true)
+}
+
+/// `ElkUtil.translate(ElkNode, dx, dy)`: translates children and contained edges of `parent`.
+pub fn translate_contents(mut g: elk.graph.Graph, parent: elk.graph.NodeId, dx: f64, dy: f64) {
+    for child in g.nodes[parent.i].children.clone() {
+        g.nodes[child.i].rect.x = g.nodes[child.i].rect.x + dx
+        g.nodes[child.i].rect.y = g.nodes[child.i].rect.y + dy
+    }
+    for i in 0..g.edges.len() {
+        if g.edges[i].container != parent { continue }
+        for s in 0..g.edges[i].sections.len() {
+            g.edges[i].sections[s].start.x = g.edges[i].sections[s].start.x + dx
+            g.edges[i].sections[s].start.y = g.edges[i].sections[s].start.y + dy
+            g.edges[i].sections[s].end.x = g.edges[i].sections[s].end.x + dx
+            g.edges[i].sections[s].end.y = g.edges[i].sections[s].end.y + dy
+            for k in 0..g.edges[i].sections[s].bends.len() {
+                g.edges[i].sections[s].bends[k].x = g.edges[i].sections[s].bends[k].x + dx
+                g.edges[i].sections[s].bends[k].y = g.edges[i].sections[s].bends[k].y + dy
+            }
+        }
+        for label in g.edges[i].labels.clone() {
+            g.labels[label.i].rect.x = g.labels[label.i].rect.x + dx
+            g.labels[label.i].rect.y = g.labels[label.i].rect.y + dy
+        }
+        if g.edges[i].props.has(elk.options.JUNCTION_POINTS) {
+            let pts = g.edges[i].props.chain(elk.options.JUNCTION_POINTS)
+            let shifted = [elk.graph.Point { x: p.x + dx, y: p.y + dy } for p in pts]
+            g.edges[i].props.set(elk.options.JUNCTION_POINTS, elk.options.Value.Chain(move shifted))
+        }
+    }
+}
+
+/// `ElkUtil.translate(ElkNode, newSize, oldSize)`: aligns `parent`'s contents according to `CONTENT_ALIGNMENT`.
+pub fn align_contents(mut g: elk.graph.Graph, parent: elk.graph.NodeId, new_size: elk.graph.Point, old_size: elk.graph.Point) {
+    let content = g.nodes[parent.i].props.bits(elk.options.CONTENT_ALIGNMENT, 0)
+    let dx = 0.0
+    let dy = 0.0
+    if new_size.x > old_size.x {
+        if content & (1u64 << 4) != 0 { dx = (new_size.x - old_size.x) / 2.0 }
+        else if content & (1u64 << 5) != 0 { dx = new_size.x - old_size.x }
+    }
+    if new_size.y > old_size.y {
+        if content & (1u64 << 1) != 0 { dy = (new_size.y - old_size.y) / 2.0 }
+        else if content & (1u64 << 2) != 0 { dy = new_size.y - old_size.y }
+    }
+    translate_contents(mut g, parent, dx, dy)
+}
+
 /// `resizeNode`: grows the node to at least its minimum size, keeping ports and labels in place
 /// relative to its borders.
 pub fn resize_node(mut g: elk.graph.Graph, node: elk.graph.NodeId, width: f64, height: f64, move_ports: bool, move_labels: bool) {
