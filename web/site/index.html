@@ -68,7 +68,7 @@
           <option value="SPLINES">Splines</option>
         </select>
       </label>
-      <label data-only="layered mrtree radial rectpacking box">Spacing
+      <label data-only="layered mrtree radial rectpacking box"><span>Spacing <output id="spacing-value">26</output></span>
         <input type="range" name="spacing" min="6" max="70" value="26">
       </label>
     </form>
@@ -91,6 +91,7 @@
     <details class="json" id="json">
       <summary>Edit the JSON</summary>
       <p>This is what elk-blood receives. It is the format of elkjs, so you can paste a graph that you already have.</p>
+      <p class="json-error" id="json-error" role="alert" hidden></p>
       <textarea id="source" spellcheck="false" aria-label="Graph as JSON" autocapitalize="off" autocomplete="off"></textarea>
     </details>
   </section>

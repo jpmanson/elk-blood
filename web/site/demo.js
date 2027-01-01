@@ -71,39 +71,67 @@ function scene(graph) {
   const nodes = new Map();
   const edges = new Map();
   const origins = new Map([[graph.id, [0, 0]]]);
+  const splineContainers = new Set();
   const pending = [];
-  const centered = (label, x, y) => ({ text: label.text, x: x + (label.x ?? 0) + (label.width ?? 0) / 2, y: y + (label.y ?? 0) + (label.height ?? 0) / 2 });
+  const hasSplines = options => Object.entries(options ?? {}).some(([key, value]) => key.endsWith('edgeRouting') && value === 'SPLINES');
+  if (hasSplines(graph.layoutOptions)) splineContainers.add(graph.id);
+  const centered = (label, x, y, fallback) => {
+    const w = label.width ?? 0, h = label.height ?? 0;
+    if (fallback && !w && !h && !label.x && !label.y) return { text: label.text, x: fallback[0], y: fallback[1] };
+    return { text: label.text, x: x + (label.x ?? 0) + w / 2, y: y + (label.y ?? 0) + h / 2 };
+  };
   (function collect(parent, x, y) {
     for (const node of parent.children ?? []) {
       const left = x + (node.x ?? 0), top = y + (node.y ?? 0);
+      const nw = node.width ?? 0, nh = node.height ?? 0;
+      const group = !!node.children?.length;
       origins.set(node.id, [left, top]);
+      if (hasSplines(node.layoutOptions)) splineContainers.add(node.id);
+      const fallback = !group && (nw || nh) ? [left + nw / 2, top + nh / 2] : null;
+      const ports = (node.ports ?? []).map(port => ({
+        box: [port.x ?? 0, port.y ?? 0, port.width ?? 0, port.height ?? 0],
+        labels: (port.labels ?? []).map(label => centered(label, left + (port.x ?? 0), top + (port.y ?? 0))),
+      }));
       nodes.set(node.id, {
-        box: [left, top, node.width ?? 0, node.height ?? 0],
-        group: !!node.children?.length,
+        box: [left, top, nw, nh],
+        group,
         name: node.labels?.[0]?.text ?? node.id,
-        labels: (node.labels ?? []).map(label => centered(label, left, top)),
+        labels: (node.labels ?? []).map(label => centered(label, left, top, fallback)),
+        ports,
       });
       collect(node, left, top);
     }
     pending.push(...(parent.edges ?? []).map(edge => [edge, parent.id]));
   })(graph, 0, 0);
+  const rootSplines = splineContainers.has(graph.id);
   pending.forEach(([edge, parent], index) => {
     if (!edge.sections?.length) return;
-    const [x, y] = origins.get(edge.container ?? parent) ?? [0, 0];
+    const container = edge.container ?? parent;
+    const [x, y] = origins.get(container) ?? [0, 0];
     edges.set(edge.id ?? `edge ${index}`, {
       ends: [...(edge.sources ?? []), ...(edge.targets ?? [])],
+      splines: splineContainers.has(container) || rootSplines,
       routes: edge.sections.map(s => [s.startPoint, ...(s.bendPoints ?? []), s.endPoint].map(p => [p.x + x, p.y + y])),
       labels: (edge.labels ?? []).map(label => centered(label, x, y)),
     });
   });
-  const splines = Object.entries(graph.layoutOptions ?? {}).some(([key, value]) => key.endsWith('edgeRouting') && value === 'SPLINES');
-  return { nodes, edges, splines, width: graph.width ?? 0, height: graph.height ?? 0 };
+  return { nodes, edges, splines: rootSplines, width: graph.width ?? 0, height: graph.height ?? 0 };
 }
 
 const at = ([x, y]) => `${x.toFixed(2)} ${y.toFixed(2)}`;
 
 function path(points, splines) {
-  if (splines && points.length >= 4) return `M${at(points[0])}C${points.slice(1).map(at).join(' ')}`;
+  if (splines && points.length >= 4) {
+    let d = `M${at(points[0])}`;
+    let i = 1;
+    while (i + 2 < points.length) {
+      d += `C${at(points[i])} ${at(points[i + 1])} ${at(points[i + 2])}`;
+      i += 3;
+    }
+    if (i + 1 < points.length) d += `Q${at(points[i])} ${at(points[i + 1])}`;
+    else if (i < points.length) d += `L${at(points[i])}`;
+    return d;
+  }
   let d = `M${at(points[0])}`;
   for (let i = 1; i < points.length - 1; i++) {
     const corner = points[i];
@@ -149,6 +177,7 @@ let frame;
 /** The part of the graph to show, never enlarged more than a little. */
 function view(drawing) {
   const { clientWidth, clientHeight } = $('stage');
+  if (!clientWidth || !clientHeight) return shown.view ?? [-PAD, -PAD, Math.max(1, drawing.width + 2 * PAD), Math.max(1, drawing.height + 2 * PAD)];
   const scale = Math.min(1.35, clientWidth / (drawing.width + 2 * PAD), clientHeight / (drawing.height + 2 * PAD));
   const width = clientWidth / scale, height = clientHeight / scale;
   return [(drawing.width - width) / 2, (drawing.height - height) / 2, width, height];
@@ -178,6 +207,11 @@ function draw(drawing, animate = true) {
     const [rect] = element.children;
     rect.setAttribute('rx', node.group ? 10 : 6);
     while (element.children.length > 1) element.lastChild.remove();
+    for (const port of node.ports ?? []) {
+      const [px, py, pw, ph] = port.box;
+      element.append(make('rect', { class: 'port', x: px, y: py, width: Math.max(0, pw), height: Math.max(0, ph), rx: 1.5 }));
+      for (const label of port.labels) labelLayer.append(make('text', { class: 'edge-label', x: label.x, y: label.y }, label.text));
+    }
     for (const label of node.labels) element.append(make('text', { x: label.x - node.box[0], y: label.y - node.box[1] }, label.text));
     (node.group ? groupLayer : nodeLayer).append(element);
     const item = { element, box: node.box };
@@ -201,8 +235,9 @@ function draw(drawing, animate = true) {
     const before = old.edges.get(id);
     const element = before?.element ?? make('g');
     edgeLayer.append(element);
-    const exact = edge.routes.map(points => path(points, drawing.splines));
-    const ends = edge.routes.map(points => points.length > 1 && head(drawing.splines || points.length === 2 ? points : points.slice(-2)));
+    const isSpline = edge.splines ?? drawing.splines;
+    const exact = edge.routes.map(points => path(points, isSpline));
+    const ends = edge.routes.map(points => points.length > 1 && head(isSpline || points.length === 2 ? points : points.slice(-2)));
     const item = { element, routes: exact.map(sample), ends: edge.ends };
     const put = (lines, heads) => element.replaceChildren(...lines.flatMap((d, i) => [make('path', { class: 'edge', d }), make('path', { class: 'head', d: heads[i] || '' })]));
     const settle = () => { put(exact, ends); mark(); };
@@ -310,7 +345,7 @@ function showControls() {
 }
 
 /** Copies the controls into the options of the graph. */
-function applyControls() {
+function applyControls(changed = null) {
   const options = { ...graph.layoutOptions };
   const set = (name, value) => {
     for (const key of Object.keys(options)) if (key === name || key === `elk.${name}` || key === `org.eclipse.elk.${name}`) delete options[key];
@@ -320,11 +355,14 @@ function applyControls() {
   const layered = algorithm === 'layered';
   const spacing = Number(controls.spacing.value);
   const spaced = !document.querySelector('[name="spacing"]').closest('label').hidden;
+  $('spacing-value').textContent = String(spacing);
   set('algorithm', algorithm);
   set('direction', layered || algorithm === 'mrtree' ? controls.direction.value : undefined);
   set('edgeRouting', layered ? controls.routing.value : undefined);
-  set('spacing.nodeNode', spaced ? String(spacing) : undefined);
-  set('layered.spacing.nodeNodeBetweenLayers', layered ? String(Math.round(spacing * 1.7)) : undefined);
+  if (changed === null || changed === controls.spacing || changed === controls.algorithm) {
+    set('spacing.nodeNode', spaced ? String(spacing) : undefined);
+    set('layered.spacing.nodeNodeBetweenLayers', layered ? String(Math.round(spacing * 1.7)) : undefined);
+  }
   graph.layoutOptions = options;
 }
 
@@ -336,8 +374,10 @@ async function run({ fromText = false, animate = true } = {}) {
   const algorithm = optionsOf(graph).algorithm;
   const sent = grouped && !fromText && algorithm !== 'layered' ? flat(graph) : graph;
   if (!fromText) $('source').value = JSON.stringify(sent, null, 2);
+  const slow = setTimeout(() => { if (turn === lastRun) $('status').textContent = 'Laying out…'; }, 150);
   try {
     const { result, time } = await layout(sent);
+    clearTimeout(slow);
     if (turn !== lastRun) return;
     const drawing = scene(result);
     draw(drawing, animate);
@@ -349,6 +389,7 @@ async function run({ fromText = false, animate = true } = {}) {
     else if (sent !== graph) text += `. Groups need layered`;
     $('status').textContent = text;
   } catch (error) {
+    clearTimeout(slow);
     if (turn !== lastRun) return;
     fail(explain(error.message, algorithm));
   }
@@ -362,6 +403,9 @@ function explain(message, algorithm) {
 function fail(text) {
   $('message').hidden = !text;
   $('message').textContent = text ?? '';
+  $('json-error').hidden = !text;
+  $('json-error').textContent = text ?? '';
+  $('json').classList.toggle('invalid', !!text);
   $('stage').classList.toggle('stale', !!text);
   if (text) $('status').textContent = 'No layout';
 }
@@ -399,6 +443,7 @@ function press(id) {
 
 function link(source, target) {
   const taken = new Set((graph.edges ?? []).map(edge => edge.id));
+  walk(graph, node => { for (const edge of node.edges ?? []) taken.add(edge.id); });
   let id = `${source}-${target}`;
   for (let i = 2; taken.has(id); i++) id = `${source}-${target}-${i}`;
   (graph.edges ??= []).push({ id, sources: [source], targets: [target] });
@@ -421,16 +466,23 @@ $('connect').onclick = () => { connecting = !connecting; mark(); };
 $('remove').onclick = () => {
   const gone = find(selected);
   if (!gone) return;
-  const mentions = edge => [...edge.sources ?? [], ...edge.targets ?? []].some(id => id === selected || gone.node.ports?.some(port => port.id === id));
-  (function clean(parent) {
-    if (parent.edges) parent.edges = parent.edges.filter(edge => !mentions(edge));
-    parent.children?.forEach(clean);
-  })(graph);
+  const dropEdges = node => {
+    const mentions = edge => [...edge.sources ?? [], ...edge.targets ?? []].some(id => id === node.id || node.ports?.some(port => port.id === id));
+    (function clean(parent) {
+      if (parent.edges) parent.edges = parent.edges.filter(edge => !mentions(edge));
+      parent.children?.forEach(clean);
+    })(graph);
+  };
+  dropEdges(gone.node);
   gone.parent.children = gone.parent.children.filter(node => node !== gone.node);
   // A group without nodes would become a node without a size.
-  if (!gone.parent.children.length && gone.parent !== graph) {
-    const empty = find(gone.parent.id);
+  let parent = gone.parent;
+  while (parent !== graph && !parent.children.length) {
+    const empty = find(parent.id);
+    if (!empty) break;
+    dropEdges(empty.node);
     empty.parent.children = empty.parent.children.filter(node => node !== empty.node);
+    parent = empty.parent;
   }
   select(null);
   $('add').focus();
@@ -457,7 +509,7 @@ function open(name, animate = true) {
 $('controls').oninput = event => {
   if (event.target === controls.sample) return open(controls.sample.value);
   showControls();
-  applyControls();
+  applyControls(event.target);
   run();
 };
 $('controls').onsubmit = event => event.preventDefault();
@@ -477,6 +529,7 @@ $('source').oninput = () => {
       const control = controls[name];
       if (option !== undefined && (!control.options || [...control.options].some(o => o.value === option))) control.value = option;
     }
+    $('spacing-value').textContent = String(controls.spacing.value);
     showControls();
     run({ fromText: true });
   }, 250);
@@ -493,7 +546,10 @@ $('copy').onclick = async () => {
   setTimeout(() => { $('copy').textContent = 'Copy'; }, 1600);
 };
 
-new ResizeObserver(() => { if (shown.drawing) draw(shown.drawing, false); }).observe($('stage'));
+new ResizeObserver(() => {
+  const { clientWidth, clientHeight } = $('stage');
+  if (shown.drawing && clientWidth > 0 && clientHeight > 0) draw(shown.drawing, false);
+}).observe($('stage'));
 
 // Gallery
 
