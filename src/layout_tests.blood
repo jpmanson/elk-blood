@@ -1419,3 +1419,20 @@ test "mrtree lays out trees, constraints, compaction, and disconnected component
     assert at(forest, "children/0/y")? == 60.0
     assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"mrtree","elk.mrtree.edgeRoutingMode":"NONE"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":20}],"edges":[{"id":"e1","sources":["a"],"targets":["b"]}]}"#).contains("vector chain")
 }
+
+test "radial lays out trees, compaction, rotation, and rejects non-trees" {
+    let basic = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"algorithm":"radial","elk.radial.radius":80},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":20},{"id":"c","width":30,"height":20},{"id":"d","width":30,"height":20}],"edges":[{"id":"e1","sources":["a"],"targets":["b"]},{"id":"e2","sources":["a"],"targets":["c"]},{"id":"e3","sources":["a"],"targets":["d"]}]}"#)?)?
+    assert (at(basic, "width")? - 174.0).abs() < 1e-9
+    assert (at(basic, "height")? - 182.56406460551023).abs() < 1e-9
+    assert (at(basic, "children/0/x")? - 92.0).abs() < 1e-9
+    assert (at(basic, "children/2/x")? - 12.0).abs() < 1e-9
+    assert (at(basic, "edges/0/sections/0/startPoint/x")? - 112.77350269189625).abs() < 1e-9
+
+    let compact = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"algorithm":"radial","elk.radial.compactor":"RADIAL_COMPACTION","elk.radial.centerOnRoot":true,"elk.radial.rotate":true,"elk.radial.rotation.targetAngle":0.5},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":20},{"id":"c","width":30,"height":20},{"id":"d","width":30,"height":20}],"edges":[{"id":"e1","sources":["a"],"targets":["b"]},{"id":"e2","sources":["a"],"targets":["c"]},{"id":"e3","sources":["b"],"targets":["d"]}]}"#)?)?
+    assert (at(compact, "width")? - 88.57186724408785).abs() < 1e-9
+    assert (at(compact, "height")? - 107.2833785069758).abs() < 1e-9
+    assert (at(compact, "children/0/x")? - 29.285933622043927).abs() < 1e-9
+    assert (at(compact, "children/2/y")? - 12.0).abs() < 1e-9
+
+    assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"radial"},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":20}],"edges":[{"id":"e1","sources":["a"],"targets":["b"]},{"id":"e2","sources":["b"],"targets":["a"]}]}"#).contains("not a tree")
+}

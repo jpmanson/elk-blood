@@ -1,0 +1,479 @@
+/// Phases and intermediate processors for `org.eclipse.elk.radial`.
+namespace elk.radial
+
+/// P1 `EadesRadial`: places nodes radially around `root`.
+priv fn eades_radial(mut g: elk.graph.Graph, root: elk.graph.NodeId, radius: f64, settings: Settings, limit: u64) fails { elk.Error } {
+    let sorter = new_sorter(settings.sorter)
+    let optimal_offset = 0.0
+    let optimal_value = DOUBLE_MAX
+    if settings.optimization_criteria != OPT_NONE {
+        for i in 0..360u64 {
+            let offset = i.to_f64() * DEG_TO_RAD
+            position_nodes(mut g, root, root, 0.0, 0.0, TWO_PI, offset, radius, settings.wedge_criteria, mut sorter, 0, limit)?
+            let val = evaluate_optimization(mut g, root, settings.optimization_criteria)
+            if val < optimal_value {
+                optimal_offset = offset
+                optimal_value = val
+            }
+        }
+    }
+    position_nodes(mut g, root, root, 0.0, 0.0, TWO_PI, optimal_offset, radius, settings.wedge_criteria, mut sorter, 0, limit)?
+}
+
+priv fn position_nodes(
+    mut g: elk.graph.Graph,
+    root: elk.graph.NodeId,
+    node: elk.graph.NodeId,
+    current_radius: f64,
+    min_alpha: f64,
+    max_alpha: f64,
+    optimal_offset: f64,
+    radius: f64,
+    wedge_criteria: u64,
+    mut sorter: SorterState,
+    depth: u64,
+    limit: u64,
+) fails { elk.Error } {
+    if depth > limit { fail elk.Error.InvalidGraph("Cycle detected in EadesRadial.") }
+    let alpha_point = (min_alpha + max_alpha) / 2.0 + optimal_offset
+    let xpos = current_radius * alpha_point.cos()
+    let ypos = current_radius * alpha_point.sin()
+    g.nodes[node.i].rect.x = xpos - g.nodes[node.i].rect.width / 2.0
+    g.nodes[node.i].rect.y = ypos - g.nodes[node.i].rect.height / 2.0
+    let num_leaves = calculate_wedge_space(g, node, wedge_criteria, limit)?
+    let tau = 2.0 * (current_radius / current_radius + radius).acos()
+    let s = 0.0
+    let alpha = 0.0
+    if tau < max_alpha - min_alpha {
+        s = tau / num_leaves
+        alpha = (min_alpha + max_alpha - tau) / 2.0
+    } else {
+        s = (max_alpha - min_alpha) / num_leaves
+        alpha = min_alpha
+    }
+    let successors = get_successors(g, node)
+    if sorter.kind != SORT_NONE {
+        init_sorter(mut sorter, mut g, root, limit)?
+        sort_with_sorter(mut sorter, mut g, mut successors, limit)?
+    }
+    for child in successors {
+        let child_leaves = calculate_wedge_space(g, child, wedge_criteria, limit)?
+        position_nodes(mut g, root, child, current_radius + radius, alpha, alpha + s * child_leaves, optimal_offset, radius, wedge_criteria, mut sorter, depth + 1, limit)?
+        alpha += s * child_leaves
+    }
+}
+
+/// `AbstractRadiusExtensionCompaction.overlap`.
+priv fn nodes_overlap(g: elk.graph.Graph, n1: elk.graph.NodeId, n2: elk.graph.NodeId, spacing: f64) -> bool {
+    let r1 = g.nodes[n1.i].rect
+    let r2 = g.nodes[n2.i].rect
+    let x1 = r1.x - spacing / 2.0
+    let x2 = r2.x - spacing / 2.0
+    let y1 = r1.y - spacing / 2.0
+    let y2 = r2.y - spacing / 2.0
+    let w1 = r1.width + spacing
+    let w2 = r2.width + spacing
+    let h1 = r1.height + spacing
+    let h2 = r2.height + spacing
+    if x1 < x2 + w2 && x2 < x1 && y1 < y2 + h2 && y2 < y1 { return true }
+    if x2 < x1 + w1 && x1 < x2 && y2 < y1 + h1 && y1 < y2 { return true }
+    if x1 < x2 + w2 && x2 < x1 && y1 < y2 && y2 < y1 + h1 { return true }
+    if x2 < x1 + w1 && x1 < x2 && y1 < y2 + h2 && y2 < y1 { return true }
+    false
+}
+
+/// `AbstractRadiusExtensionCompaction.overlapLayer`.
+priv fn overlap_layer(g: elk.graph.Graph, nodes: Vec<elk.graph.NodeId>, spacing: f64) -> bool {
+    let n = nodes.len()
+    if n < 2 { return false }
+    let hit = false
+    for i in 0..n {
+        let j = if i + 1 < n { i + 1 } else { 0 }
+        if nodes_overlap(g, nodes[i], nodes[j], spacing) { hit = true }
+    }
+    hit
+}
+
+/// `AbstractRadiusExtensionCompaction.contractLayer`.
+priv fn contract_layer(mut g: elk.graph.Graph, root: elk.graph.NodeId, nodes: Vec<elk.graph.NodeId>, step: f64, is_contracting: bool) {
+    let rr = g.nodes[root.i].rect
+    let px = rr.x + rr.width / 2.0
+    let py = rr.y + rr.height / 2.0
+    for nid in nodes {
+        let nr = g.nodes[nid.i].rect
+        let xpos = nr.x + nr.width / 2.0
+        let ypos = nr.y + nr.height / 2.0
+        let dx = xpos - px
+        let dy = ypos - py
+        let len = (dx * dx + dy * dy).sqrt()
+        dx = dx * (step / len)
+        dy = dy * (step / len)
+        if is_contracting {
+            xpos -= dx
+            ypos -= dy
+        } else {
+            xpos += dx
+            ypos += dy
+        }
+        g.nodes[nid.i].rect.x = xpos - nr.width / 2.0
+        g.nodes[nid.i].rect.y = ypos - nr.height / 2.0
+    }
+}
+
+/// `RadiusExtensionOverlapRemoval.process`.
+priv fn remove_overlaps(mut g: elk.graph.Graph, root: elk.graph.NodeId, settings: Settings, limit: u64) fails { elk.Error } {
+    let sorter = new_sorter(settings.sorter)
+    let successors = get_successors(g, root)
+    extend_layer(mut g, root, successors, settings.spacing, mut sorter, 0, limit)?
+}
+
+priv fn extend_layer(
+    mut g: elk.graph.Graph,
+    root: elk.graph.NodeId,
+    nodes: Vec<elk.graph.NodeId>,
+    spacing: f64,
+    mut sorter: SorterState,
+    depth: u64,
+    limit: u64,
+) fails { elk.Error } {
+    if nodes.is_empty() { return }
+    if depth > limit { fail elk.Error.InvalidGraph("Cycle detected in RadiusExtensionOverlapRemoval.") }
+    let old_x = g.nodes[nodes[0].i].rect.x
+    let old_y = g.nodes[nodes[0].i].rect.y
+    let iters = 0u64
+    while overlap_layer(g, nodes, spacing) {
+        if iters > 100000 { fail elk.Error.InvalidGraph("Overlap removal did not converge.") }
+        iters += 1
+        contract_layer(mut g, root, nodes, 1.0, false)
+    }
+    let moved_x = g.nodes[nodes[0].i].rect.x - old_x
+    let moved_y = g.nodes[nodes[0].i].rect.y - old_y
+    let moved_dist = (moved_x * moved_x + moved_y * moved_y).sqrt()
+    let next_level = get_next_level_node_set(g, nodes)
+    if !next_level.is_empty() {
+        let rr = g.nodes[root.i].rect
+        let rx = rr.x + rr.width / 2.0
+        let ry = rr.y + rr.height / 2.0
+        for nid in next_level {
+            let nr = g.nodes[nid.i].rect
+            let nx = nr.x + nr.width / 2.0
+            let ny = nr.y + nr.height / 2.0
+            let dx = nx - rx
+            let dy = ny - ry
+            let len = (dx * dx + dy * dy).sqrt()
+            let ux = dx / len
+            let uy = dy / len
+            g.nodes[nid.i].rect.x = nr.x + ux * moved_dist
+            g.nodes[nid.i].rect.y = nr.y + uy * moved_dist
+        }
+    }
+    // ELK sorts a temporary copy here and passes the unsorted insertion-order set to the recursive call.
+    if sorter.kind != SORT_NONE {
+        let tmp = next_level.clone()
+        sort_with_sorter(mut sorter, mut g, mut tmp, limit)?
+    }
+    extend_layer(mut g, root, next_level, spacing, mut sorter, depth + 1, limit)?
+}
+
+/// `RadialCompaction.calculateRadius`.
+priv fn node_radius(g: elk.graph.Graph, root: elk.graph.NodeId, node: elk.graph.NodeId) -> f64 {
+    let dx = g.nodes[node.i].rect.x - g.nodes[root.i].rect.x
+    let dy = g.nodes[node.i].rect.y - g.nodes[root.i].rect.y
+    (dx * dx + dy * dy).sqrt()
+}
+
+priv fn radial_overlapping(g: elk.graph.Graph, root: elk.graph.NodeId, nodes: Vec<elk.graph.NodeId>, spacing: f64, last_radius: f64) -> bool {
+    if overlap_layer(g, nodes, spacing) { return true }
+    for node in nodes {
+        if get_tree_parent(g, node) is .Some(p) {
+            if nodes_overlap(g, node, p, spacing) { return true }
+        }
+        if node_radius(g, root, node) - spacing <= last_radius { return true }
+    }
+    false
+}
+
+priv fn radial_contract(
+    mut g: elk.graph.Graph,
+    root: elk.graph.NodeId,
+    nodes: Vec<elk.graph.NodeId>,
+    spacing: f64,
+    step: f64,
+    mut last_radius: f64,
+    mut sorter: SorterState,
+    depth: u64,
+    limit: u64,
+) fails { elk.Error } {
+    if nodes.is_empty() { return }
+    if depth > limit { fail elk.Error.InvalidGraph("Cycle detected in RadialCompaction.") }
+    let was_contracted = false
+    let iters = 0u64
+    while !radial_overlapping(g, root, nodes, spacing, last_radius) {
+        if iters > 100000 { fail elk.Error.InvalidGraph("RadialCompaction did not converge.") }
+        iters += 1
+        contract_layer(mut g, root, nodes, step, true)
+        was_contracted = true
+    }
+    if was_contracted { contract_layer(mut g, root, nodes, step, false) }
+    let next_level = get_next_level_nodes(g, nodes)
+    if sorter.kind != SORT_NONE { sort_with_sorter(mut sorter, mut g, mut next_level, limit)? }
+    last_radius = node_radius(g, root, nodes[0])
+    radial_contract(mut g, root, next_level, spacing, step, mut last_radius, mut sorter, depth + 1, limit)?
+}
+
+priv fn add_unique_node(mut list: Vec<elk.graph.NodeId>, node: elk.graph.NodeId) {
+    for x in list { if x == node { return } }
+    list.push(node)
+}
+
+priv fn wedge_overlapping(
+    mut g: elk.graph.Graph,
+    predecessors: Vec<elk.graph.NodeId>,
+    left_parent: elk.graph.NodeId,
+    right_parent: elk.graph.NodeId,
+    mut layer_nodes: Vec<elk.graph.NodeId>,
+    left_contour: Vec<Vec<elk.graph.NodeId>>,
+    right_contour: Vec<Vec<elk.graph.NodeId>>,
+    spacing: f64,
+    mut sorter: SorterState,
+    limit: u64,
+) -> bool fails { elk.Error } {
+    if sorter.kind != SORT_NONE { sort_with_sorter(mut sorter, mut g, mut layer_nodes, limit)? }
+    let first = layer_nodes[0]
+    for cn in right_contour[left_parent.i] {
+        if nodes_overlap(g, first, cn, spacing) { return true }
+    }
+    let last = layer_nodes[layer_nodes.len() - 1]
+    for cn in left_contour[right_parent.i] {
+        if nodes_overlap(g, last, cn, spacing) { return true }
+    }
+    if overlap_layer(g, layer_nodes, spacing) { return true }
+    for sn in layer_nodes {
+        for pred in predecessors {
+            if nodes_overlap(g, sn, pred, spacing) { return true }
+        }
+    }
+    false
+}
+
+priv fn contract_wedge(
+    mut g: elk.graph.Graph,
+    root: elk.graph.NodeId,
+    predecessors: Vec<elk.graph.NodeId>,
+    left_parent: elk.graph.NodeId,
+    right_parent: elk.graph.NodeId,
+    mut current: Vec<elk.graph.NodeId>,
+    left_contour: Vec<Vec<elk.graph.NodeId>>,
+    right_contour: Vec<Vec<elk.graph.NodeId>>,
+    spacing: f64,
+    step: f64,
+    mut sorter: SorterState,
+    depth: u64,
+    limit: u64,
+) fails { elk.Error } {
+    if depth > limit { fail elk.Error.InvalidGraph("Cycle detected in AnnulusWedgeCompaction.") }
+    let was_contracted = false
+    let iters = 0u64
+    while !wedge_overlapping(mut g, predecessors, left_parent, right_parent, mut current, left_contour, right_contour, spacing, mut sorter, limit)? {
+        if iters > 100000 { fail elk.Error.InvalidGraph("AnnulusWedgeCompaction did not converge.") }
+        iters += 1
+        contract_layer(mut g, root, current, step, true)
+        was_contracted = true
+    }
+    if was_contracted { contract_layer(mut g, root, current, step, false) }
+    let next_level = get_next_level_nodes(g, current)
+    if !next_level.is_empty() {
+        if sorter.kind != SORT_NONE { sort_with_sorter(mut sorter, mut g, mut next_level, limit)? }
+        contract_wedge(mut g, root, current, left_parent, right_parent, mut next_level, left_contour, right_contour, spacing, step, mut sorter, depth + 1, limit)?
+    }
+}
+
+/// `GeneralCompactor.process`: runs `RadialCompaction` or `AnnulusWedgeCompaction`.
+priv fn compact_graph(mut g: elk.graph.Graph, root: elk.graph.NodeId, settings: Settings, limit: u64) fails { elk.Error } {
+    let step = settings.compaction_step_size.to_f64()
+    if settings.compactor == COMPACT_RADIAL {
+        let sorter = new_sorter(settings.sorter)
+        let first_level = get_successors(g, root)
+        if sorter.kind != SORT_NONE { sort_with_sorter(mut sorter, mut g, mut first_level, limit)? }
+        let last_radius = 0.0
+        radial_contract(mut g, root, first_level, settings.spacing, step, mut last_radius, mut sorter, 0, limit)?
+    } else if settings.compactor == COMPACT_WEDGE {
+        let sorter = new_sorter(settings.sorter)
+        let successors = get_successors(g, root)
+        if sorter.kind != SORT_NONE { sort_with_sorter(mut sorter, mut g, mut successors, limit)? }
+        let left_contour: Vec<Vec<elk.graph.NodeId>> = []
+        let right_contour: Vec<Vec<elk.graph.NodeId>> = []
+        for _ in 0..g.nodes.len() {
+            left_contour.push([])
+            right_contour.push([])
+        }
+        for node in successors {
+            add_unique_node(mut left_contour[node.i], node)
+            add_unique_node(mut right_contour[node.i], node)
+            let succ = get_successors(g, node)
+            if !succ.is_empty() {
+                if sorter.kind != SORT_NONE { sort_with_sorter(mut sorter, mut g, mut succ, limit)? }
+                add_unique_node(mut left_contour[node.i], succ[0])
+                add_unique_node(mut right_contour[node.i], succ[succ.len() - 1])
+                let steps = 0u64
+                while !get_next_level_nodes(g, succ).is_empty() {
+                    if steps > limit { fail elk.Error.InvalidGraph("Cycle detected in contour construction.") }
+                    steps += 1
+                    succ = get_next_level_nodes(g, succ)
+                    if sorter.kind != SORT_NONE { sort_with_sorter(mut sorter, mut g, mut succ, limit)? }
+                    add_unique_node(mut left_contour[node.i], succ[0])
+                    add_unique_node(mut right_contour[node.i], succ[succ.len() - 1])
+                }
+            }
+        }
+        let root_list: Vec<elk.graph.NodeId> = [root]
+        for _ in 0..2u64 {
+            for i in 0..successors.len() {
+                let node_list: Vec<elk.graph.NodeId> = [successors[i]]
+                let right_p = if i + 1 < successors.len() { successors[i + 1] } else { successors[0] }
+                let left_p = if i == 0 { successors[successors.len() - 1] } else { successors[i - 1] }
+                contract_wedge(mut g, root, root_list, left_p, right_p, mut node_list, left_contour, right_contour, settings.spacing, step, mut sorter, 0, limit)?
+            }
+        }
+    }
+}
+
+/// `GeneralRotator.process`: rotates all children around the origin.
+priv fn rotate_graph(mut g: elk.graph.Graph, parent: elk.graph.NodeId, root: elk.graph.NodeId, settings: Settings) fails { elk.Error } {
+    let target_angle = settings.target_angle
+    if settings.additional_wedge_space {
+        let out_edges = g.nodes[root.i].outgoing
+        if out_edges.is_empty() { fail elk.Error.InvalidGraph("Root has no outgoing edges for additional wedge space.") }
+        let last_e = g.edges[out_edges[out_edges.len() - 1].i]
+        let first_e = g.edges[out_edges[0].i]
+        let last_n = g.node_of(last_e.targets[0])
+        let first_n = g.node_of(first_e.targets[0])
+        let lr = g.nodes[last_n.i].rect
+        let fr = g.nodes[first_n.i].rect
+        let lvx = lr.x + lr.width / 2.0
+        let lvy = lr.y + lr.height / 2.0
+        let fvx = fr.x + fr.width / 2.0
+        let fvy = fr.y + fr.height / 2.0
+        let alpha = target_angle
+        if alpha <= 0.0 { alpha += TWO_PI }
+        let wedge_angle = ((lvx * fvx + lvy * fvy) / ((lvx * lvx + lvy * lvy).sqrt() * (fvx * fvx + fvy * fvy).sqrt())).acos()
+        if wedge_angle <= 0.0 { wedge_angle += TWO_PI }
+        let align_angle = lvy.atan2(lvx)
+        if align_angle <= 0.0 { align_angle += TWO_PI }
+        target_angle = PI - (align_angle - alpha + wedge_angle / 2.0)
+    }
+    let cos_a = target_angle.cos()
+    let sin_a = target_angle.sin()
+    for child in g.nodes[parent.i].children.clone() {
+        let r = g.nodes[child.i].rect
+        let cx = r.x + r.width / 2.0
+        let cy = r.y + r.height / 2.0
+        let nx = cx * cos_a - cy * sin_a
+        let ny = cx * sin_a + cy * cos_a
+        g.nodes[child.i].rect.x = nx - r.width / 2.0
+        g.nodes[child.i].rect.y = ny - r.height / 2.0
+    }
+}
+
+/// `CalculateGraphSize.process`: normalizes positions with margins and padding, handles `centerOnRoot`, and resizes parent.
+priv fn calculate_graph_size(mut g: elk.graph.Graph, parent: elk.graph.NodeId, root: elk.graph.NodeId, settings: Settings) {
+    let min_x = DOUBLE_MAX
+    let min_y = DOUBLE_MAX
+    let max_x = DOUBLE_MIN_POS
+    let max_y = DOUBLE_MIN_POS
+    for child in g.nodes[parent.i].children {
+        let r = g.nodes[child.i].rect
+        let m = g.nodes[child.i].props.spacing(elk.options.MARGINS, elk.options.Spacing {})
+        min_x = elk.util.java_min(min_x, r.x - m.left)
+        min_y = elk.util.java_min(min_y, r.y - m.top)
+        max_x = elk.util.java_max(max_x, r.x + r.width + m.right)
+        max_y = elk.util.java_max(max_y, r.y + r.height + m.bottom)
+    }
+    let pad = settings.padding
+    let off_x = min_x - pad.left
+    let off_y = min_y - pad.top
+    let width = max_x - min_x + (pad.left + pad.right)
+    let height = max_y - min_y + (pad.top + pad.bottom)
+    if settings.center_on_root {
+        let rr = g.nodes[root.i].rect
+        let rm = g.nodes[root.i].props.spacing(elk.options.MARGINS, elk.options.Spacing {})
+        let root_x = rr.x + rr.width / 2.0 + (rm.left + rm.right) / 2.0 - off_x
+        let root_y = rr.y + rr.height / 2.0 + (rm.top + rm.bottom) / 2.0 - off_y
+        let dx = width - root_x
+        let dy = height - root_y
+        if dx < width / 2.0 {
+            let add_x = dx - root_x
+            width += add_x
+            off_x -= add_x
+        } else {
+            let add_x = root_x - dx
+            width += add_x
+        }
+        if dy < height / 2.0 {
+            let add_y = dy - root_y
+            height += add_y
+            off_y -= add_y
+        } else {
+            let add_y = root_y - dy
+            height += add_y
+        }
+    }
+    for child in g.nodes[parent.i].children.clone() {
+        g.nodes[child.i].rect.x = g.nodes[child.i].rect.x - off_x
+        g.nodes[child.i].rect.y = g.nodes[child.i].rect.y - off_y
+    }
+    if !settings.fixed_graph_size {
+        g.nodes[parent.i].rect.width = width
+        g.nodes[parent.i].rect.height = height
+    }
+    g.nodes[parent.i].props.set(elk.options.CHILD_AREA_WIDTH, elk.options.Value.Double(width - (pad.left + pad.right)))
+    g.nodes[parent.i].props.set(elk.options.CHILD_AREA_HEIGHT, elk.options.Value.Double(height - (pad.top + pad.bottom)))
+}
+
+/// P2 `StraightLineEdgeRouter`: routes straight edges clipped to source and target node rectangles.
+priv fn route_straight_edges(mut g: elk.graph.Graph, node: elk.graph.NodeId, depth: u64, limit: u64) fails { elk.Error } {
+    if depth > limit { fail elk.Error.InvalidGraph("Cycle detected in StraightLineEdgeRouter.") }
+    let outgoing = all_outgoing_edges(g, node)
+    for eid in outgoing {
+        let e = g.edges[eid.i].clone()
+        if e.sources.is_empty() || e.targets.is_empty() { continue }
+        if e.sources[0] is .Port(_) { continue }
+        let tgt = g.node_of(e.targets[0])
+        if g.nodes[node.i].parent != g.nodes[tgt.i].parent { continue }
+        let sr = g.nodes[node.i].rect
+        let tr = g.nodes[tgt.i].rect
+        let sx = sr.x + sr.width / 2.0
+        let sy = sr.y + sr.height / 2.0
+        let tx = tr.x + tr.width / 2.0
+        let ty = tr.y + tr.height / 2.0
+        let v = elk.graph.Point { x: tx - sx, y: ty - sy }
+        let sclip = clip_vector(v, sr.width, sr.height)
+        v.x = v.x - sclip.x
+        v.y = v.y - sclip.y
+        sx = tx - v.x
+        sy = ty - v.y
+        let tclip = clip_vector(v, tr.width, tr.height)
+        v.x = v.x - tclip.x
+        v.y = v.y - tclip.y
+        tx = sx + v.x
+        ty = sy + v.y
+        let sec = elk.graph.Section.new()
+        sec.start = elk.graph.Point { x: sx, y: sy }
+        sec.end = elk.graph.Point { x: tx, y: ty }
+        g.edges[eid.i].sections = [move sec]
+        route_straight_edges(mut g, tgt, depth + 1, limit)?
+    }
+}
+
+/// `EdgeAngleCalculator`: writes outgoing edge angles from `root` to each target's `ROTATION_TARGET_ANGLE`.
+priv fn calculate_outgoing_edge_angles(mut g: elk.graph.Graph, root: elk.graph.NodeId) {
+    for eid in g.nodes[root.i].outgoing.clone() {
+        let e = g.edges[eid.i]
+        if e.sections.is_empty() || e.targets.is_empty() { continue }
+        let s = e.sections[0].start
+        let t = e.sections[0].end
+        let angle = (t.y - s.y).atan2(t.x - s.x)
+        let tgt = g.node_of(e.targets[0])
+        g.nodes[tgt.i].props.set(elk.options.RADIAL_ROTATION_TARGET_ANGLE, elk.options.Value.Double(angle))
+    }
+}

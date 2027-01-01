@@ -1238,6 +1238,41 @@ pub fn node_micro_layout(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails
                 g.labels[lid.i].rect.y = filled.ports[k].labels[j].at.y
             }
         }
+        // `NodeMarginCalculator`: compute margins from node labels, ports, and port labels.
+        let w = g.nodes[child.i].rect.width
+        let h = g.nodes[child.i].rect.height
+        let min_x = 0.0
+        let min_y = 0.0
+        let max_x = w
+        let max_y = h
+        for lid in g.nodes[child.i].labels {
+            let lr = g.labels[lid.i].rect
+            min_x = elk.util.java_min(min_x, lr.x)
+            min_y = elk.util.java_min(min_y, lr.y)
+            max_x = elk.util.java_max(max_x, lr.x + lr.width)
+            max_y = elk.util.java_max(max_y, lr.y + lr.height)
+        }
+        for pid in g.nodes[child.i].ports {
+            let pr = g.ports[pid.i].rect
+            min_x = elk.util.java_min(min_x, pr.x)
+            min_y = elk.util.java_min(min_y, pr.y)
+            max_x = elk.util.java_max(max_x, pr.x + pr.width)
+            max_y = elk.util.java_max(max_y, pr.y + pr.height)
+            for lid in g.ports[pid.i].labels {
+                let lr = g.labels[lid.i].rect
+                min_x = elk.util.java_min(min_x, pr.x + lr.x)
+                min_y = elk.util.java_min(min_y, pr.y + lr.y)
+                max_x = elk.util.java_max(max_x, pr.x + lr.x + lr.width)
+                max_y = elk.util.java_max(max_y, pr.y + lr.y + lr.height)
+            }
+        }
+        let margin = elk.options.Spacing {
+            top: elk.util.java_max(0.0, -min_y)
+            bottom: elk.util.java_max(0.0, max_y - h)
+            left: elk.util.java_max(0.0, -min_x)
+            right: elk.util.java_max(0.0, max_x - w)
+        }
+        g.nodes[child.i].props.set(elk.options.MARGINS, elk.options.Value.Spacing(margin))
     }
 }
 

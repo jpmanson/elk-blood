@@ -8,7 +8,7 @@ Lee y escribe el mismo JSON que `elkjs`.
 | Parte | Estado |
 |---|---|
 | Grafo, JSON, opciones, motor recursivo | hecho |
-| `fixed`, `random`, `box` | hecho |
+| `fixed`, `random`, `box`, `mrtree`, `radial` | hecho |
 | `layered` (el algoritmo por defecto), grafos planos | hecho |
 | `layered`: puertos, etiquetas de nodos, puertos y aristas, self loops | hecho |
 | `layered`: grafos anidados, con puertos que conectan hacia dentro o con `INCLUDE_CHILDREN` | hecho |
@@ -45,7 +45,14 @@ node compare.js 5000 1    # cantidad y semilla; exige build/elk al día
 ```
 
 `compare.js` genera grafos al azar, los calcula con `elkjs` 0.12.2 y con este port, y compara todos los campos.
-Por defecto prueba `fixed`, `random` y `box` (`BOX=1` prueba solo `box`). Para `layered`:
+Por defecto prueba `fixed`, `random` y `box` (`BOX=1` prueba solo `box`). Para `mrtree` y `radial`:
+
+```sh
+GENERATOR=generate_mrtree.js node compare.js 1000 1  # COMPACTION=1, LABELS=1, NESTED=1, CYCLES=1
+GENERATOR=generate_radial.js node compare.js 1000 1  # COMPACT=1, WEDGE=1, OPT=1, LABELS=1, NESTED=1
+```
+
+Para `layered`:
 
 ```sh
 GENERATOR=generate_layered.js SIZE=30 node compare.js 1000 1  # SIZE: máximo de nodos
@@ -125,6 +132,11 @@ valores de una misma.
 - **`topdownLayout` con `direction: UP` en el padre:** al invertir el padre verticalmente, ELK muta en sitio el
   `nodeLabels.placement` de los hijos y no lo restaura antes de calcular el interior del hijo. Este port no altera las
   opciones del hijo, así que la posición interior puede diferir en ese caso.
+- **`radial` (`WEDGE_COMPACTION`, `RADIAL_COMPACTION`, `EDGE_LENGTH`):** cuando un hijo alineado a un eje tiene el
+  mismo tamaño que su padre o radio 0, el detector de solapamiento estricto (`<`) de ELK no detiene la compactación y
+  `elkjs` queda en bucle infinito; este port devuelve `Error.InvalidGraph`. En árboles simétricos con
+  `optimizationCriteria: EDGE_LENGTH`, empates exactos de longitud pueden elegir un ángulo simétrico por diferencias de
+  1 ULP entre `libm` y V8 en `sin`/`cos`.
 
 ## Diseño
 

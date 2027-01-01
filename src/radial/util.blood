@@ -1,0 +1,407 @@
+/// Shared utilities, sorting, wedge sizing, and translation optimization for `org.eclipse.elk.radial`.
+namespace elk.radial
+
+priv const DEFAULT_PADDING: elk.options.Spacing = elk.options.Spacing { top: 12.0, right: 12.0, bottom: 12.0, left: 12.0 }
+priv const DOUBLE_MAX: f64 = 1.7976931348623157e308
+priv const DOUBLE_MIN_POS: f64 = 4.9e-324
+
+priv const PI: f64 = 3.141592653589793
+priv const TWO_PI: f64 = 6.283185307179586
+priv const HALF_PI: f64 = 1.5707963267948966
+priv const THREE_HALVES_PI: f64 = 4.71238898038469
+priv const QUARTER_PI: f64 = 0.7853981633974483
+priv const THREE_QUARTERS_PI: f64 = 2.356194490192345
+priv const FIVE_QUARTERS_PI: f64 = 3.9269908169872414
+priv const SEVEN_QUARTERS_PI: f64 = 5.497787143782138
+priv const DEG_TO_RAD: f64 = 0.017453292519943295
+
+priv const COMPACT_NONE: u64 = 0
+priv const COMPACT_RADIAL: u64 = 1
+priv const COMPACT_WEDGE: u64 = 2
+
+priv const SORT_NONE: u64 = 0
+priv const SORT_POLAR: u64 = 1
+priv const SORT_ID: u64 = 2
+
+priv const WEDGE_LEAF_NUMBER: u64 = 0
+priv const WEDGE_NODE_SIZE: u64 = 1
+
+priv const OPT_NONE: u64 = 0
+priv const OPT_EDGE_LENGTH: u64 = 1
+priv const OPT_EDGE_LENGTH_BY_POSITION: u64 = 2
+priv const OPT_CROSSING_MIN_BY_POSITION: u64 = 3
+
+priv struct Settings {
+    priv padding: elk.options.Spacing
+    priv spacing: f64
+    priv radius: f64
+    priv compactor: u64
+    priv compaction_step_size: i64
+    priv sorter: u64
+    priv wedge_criteria: u64
+    priv optimization_criteria: u64
+    priv rotate: bool
+    priv target_angle: f64
+    priv additional_wedge_space: bool
+    priv outgoing_edge_angles: bool
+    priv center_on_root: bool
+    priv fixed_graph_size: bool
+    priv omit_micro_layout: bool
+}
+
+priv fn read_settings(props: elk.options.Props) -> Settings {
+    let wedge = if props.has(elk.options.RADIAL_WEDGE_CRITERIA) {
+        props.ordinal(elk.options.RADIAL_WEDGE_CRITERIA)
+    } else {
+        WEDGE_NODE_SIZE
+    }
+    Settings {
+        padding: props.spacing(elk.options.PADDING, DEFAULT_PADDING)
+        spacing: props.double(elk.options.SPACING_NODE_NODE, 20.0)
+        radius: props.double(elk.options.RADIAL_RADIUS, 0.0)
+        compactor: props.ordinal(elk.options.RADIAL_COMPACTOR)
+        compaction_step_size: props.int(elk.options.RADIAL_COMPACTION_STEP_SIZE, 1)
+        sorter: props.ordinal(elk.options.RADIAL_SORTER)
+        wedge_criteria: wedge
+        optimization_criteria: props.ordinal(elk.options.RADIAL_OPTIMIZATION_CRITERIA)
+        rotate: props.flag(elk.options.RADIAL_ROTATE)
+        target_angle: props.double(elk.options.RADIAL_ROTATION_TARGET_ANGLE, 0.0)
+        additional_wedge_space: props.flag(elk.options.RADIAL_ROTATION_COMPUTE_ADDITIONAL_WEDGE_SPACE)
+        outgoing_edge_angles: props.flag(elk.options.RADIAL_ROTATION_OUTGOING_EDGE_ANGLES)
+        center_on_root: props.flag(elk.options.RADIAL_CENTER_ON_ROOT)
+        fixed_graph_size: props.flag(elk.options.FIXED_GRAPH_SIZE)
+        omit_micro_layout: props.flag(elk.options.OMIT_NODE_MICRO_LAYOUT)
+    }
+}
+
+/// All incoming edges of `node` (directly on the node and on its ports).
+priv fn all_incoming_edges(g: elk.graph.Graph, node: elk.graph.NodeId) -> Vec<elk.graph.EdgeId> {
+    let edges: Vec<elk.graph.EdgeId> = []
+    for e in g.nodes[node.i].incoming { edges.push(e) }
+    for p in g.nodes[node.i].ports {
+        for e in g.ports[p.i].incoming { edges.push(e) }
+    }
+    edges
+}
+
+/// All outgoing edges of `node` (directly on the node and on its ports).
+priv fn all_outgoing_edges(g: elk.graph.Graph, node: elk.graph.NodeId) -> Vec<elk.graph.EdgeId> {
+    let edges: Vec<elk.graph.EdgeId> = []
+    for e in g.nodes[node.i].outgoing { edges.push(e) }
+    for p in g.nodes[node.i].ports {
+        for e in g.ports[p.i].outgoing { edges.push(e) }
+    }
+    edges
+}
+
+/// `RadialUtil.findRoot`: first child of `parent` with no incoming edges.
+priv fn find_root(g: elk.graph.Graph, parent: elk.graph.NodeId) -> Option<elk.graph.NodeId> {
+    for child in g.nodes[parent.i].children {
+        if all_incoming_edges(g, child).is_empty() { return .Some(child) }
+    }
+    .None
+}
+
+/// `RadialUtil.getTreeParent`: source node of the first incoming edge, or `None`.
+priv fn get_tree_parent(g: elk.graph.Graph, node: elk.graph.NodeId) -> Option<elk.graph.NodeId> {
+    let inc = all_incoming_edges(g, node)
+    if inc.is_empty() { return .None }
+    let e = g.edges[inc[0].i]
+    if e.sources.is_empty() { return .None }
+    .Some(g.node_of(e.sources[0]))
+}
+
+/// `RadialUtil.findRootOfNode`.
+priv fn find_root_of_node(g: elk.graph.Graph, node: elk.graph.NodeId, limit: u64) -> elk.graph.NodeId {
+    let cur = node
+    for _ in 0..limit {
+        if get_tree_parent(g, cur) is .Some(p) { cur = p } else { return cur }
+    }
+    cur
+}
+
+/// `RadialUtil.findLargestNodeInGraph`: maximum diagonal across all descendants of `graph`.
+priv fn find_largest_node(g: elk.graph.Graph, graph: elk.graph.NodeId) -> f64 {
+    let largest = 0.0
+    for child in g.nodes[graph.i].children {
+        let w = g.nodes[child.i].rect.width
+        let h = g.nodes[child.i].rect.height
+        let diam = (w * w + h * h).sqrt()
+        largest = elk.util.java_max(diam, largest)
+        let sub = find_largest_node(g, child)
+        largest = elk.util.java_max(sub, largest)
+    }
+    largest
+}
+
+/// `RadialUtil.getSuccessors`: targets of outgoing edges whose source is not a port and whose target is not a child of `node`.
+priv fn get_successors(g: elk.graph.Graph, node: elk.graph.NodeId) -> Vec<elk.graph.NodeId> {
+    let res: Vec<elk.graph.NodeId> = []
+    for eid in all_outgoing_edges(g, node) {
+        let e = g.edges[eid.i]
+        if e.sources.is_empty() || e.targets.is_empty() { continue }
+        if e.sources[0] is .Port(_) { continue }
+        let tgt = g.node_of(e.targets[0])
+        let is_child = false
+        for c in g.nodes[node.i].children { if c == tgt { is_child = true; break } }
+        if !is_child { res.push(tgt) }
+    }
+    res
+}
+
+/// `RadialUtil.getSuccessorSet`: distinct successors in insertion order.
+priv fn get_successor_set(g: elk.graph.Graph, node: elk.graph.NodeId) -> Vec<elk.graph.NodeId> {
+    let res: Vec<elk.graph.NodeId> = []
+    for tgt in get_successors(g, node) {
+        let dup = false
+        for existing in res { if existing == tgt { dup = true; break } }
+        if !dup { res.push(tgt) }
+    }
+    res
+}
+
+/// `RadialUtil.getNextLevelNodes`.
+priv fn get_next_level_nodes(g: elk.graph.Graph, nodes: Vec<elk.graph.NodeId>) -> Vec<elk.graph.NodeId> {
+    let res: Vec<elk.graph.NodeId> = []
+    for n in nodes {
+        for s in get_successors(g, n) { res.push(s) }
+    }
+    res
+}
+
+/// `RadialUtil.getNextLevelNodeSet`.
+priv fn get_next_level_node_set(g: elk.graph.Graph, nodes: Vec<elk.graph.NodeId>) -> Vec<elk.graph.NodeId> {
+    let res: Vec<elk.graph.NodeId> = []
+    for n in nodes {
+        for s in get_successor_set(g, n) {
+            let dup = false
+            for existing in res { if existing == s { dup = true; break } }
+            if !dup { res.push(s) }
+        }
+    }
+    res
+}
+
+/// `RadialUtil.getNumberOfLeaves`.
+priv fn get_number_of_leaves(g: elk.graph.Graph, node: elk.graph.NodeId, depth: u64, limit: u64) -> f64 fails { elk.Error } {
+    if depth > limit { fail elk.Error.InvalidGraph("Cycle detected in radial tree.") }
+    let succ = get_successors(g, node)
+    if succ.is_empty() { return 1.0 }
+    let sum = 0.0
+    for c in succ { sum += get_number_of_leaves(g, c, depth + 1, limit)? }
+    sum
+}
+
+/// `AnnulusWedgeByNodeSpace.calculateWedgeSpace`.
+priv fn calculate_node_space(g: elk.graph.Graph, node: elk.graph.NodeId, depth: u64, limit: u64) -> f64 fails { elk.Error } {
+    if depth > limit { fail elk.Error.InvalidGraph("Cycle detected in radial tree.") }
+    let succ = get_successors(g, node)
+    let w = g.nodes[node.i].rect.width
+    let h = g.nodes[node.i].rect.height
+    let node_size = (h * h + w * w).sqrt()
+    let child_space = 0.0
+    for c in succ { child_space += calculate_node_space(g, c, depth + 1, limit)? }
+    elk.util.java_max(child_space, node_size)
+}
+
+priv fn calculate_wedge_space(g: elk.graph.Graph, node: elk.graph.NodeId, criteria: u64, limit: u64) -> f64 fails { elk.Error } {
+    if criteria == WEDGE_LEAF_NUMBER {
+        return get_number_of_leaves(g, node, 0, limit)?
+    }
+    calculate_node_space(g, node, 0, limit)?
+}
+
+/// `ElkMath.clipVector`: clips `v` to half-extents `(width/2, height/2)`.
+priv fn clip_vector(v: elk.graph.Point, width: f64, height: f64) -> elk.graph.Point {
+    let wh = width / 2.0
+    let hh = height / 2.0
+    let absx = v.x.abs()
+    let absy = v.y.abs()
+    let xscale = 1.0
+    let yscale = 1.0
+    if absx > wh { xscale = wh / absx }
+    if absy > hh { yscale = hh / absy }
+    let scale = elk.util.java_min(xscale, yscale)
+    elk.graph.Point { x: v.x * scale, y: v.y * scale }
+}
+
+/// `RadialUtil.createPolarComparator` (`DoubleMath.fuzzyCompare` with tol `1e-10`).
+priv fn polar_compare(g: elk.graph.Graph, n1: elk.graph.NodeId, n2: elk.graph.NodeId, radial_offset: f64) -> std.Ordering {
+    let p1 = g.nodes[n1.i].props.vector(elk.options.POSITION) ?? elk.graph.Point {}
+    let arc1 = p1.y.atan2(p1.x)
+    if arc1 < 0.0 { arc1 += TWO_PI }
+    arc1 += radial_offset
+    if arc1 > TWO_PI { arc1 -= TWO_PI }
+
+    let p2 = g.nodes[n2.i].props.vector(elk.options.POSITION) ?? elk.graph.Point {}
+    let arc2 = p2.y.atan2(p2.x)
+    if arc2 < 0.0 { arc2 += TWO_PI }
+    arc2 += radial_offset
+    if arc2 > TWO_PI { arc2 -= TWO_PI }
+
+    if (arc1 - arc2).abs() <= 1.0e-10 || arc1 == arc2 || (arc1.is_nan() && arc2.is_nan()) {
+        return .Equal
+    }
+    if arc1 < arc2 { return .Less }
+    if arc1 > arc2 { return .Greater }
+    if arc1.is_nan() { .Greater } else if arc2.is_nan() { .Less } else { .Equal }
+}
+
+priv fn sort_by_polar(g: elk.graph.Graph, mut nodes: Vec<elk.graph.NodeId>, radial_offset: f64) {
+    let order = elk.util.java_order(nodes.len(), { i, j => polar_compare(g, nodes[i], nodes[j], radial_offset) })
+    nodes = [nodes[i] for i in order]
+}
+
+priv fn sort_by_id(g: elk.graph.Graph, mut nodes: Vec<elk.graph.NodeId>) {
+    let order = elk.util.java_order(nodes.len(), { i, j =>
+        let id1 = g.nodes[nodes[i].i].props.int(elk.options.RADIAL_ORDER_ID, 0)
+        let id2 = g.nodes[nodes[j].i].props.int(elk.options.RADIAL_ORDER_ID, 0)
+        if id1 < id2 { .Less } else if id1 > id2 { .Greater } else { .Equal }
+    })
+    nodes = [nodes[i] for i in order]
+}
+
+priv struct SorterState {
+    priv kind: u64
+    priv polar_initialized: bool
+}
+
+priv fn new_sorter(kind: u64) -> SorterState { SorterState { kind, polar_initialized: false } }
+
+priv fn init_sorter(mut s: SorterState, mut g: elk.graph.Graph, root: elk.graph.NodeId, limit: u64) fails { elk.Error } {
+    if s.kind != SORT_POLAR { return }
+    s.polar_initialized = true
+    let succ = get_successors(g, root)
+    sort_by_polar(g, mut succ, 0.0)
+    let _ = set_polar_ids(mut g, succ, 0, 0, limit)?
+}
+
+priv fn set_polar_ids(mut g: elk.graph.Graph, nodes: Vec<elk.graph.NodeId>, id_offset: i64, depth: u64, limit: u64) -> i64 fails { elk.Error } {
+    if depth > limit { fail elk.Error.InvalidGraph("Cycle detected in PolarCoordinateSorter.") }
+    let id = id_offset
+    let next_layer_id = 0i64
+    for node in nodes {
+        g.nodes[node.i].props.set(elk.options.RADIAL_ORDER_ID, elk.options.Value.Int(id))
+        id += 1
+        let succ = get_successors(g, node)
+        let r = g.nodes[node.i].rect
+        let arc = (r.y + r.height / 2.0).atan2(r.x + r.width / 2.0)
+        if arc < 0.0 { arc += TWO_PI }
+        if arc < QUARTER_PI || arc > SEVEN_QUARTERS_PI {
+            sort_by_polar(g, mut succ, PI)
+        } else if arc <= SEVEN_QUARTERS_PI && arc > FIVE_QUARTERS_PI {
+            sort_by_polar(g, mut succ, THREE_HALVES_PI)
+        } else if arc <= FIVE_QUARTERS_PI && arc > THREE_QUARTERS_PI {
+            sort_by_polar(g, mut succ, 0.0)
+        } else if arc <= THREE_QUARTERS_PI {
+            sort_by_polar(g, mut succ, HALF_PI)
+        }
+        next_layer_id = set_polar_ids(mut g, succ, next_layer_id, depth + 1, limit)?
+    }
+    id
+}
+
+priv fn sort_with_sorter(mut s: SorterState, mut g: elk.graph.Graph, mut nodes: Vec<elk.graph.NodeId>, limit: u64) fails { elk.Error } {
+    if s.kind == SORT_NONE || nodes.is_empty() { return }
+    if s.kind == SORT_ID {
+        sort_by_id(g, mut nodes)
+    } else if s.kind == SORT_POLAR {
+        if !s.polar_initialized {
+            let root = find_root_of_node(g, nodes[0], limit)
+            init_sorter(mut s, mut g, root, limit)?
+        }
+        sort_by_id(g, mut nodes)
+    }
+}
+
+/// Evaluates the radial translation optimization criterion on `root`.
+priv fn evaluate_optimization(mut g: elk.graph.Graph, root: elk.graph.NodeId, criteria: u64) -> f64 {
+    if criteria == OPT_EDGE_LENGTH {
+        let total = 0.0
+        let rr = g.nodes[root.i].rect
+        for eid in all_outgoing_edges(g, root) {
+            let e = g.edges[eid.i]
+            if e.targets.is_empty() { continue }
+            let tgt = g.node_of(e.targets[0])
+            let tr = g.nodes[tgt.i].rect
+            let tx = tr.x + tr.width / 2.0
+            let ty = tr.y + tr.height / 2.0
+            let rx = rr.x + rr.width / 2.0
+            let ry = rr.y + rr.height / 2.0
+            let v = elk.graph.Point { x: tx - rx, y: ty - ry }
+            let sclip = clip_vector(v, rr.width, rr.height)
+            v.x = v.x - sclip.x
+            v.y = v.y - sclip.y
+            rx = tx - v.x
+            ry = ty - v.y
+            let tclip = clip_vector(v, tr.width, tr.height)
+            v.x = v.x - tclip.x
+            v.y = v.y - tclip.y
+            tx = rx + v.x
+            ty = ry + v.y
+            let dx = tx - rx
+            let dy = ty - ry
+            total += (dx * dx + dy * dy).sqrt()
+        }
+        return total
+    }
+    if criteria == OPT_EDGE_LENGTH_BY_POSITION {
+        let total = 0.0
+        let rr = g.nodes[root.i].rect
+        for eid in all_outgoing_edges(g, root) {
+            let e = g.edges[eid.i]
+            if e.targets.is_empty() { continue }
+            let tgt = g.node_of(e.targets[0])
+            let tr = g.nodes[tgt.i].rect
+            let tx = tr.x + tr.width / 2.0
+            let ty = tr.y + tr.height / 2.0
+            let pos = g.nodes[tgt.i].props.vector(elk.options.POSITION) ?? elk.graph.Point {}
+            let rx = rr.x + pos.x + rr.width / 2.0
+            let ry = rr.y + pos.y + rr.height
+            let dx = tx - rx
+            let dy = ty - ry
+            total += (dx * dx + dy * dy).sqrt()
+        }
+        return total
+    }
+    if criteria == OPT_CROSSING_MIN_BY_POSITION {
+        let crossings = 0.0f64
+        let nodes = get_successors(g, root)
+        let rr = g.nodes[root.i].rect
+        let rx = rr.x + rr.width / 2.0
+        // Faithful to ELK's `rootY = root.x + root.width / 2`.
+        let ry = rr.x + rr.width / 2.0
+        for k in 0..nodes.len() {
+            let n1 = nodes[k]
+            for i in (k + 1)..nodes.len() {
+                let n2 = nodes[i]
+                let r1 = g.nodes[n1.i].rect
+                let v1x = r1.x + r1.width / 2.0
+                let v1y = r1.y + r1.height / 2.0
+                let p1 = g.nodes[n1.i].props.vector(elk.options.POSITION) ?? elk.graph.Point {}
+                p1.x = p1.x + rx
+                p1.y = p1.y + ry
+                g.nodes[n1.i].props.set(elk.options.POSITION, elk.options.Value.Vector(p1))
+                let m1 = (v1y - p1.y) / (v1x - p1.x)
+                let b1 = v1y - m1 * v1x
+
+                let r2 = g.nodes[n2.i].rect
+                let v2x = r2.x + r2.width / 2.0
+                let v2y = r2.y + r2.height / 2.0
+                let p2 = g.nodes[n2.i].props.vector(elk.options.POSITION) ?? elk.graph.Point {}
+                p2.x = p2.x + rx
+                p2.y = p2.y + ry
+                g.nodes[n2.i].props.set(elk.options.POSITION, elk.options.Value.Vector(p2))
+                let m2 = (v2y - p2.y) / (v2x - p2.x)
+                let b2 = v2y - m2 * v2x
+
+                let xcut = (b1 - b2) / (m2 - m1)
+                let no_cross = (p1.x < xcut && v1x < xcut) || (xcut < p1.x && xcut < v1x)
+                    || (p2.x < xcut && v2x < xcut) || (xcut < p2.x && xcut < v2x)
+                if !no_cross { crossings += 1.0 }
+            }
+        }
+        return crossings
+    }
+    0.0
+}

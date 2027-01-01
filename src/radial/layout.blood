@@ -1,0 +1,35 @@
+/// Entry point for `org.eclipse.elk.radial` (`RadialLayoutProvider`).
+namespace elk.radial
+
+/// `RadialLayoutProvider.layout`: lays out a tree radially around its root.
+pub fn layout(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Error } {
+    let settings = read_settings(g.nodes[parent.i].props)
+    if !settings.omit_micro_layout {
+        elk.core.node_micro_layout(mut g, parent)?
+    }
+    let .Some(root) = find_root(g, parent) else {
+        fail elk.Error.InvalidGraph("The given graph is not a tree!")
+    }
+    let radius = settings.radius
+    if radius == 0.0 {
+        radius = find_largest_node(g, parent)
+    }
+    let limit = g.nodes[parent.i].children.len() + 2
+    // P1: Node placement
+    eades_radial(mut g, root, radius, settings, limit)?
+    // Before P2: OVERLAP_REMOVAL, optional COMPACTION, optional ROTATION, GRAPH_SIZE_CALCULATION
+    remove_overlaps(mut g, root, settings, limit)?
+    if settings.compactor != COMPACT_NONE {
+        compact_graph(mut g, root, settings, limit)?
+    }
+    if settings.rotate {
+        rotate_graph(mut g, parent, root, settings)?
+    }
+    calculate_graph_size(mut g, parent, root, settings)
+    // P2: Edge routing
+    route_straight_edges(mut g, root, 0, limit)?
+    // After P2: optional OUTGOING_EDGE_ANGLES
+    if settings.outgoing_edge_angles {
+        calculate_outgoing_edge_angles(mut g, root)
+    }
+}
