@@ -40,7 +40,7 @@ test "bad input and unported algorithms fail with a reason" {
     assert failure("{").starts_with("Error.InvalidJson")
     assert failure(r#"{"id":"r","children":[{"id":"r"}]}"#).contains("Duplicate id")
     assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"force"},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
-    assert failure(r#"{"id":"r","layoutOptions":{"elk.layered.compaction.connectedComponents":true},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
+    assert failure(r#"{"id":"r","layoutOptions":{"elk.insideSelfLoops.activate":true},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
     assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"nope"},"children":[{"id":"a"}]}"#).contains("not found")
 }
 
@@ -1309,4 +1309,36 @@ test "layered sorts ports by degree" {
     assert at(out, "edges/0/sections/0/endPoint/y")? == 147.0
     assert at(out, "edges/2/sections/0/startPoint/y")? == 92.0
     assert at(out, "edges/2/sections/0/endPoint/y")? == 92.0
+}
+
+test "layered compacts layers after routing" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.compaction.postCompaction.strategy":"LEFT"},"children":[{"id":"a","width":30,"height":30},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":30},{"id":"d","width":30,"height":30}],"edges":[{"id":"1","sources":["a"],"targets":["b"]},{"id":"2","sources":["b"],"targets":["c"]},{"id":"3","sources":["a"],"targets":["d"]}]}"#)?)?
+    assert at(out, "width")? == 154.0
+    assert at(out, "height")? == 104.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 17.0
+    assert at(out, "children/1/x")? == 62.0
+    assert at(out, "children/3/y")? == 12.0
+    assert at(out, "edges/0/sections/0/bendPoints/0/x")? == 52.0
+
+    let el = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.compaction.postCompaction.strategy":"EDGE_LENGTH","elk.layered.compaction.postCompaction.constraints":"SCANLINE"},"children":[{"id":"a","width":30,"height":30},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":30},{"id":"d","width":30,"height":30}],"edges":[{"id":"1","sources":["a"],"targets":["b"]},{"id":"2","sources":["b"],"targets":["c"]},{"id":"3","sources":["c"],"targets":["d"]},{"id":"4","sources":["a"],"targets":["d"]}]}"#)?)?
+    assert at(el, "width")? == 204.0
+    assert at(el, "height")? == 65.03999999999999
+    assert at(el, "children/3/x")? == 162.0
+
+    let sp = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.edgeRouting":"SPLINES","elk.layered.compaction.postCompaction.strategy":"LEFT_RIGHT_CONNECTION_LOCKING"},"children":[{"id":"a","width":30,"height":30},{"id":"b","width":30,"height":30},{"id":"c","width":30,"height":30},{"id":"d","width":30,"height":30}],"edges":[{"id":"1","sources":["a"],"targets":["b"]},{"id":"2","sources":["b"],"targets":["c"]},{"id":"3","sources":["a"],"targets":["d"]}]}"#)?)?
+    assert at(sp, "width")? == 174.0
+    assert at(sp, "children/1/x")? == 82.0
+    assert at(sp, "edges/0/sections/0/bendPoints/1/x")? == 62.0
+}
+
+test "layered compacts connected components" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"r","layoutOptions":{"elk.layered.compaction.connectedComponents":true},"children":[{"id":"a","width":30,"height":80},{"id":"b","width":30,"height":20},{"id":"c","width":30,"height":20},{"id":"d","width":40,"height":40}],"edges":[{"id":"1","sources":["a"],"targets":["b"]},{"id":"2","sources":["b"],"targets":["c"]}]}"#)?)?
+    assert at(out, "width")? == 154.0
+    assert at(out, "height")? == 164.0
+    assert at(out, "children/0/x")? == 12.0
+    assert at(out, "children/0/y")? == 72.0
+    assert at(out, "children/1/x")? == 62.0
+    assert at(out, "children/3/x")? == 12.0
+    assert at(out, "children/3/y")? == 12.0
 }

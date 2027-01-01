@@ -102,9 +102,9 @@ pub fn layout(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Erro
     // An unsplit graph keeps its offset until the export: adding it in one go with the padding rounds
     // differently than adding one after the other.
     levels[0].part = if parts.is_empty() || (split && (!levels[0].external || settings.component_order == COMPONENTS_IN_ORDER)) {
-        combine(mut a, move parts, settings, levels[0].external)
+        combine(mut a, move parts, settings, levels[0].external)?
     } else if split {
-        combine_by_side(mut a, move parts, settings)
+        combine_by_side(mut a, move parts, settings)?
     } else {
         parts[0].clone()
     }
@@ -244,6 +244,7 @@ priv fn finish(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.E
     if level.self_loops { restore_loops(mut a, level.loops, settings) }
     if !level.breaks.is_empty() { mend_breaks(mut a, mut level, settings, mut curves)? }
     if !curved && level.lateral_ports && (level.fixed_ports || settings.feedback || !settings.is_orthogonal()) { reattach_lateral_ports(mut a, mut level.part, false) }
+    if settings.compaction != COMPACT_NOT && settings.routing != elk.options.EDGE_ROUTING_POLYLINE { compact_layers(mut a, mut level.part, settings, mut curves)? }
     if level.center_labels { place_center_labels(mut a, mut level.part, settings)? }
     if curved { draw_curves(mut a, level.part, settings, move curves) }
     if level.end_labels { sort_end_labels(a, level.part, mut level.ends) }

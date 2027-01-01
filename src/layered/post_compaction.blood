@@ -1,0 +1,407 @@
+/// `HorizontalGraphCompactor`: closes gaps that layers leave, by moving nodes and the vertical parts of edges sideways.
+namespace elk.layered
+
+priv const COMPACT_NOT: u64 = 0
+priv const COMPACT_LEFT: u64 = 1
+priv const COMPACT_RIGHT: u64 = 2
+priv const COMPACT_LEFT_RIGHT: u64 = 3
+priv const COMPACT_BY_CONNECTIONS: u64 = 4
+priv const COMPACT_EDGE_LENGTH: u64 = 5
+
+/// `VerticalSegment`: a vertical line of an edge, or all lines on top of each other, or the room that a curve takes.
+pub struct Upright {
+    priv at: elk.graph.Point
+    priv size: elk.graph.Point
+    priv edges: Vec<EdgeId>
+    /// The bends, junctions and curves that move along. One that is there twice also moves twice, as in ELK.
+    priv bends: Vec<(EdgeId, u64)>
+    priv junctions: Vec<(EdgeId, u64)>
+    priv curves: Vec<u64>
+    /// The node whose northern or southern port the line starts at.
+    priv nodes: Vec<u64>
+    priv port: Option<PortId>
+    /// `ignoreSpacing`: the line ends at a node there.
+    priv touches_above: bool
+    priv touches_below: bool
+    /// The next curve of the same edge.
+    priv next: Vec<u64>
+    priv joined: Vec<u64>
+}
+
+priv fn upright_between(a: elk.graph.Point, b: elk.graph.Point, edge: EdgeId) -> Upright {
+    Upright {
+        at: elk.graph.Point { x: elk.util.java_min(a.x, b.x), y: elk.util.java_min(a.y, b.y) }
+        size: elk.graph.Point { x: (a.x - b.x).abs(), y: (a.y - b.y).abs() }
+        edges: [edge], bends: [], junctions: [], curves: [], nodes: [], port: .None, touches_above: false, touches_below: false, next: [], joined: []
+    }
+}
+
+/// The junctions of an edge at that horizontal position.
+priv fn junctions_near(a: Arena, edge: EdgeId, x: f64) -> Vec<(EdgeId, u64)> {
+    let all = a.edges[edge.i].junctions
+    [(edge, k) for k in 0..all.len() if fuzzy_order(all[k].x, x) == .Equal]
+}
+
+/// What `LGraphToCGraphTransformer` remembers about the graph.
+priv struct Shrinking {
+    priv compactor: Compactor
+    priv block_of: Vec<Option<u64>>
+    priv before: Vec<elk.graph.Point>
+    /// Comments, the nodes they are for, and how far from those they are.
+    priv comments: Vec<(NodeId, NodeId, elk.graph.Point)>
+}
+
+priv fn compact_layers(mut a: Arena, mut part: Part, settings: Settings, mut curves: Curves) fails { elk.Error } {
+    if settings.routing != elk.options.EDGE_ROUTING_ORTHOGONAL && settings.routing != elk.options.EDGE_ROUTING_SPLINES {
+        fail elk.Error.InvalidGraph("Compaction is only supported for orthogonal and spline edges.")
+    }
+    let s = Shrinking { compactor: Compactor.new(if settings.compaction_by_sweep { .EdgeAware } else { .Quadratic }, .Some(settings.clone())), block_of: Vec.filled(a.nodes.len(), .None), before: [], comments: [] }
+    s.add_nodes(a, part, settings)
+    if settings.is_orthogonal() { s.add_lines(a, part) } else { s.add_curves(a, part, curves) }
+    s.join_lines(a)
+    if s.compactor.blocks.is_empty() { return }
+    s.before = [b.at for b in s.compactor.blocks]
+    s.compactor.measure_offsets()
+    s.compactor.turn_to(if settings.compaction == COMPACT_RIGHT { .Right } else { .Left })?
+    if settings.compaction == COMPACT_EDGE_LENGTH { shorten_edges(mut s.compactor, mut a)? } else { s.compactor.push() }
+    if settings.compaction == COMPACT_LEFT_RIGHT || settings.compaction == COMPACT_BY_CONNECTIONS {
+        s.compactor.turn_to(.Right)?
+        if settings.compaction == COMPACT_LEFT_RIGHT {
+            s.compactor.release_blocks({ c, i => c.clusters[c.blocks[i].cluster].leaders != 0 })
+        } else {
+            s.compactor.release_blocks({ c, i => !c.blocks[i].held_right })
+        }
+        s.compactor.push()
+    }
+    s.compactor.turn_to(.Left)?
+    if s.compactor.blocks.any({ b => b.at.x.is_nan() || b.at.x.is_infinite() }) { fail elk.Error.InvalidGraph("Nodes and edges that block each other cannot be compacted.") }
+    s.apply(mut a, mut part, settings, mut curves)
+}
+
+/// `transformNodes`.
+pub fn Shrinking.add_nodes(mut s: Shrinking, a: Arena, part: Part, settings: Settings) {
+    for layer in part.layers {
+        for node in layer {
+            let n = a.nodes[node.i]
+            let edges = a.connected(node)
+            // ELK crashes on comments whose edges have bends. Those are like other nodes here.
+            if n.comment && !edges.is_empty() && edges.all({ e => a.edges[e.i].bends.is_empty() }) {
+                let other = a.source_node(edges[0])
+                if other == node { other = a.target_node(edges[0]) }
+                s.comments.push((node, other, elk.graph.Point { x: n.at.x - a.nodes[other.i].at.x, y: n.at.y - a.nodes[other.i].at.y }))
+                continue
+            }
+            let block = Block.new(
+                elk.graph.Point { x: n.at.x - n.margin.left, y: n.at.y - n.margin.top }
+                elk.graph.Point { x: n.size.x + n.margin.left + n.margin.right, y: n.size.y + n.margin.top + n.margin.bottom }
+            )
+            let own = settings.for_node(n)
+            block.node = .Some(node)
+            block.kind = n.kind
+            block.edge_gap = elk.util.java_max(0.0, own.edge_edge / 2.0 - 0.5)
+            block.node_gap = elk.util.java_max(0.0, own.node_node / 2.0 - 0.5)
+            if n.kind != .External {
+                let into = a.incoming(node).len()
+                let out = a.outgoing(node).len()
+                block.held_left = into < out
+                block.held_right = into > out
+            }
+            s.block_of[node.i] = .Some(s.compactor.add(move block, .None))
+        }
+    }
+}
+
+/// `collectVerticalSegmentsOrthogonal`.
+pub fn Shrinking.add_lines(mut s: Shrinking, a: Arena, part: Part) {
+    for layer in part.layers {
+        for node in layer {
+            let .Some(own) = s.block_of[node.i] else { continue }
+            let top = s.compactor.blocks[own].at.y
+            let bottom = top + s.compactor.blocks[own].size.y
+            for edge in a.outgoing(node) {
+                let bends = a.edges[edge.i].bends.clone()
+                if bends.is_empty() { continue }
+                s.add_end(a, edge, own, 0, a.edges[edge.i].source)
+                let last: Option<u64> = .None
+                for k in 1..bends.len() {
+                    if fuzzy_order(bends[k - 1].y, bends[k].y) == .Equal { continue }
+                    let line = upright_between(bends[k - 1], bends[k], edge)
+                    line.bends = [(edge, k - 1), (edge, k)]
+                    line.junctions = junctions_near(a, edge, bends[k - 1].x)
+                    if last.is_none() {
+                        line.touches_above = bends[k].y >= top
+                        line.touches_below = bends[k].y <= bottom
+                    }
+                    last = .Some(s.compactor.uprights.len())
+                    s.compactor.uprights.push(move line)
+                }
+                let .Some(line) = last else { continue }
+                let .Some(far) = s.block_of[a.target_node(edge).i] else { continue }
+                let y = bends[bends.len() - 2].y
+                let far_top = s.compactor.blocks[far].at.y
+                if y >= far_top { s.compactor.uprights[line].touches_above = true }
+                if y <= far_top + s.compactor.blocks[far].size.y { s.compactor.uprights[line].touches_below = true }
+            }
+            for edge in a.incoming(node) {
+                if !a.edges[edge.i].bends.is_empty() { s.add_end(a, edge, own, a.edges[edge.i].bends.len() - 1, a.edges[edge.i].target) }
+            }
+        }
+    }
+}
+
+/// The line between a northern or southern port and the edge's bend next to it.
+pub fn Shrinking.add_end(mut s: Shrinking, a: Arena, edge: EdgeId, own: u64, bend: u64, port: PortId) {
+    let side = a.ports[port.i].side
+    if side != .North && side != .South { return }
+    let at = a.edges[edge.i].bends[bend]
+    let top = s.compactor.blocks[own].at.y
+    let line = upright_between(at, elk.graph.Point { x: at.x, y: if side == .North { top } else { top + s.compactor.blocks[own].size.y } }, edge)
+    line.bends = [(edge, bend)]
+    line.junctions = junctions_near(a, edge, at.x)
+    line.nodes = [own]
+    line.port = .Some(port)
+    line.touches_below = side == .North
+    line.touches_above = side == .South
+    s.compactor.uprights.push(move line)
+}
+
+/// `collectVerticalSegmentsSplines`.
+pub fn Shrinking.add_curves(mut s: Shrinking, a: Arena, part: Part, curves: Curves) {
+    for start in curves.starts_in(a, part) {
+        let last: Option<u64> = .None
+        for curve in curves.along(start) {
+            let c = curves.all[curve].clone()
+            if c.straight { continue }
+            let line = upright_between(elk.graph.Point { x: c.x, y: c.box_top }, elk.graph.Point { x: c.x + c.width, y: c.box_bottom }, c.edges[0].edge)
+            line.curves = [curve]
+            let index = s.compactor.uprights.len()
+            s.compactor.uprights.push(move line)
+            if last is .Some(before) { s.compactor.uprights[before].next.push(index) }
+            last = .Some(index)
+        }
+    }
+}
+
+/// `mergeVerticalSegments`: lines that touch each other become one block.
+pub fn Shrinking.join_lines(mut s: Shrinking, a: Arena) {
+    let lines = s.compactor.uprights.clone()
+    if lines.is_empty() { return }
+    let order = elk.util.java_order(lines.len(), { i, j =>
+        let by_x = fuzzy_order(lines[i].at.x, lines[j].at.x)
+        if by_x == .Equal { elk.util.order_nan_last(lines[i].at.y, lines[j].at.y) } else { by_x }
+    })
+    let block_of = Vec.filled(lines.len(), 0u64)
+    let survivors: Vec<u64> = [order[0]]
+    for k in 1..order.len() {
+        let survivor = survivors[survivors.len() - 1]
+        let one = s.compactor.uprights[survivor].clone()
+        let next = lines[order[k]].clone()
+        let apart = fuzzy_order(one.at.y + one.size.y, next.at.y) == .Less || fuzzy_order(next.at.y + next.size.y, one.at.y) == .Less
+        if fuzzy_order(one.at.x, next.at.x) != .Equal || apart { survivors.push(order[k]) } else { s.join_line(survivor, order[k]) }
+    }
+    let inner: Vec<u64> = []
+    for k in survivors {
+        let line = s.compactor.uprights[k].clone()
+        let block = Block.new(line.at, line.size)
+        block.upright = .Some(k)
+        let sources: Set<PortId> = Set.new()
+        let targets: Set<PortId> = Set.new()
+        for edge in line.edges {
+            let _ = sources.insert(a.edges[edge.i].source)
+            let _ = targets.insert(a.edges[edge.i].target)
+        }
+        block.held_left = sources.len() < targets.len()
+        block.held_right = sources.len() > targets.len()
+        let cluster: Option<u64> = if line.nodes.is_empty() { .None } else { .Some(s.compactor.blocks[line.nodes[0]].cluster) }
+        let index = s.compactor.add(move block, cluster)
+        for other in line.joined { block_of[other] = index }
+        block_of[k] = index
+        for other in line.joined { inner.push(other) }
+        inner.push(k)
+    }
+    for k in inner { for other in s.compactor.uprights[k].next.clone() { s.compactor.given.push((block_of[k], block_of[other])) } }
+}
+
+/// `joinWith`.
+pub fn Shrinking.join_line(mut s: Shrinking, one: u64, other: u64) {
+    let line = s.compactor.uprights[one].clone()
+    let more = s.compactor.uprights[other].clone()
+    for x in more.edges { line.edges.push(x) }
+    for x in more.bends { line.bends.push(x) }
+    for x in more.junctions { line.junctions.push(x) }
+    for x in more.curves { line.curves.push(x) }
+    for x in more.nodes { line.nodes.push(x) }
+    for x in more.next { line.next.push(x) }
+    line.joined.push(other)
+    let left = elk.util.java_min(line.at.x, more.at.x)
+    let top = elk.util.java_min(line.at.y, more.at.y)
+    let right = elk.util.java_max(line.at.x + line.size.x, more.at.x + more.size.x)
+    let bottom = elk.util.java_max(line.at.y + line.size.y, more.at.y + more.size.y)
+    line.at = elk.graph.Point { x: left, y: top }
+    line.size = elk.graph.Point { x: right - left, y: bottom - top }
+    line.touches_above = line.touches_above || more.touches_above
+    line.touches_below = line.touches_below || more.touches_below
+    if line.port.is_none() { line.port = more.port }
+    s.compactor.uprights[one] = move line
+}
+
+/// `applyLayout`.
+pub fn Shrinking.apply(s: Shrinking, mut a: Arena, mut part: Part, settings: Settings, mut curves: Curves) {
+    for b in s.compactor.blocks { if b.node is .Some(node) { a.nodes[node.i].at.x = b.at.x + a.nodes[node.i].margin.left } }
+    for (comment, other, by) in s.comments { a.nodes[comment.i].at = shifted(a.nodes[other.i].at, by) }
+    for i in 0..s.compactor.blocks.len() {
+        let .Some(k) = s.compactor.blocks[i].upright else { continue }
+        let by = s.compactor.blocks[i].at.x - s.before[i].x
+        for (edge, bend) in s.compactor.uprights[k].bends { a.edges[edge.i].bends[bend].x = a.edges[edge.i].bends[bend].x + by }
+        for (edge, at) in s.compactor.uprights[k].junctions { a.edges[edge.i].junctions[at].x = a.edges[edge.i].junctions[at].x + by }
+        for curve in s.compactor.uprights[k].curves { curves.all[curve].x += by }
+    }
+    for layer in part.layers {
+        for node in layer {
+            let .Some(i) = s.block_of[node.i] else { continue }
+            let by = s.compactor.blocks[i].at.x - s.before[i].x
+            for edge in a.outgoing(node) {
+                if a.target_node(edge) != node { continue }
+                if !settings.is_orthogonal() { a.edges[edge.i].bends = [elk.graph.Point { x: p.x + by, y: p.y } for p in a.edges[edge.i].bends] }
+                for label in a.edges[edge.i].labels.clone() { a.labels[label.i].at.x = a.labels[label.i].at.x + by }
+            }
+        }
+    }
+    if !settings.is_orthogonal() {
+        for start in curves.starts_in(a, part) { s.spread_straight(mut curves, curves.along(start)) }
+    }
+    let low = elk.graph.Point { x: std.f64.INFINITY, y: std.f64.INFINITY }
+    let high = elk.graph.Point { x: std.f64.NEG_INFINITY, y: std.f64.NEG_INFINITY }
+    for b in s.compactor.blocks {
+        low = elk.graph.Point { x: elk.util.java_min(low.x, b.at.x), y: elk.util.java_min(low.y, b.at.y) }
+        high = elk.graph.Point { x: elk.util.java_max(high.x, b.at.x + b.size.x), y: elk.util.java_max(high.y, b.at.y + b.size.y) }
+    }
+    part.offset = elk.graph.Point { x: -low.x, y: -low.y }
+    part.size = elk.graph.Point { x: high.x - low.x, y: high.y - low.y }
+    for b in s.compactor.blocks {
+        let .Some(node) = b.node else { continue }
+        if b.kind != .External { continue }
+        let n = a.nodes[node.i]
+        match n.external.side {
+            .West => { a.nodes[node.i].at.x = low.x }
+            .East => { a.nodes[node.i].at.x = high.x - (n.size.x + n.margin.right) }
+            .North => { a.nodes[node.i].at.y = low.y }
+            .South => { a.nodes[node.i].at.y = high.y - (n.size.y + n.margin.bottom) }
+            .Undefined => {}
+        }
+    }
+}
+
+/// `adjustSplineControlPoints`: spreads the straight parts of a spline between the curves before and after them.
+pub fn Shrinking.spread_straight(s: Shrinking, mut curves: Curves, chain: Vec<u64>) {
+    if chain.is_empty() { return }
+    if chain.len() == 1 {
+        s.spread_between(mut curves, chain, chain[0], chain[0], 1, 0)
+        return
+    }
+    let last = chain[0]
+    let from = 1u64
+    while from < chain.len() {
+        let to = from
+        while to + 1 < chain.len() && curves.all[chain[to]].straight { to += 1 }
+        s.spread_between(mut curves, chain, last, chain[to], from, to)
+        last = chain[to]
+        from = to + 1
+    }
+}
+
+/// `adjustControlPointBetweenSegments`.
+pub fn Shrinking.spread_between(s: Shrinking, mut curves: Curves, chain: Vec<u64>, left: u64, right: u64, from: u64, to: u64) {
+    let first = from
+    let end = to
+    let start_x = curves.all[left].x + curves.all[left].width
+    let end_x = curves.all[right].x
+    if curves.all[left].straight { if curves.all[left].from_node is .Some(node) { if s.block_of[node.i] is .Some(i) {
+        start_x = s.compactor.blocks[i].at.x + s.compactor.blocks[i].size.x
+        first -= 1
+    } } }
+    if curves.all[right].straight { if curves.all[right].to_node is .Some(node) { if s.block_of[node.i] is .Some(i) {
+        end_x = s.compactor.blocks[i].at.x
+        end += 1
+    } } }
+    if end <= first { return }
+    let step = (end_x - start_x) / std.num.max(2, end - first).to_f64()
+    let x = start_x + step
+    for k in first..end {
+        curves.all[chain[k]].x = x - curves.all[chain[k]].width / 2.0
+        x += step
+    }
+}
+
+/// `NetworkSimplexCompaction`: keeps edges short instead of pushing blocks to one side.
+priv fn shorten_edges(mut c: Compactor, mut a: Arena) fails { elk.Error } {
+    let network = Simplex.new(c.clusters.len())
+    for i in c.used.clone() {
+        for j in c.blocks[i].followers.clone() {
+            let from = c.blocks[i].cluster
+            let to = c.blocks[j].cluster
+            if from == to { continue }
+            if !c.same_edge(i, j) {
+                let span = elk.util.java_max(0.0, (c.blocks[i].offset.x + c.blocks[i].size.x + c.gap(i, j) - c.blocks[j].offset.x).ceil())
+                let mixed = c.blocks[i].upright.is_some() != c.blocks[j].upright.is_some()
+                let _ = network.add_edge(from, to, if mixed { 2.0 } else { 1.0 }, span.to_i64())
+                continue
+            }
+            let apart = c.blocks[j].offset.x - c.blocks[i].offset.x
+            let span = apart.ceil()
+            let adjust = span - apart
+            let (.Some(one), .Some(other)) = (c.blocks[i].upright, c.blocks[j].upright) else { continue }
+            let changed = i
+            let port = c.uprights[one].port
+            if port.is_none() {
+                port = c.uprights[other].port
+                adjust = -adjust
+                changed = j
+            }
+            if port is .Some(p) {
+                c.blocks[changed].offset.x = c.blocks[changed].offset.x - adjust
+                a.ports[p.i].at.x = a.ports[p.i].at.x - adjust
+            }
+            let helper = network.add_node()
+            let _ = network.add_edge(helper, from, 1.0, std.num.max(0i64, span.to_i64()))
+            let _ = network.add_edge(helper, to, 1.0, std.num.max(0i64, -span.to_i64()))
+        }
+    }
+    add_edges_to_network(c, a, mut network)
+    network.add_source()
+    network.shorten(std.i64.MAX)
+    network.normalize()
+    for i in c.used.clone() { c.blocks[i].at.x = network.place_of(c.blocks[i].cluster).to_f64() + c.blocks[i].offset.x }
+}
+
+/// `addEdgeConstraints`.
+priv fn add_edges_to_network(c: Compactor, a: Arena, mut network: Simplex) {
+    let block_of: Vec<Option<u64>> = Vec.filled(a.nodes.len(), .None)
+    let lines_of: Vec<Vec<u64>> = Vec.filled(a.edges.len(), [])
+    for i in c.used {
+        if c.blocks[i].node is .Some(node) { block_of[node.i] = .Some(i) }
+        if c.blocks[i].upright is .Some(k) { for edge in c.uprights[k].edges { if !lines_of[edge.i].contains(i) { lines_of[edge.i].push(i) } } }
+    }
+    for i in c.used {
+        let .Some(node) = c.blocks[i].node else { continue }
+        let own = c.blocks[i].cluster
+        for edge in a.outgoing(node) {
+            if a.target_node(edge) == node { continue }
+            let from = a.ports[a.edges[edge.i].source.i].side
+            let to = a.ports[a.edges[edge.i].target.i].side
+            if (from == .North || from == .South) && (to == .North || to == .South) { continue }
+            let .Some(far) = block_of[a.target_node(edge).i] else { continue }
+            let _ = network.add_edge(own, c.blocks[far].cluster, 100.0, 0)
+            for line in lines_of[edge.i] {
+                let other = c.blocks[line].cluster
+                if other == own { continue }
+                if from == .West && c.blocks[line].at.x < c.blocks[i].at.x { let _ = network.add_edge(other, own, 100.0, 1) }
+            }
+            for line in lines_of[edge.i] {
+                let other = c.blocks[line].cluster
+                if other == own { continue }
+                if to == .East && c.blocks[line].at.x > c.blocks[i].at.x { let _ = network.add_edge(own, other, 100.0, 1) }
+            }
+        }
+    }
+}

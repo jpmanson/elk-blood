@@ -1,0 +1,377 @@
+/// `OneDimensionalCompactor`: pushes blocks as far to one side as their distances allow. `post_compaction` moves the
+/// nodes and vertical lines of a finished layout with it, `component_compaction` whole components.
+namespace elk.layered
+
+/// `CNode`: something rectangular that moves.
+pub struct Block {
+    priv at: elk.graph.Point
+    priv size: elk.graph.Point
+    /// Where it is relative to the first block of its cluster.
+    priv offset: elk.graph.Point
+    priv cluster: u64
+    /// `constraints`: the blocks that have to stay behind this one.
+    priv followers: Vec<u64>
+    priv start: f64
+    /// The node that it stands for, or the upright line of an edge.
+    priv node: Option<NodeId>
+    priv kind: Kind
+    priv upright: Option<u64>
+    /// Half the gaps around the node as `EdgeAwareScanlineConstraintCalculation` needs them, or that around a component.
+    priv edge_gap: f64
+    priv node_gap: f64
+    /// The sides that it is tied to when blocks are pushed back.
+    priv held_left: bool
+    priv held_right: bool
+    priv held_up: bool
+    priv held_down: bool
+    /// `reposition`: whether it moves back towards the side although nothing pushes it.
+    priv moves: bool
+}
+
+pub fn Block.new(at: elk.graph.Point, size: elk.graph.Point) -> Block {
+    Block {
+        at, size, offset: elk.graph.Point {}, cluster: 0, followers: [], start: std.f64.NEG_INFINITY, node: .None, kind: .LongEdge, upright: .None
+        edge_gap: 0.0, node_gap: 0.0, held_left: false, held_right: false, held_up: false, held_down: false, moves: true
+    }
+}
+
+pub fn Block.held(b: Block, direction: elk.options.Direction) -> bool {
+    match direction { .Left => b.held_left, .Right => b.held_right, .Up => b.held_up, .Down => b.held_down, .Undefined => false }
+}
+
+/// `CGroup`: blocks that move together.
+pub struct Cluster {
+    priv blocks: Vec<u64>
+    priv master: Option<u64>
+    /// The first of its blocks, which gives the cluster its position.
+    priv reference: u64
+    priv start: f64
+    /// How many blocks it has to stay behind, and how many of those are not placed yet.
+    priv leaders: i64
+    priv waiting: i64
+    /// `deltaNormalized`: how far it has moved, to the right or down if positive.
+    priv moved: f64
+    priv moves: bool
+}
+
+pub fn Cluster.new(blocks: Vec<u64>, master: Option<u64>) -> Cluster {
+    Cluster { blocks: blocks.clone(), master, reference: 0, start: std.f64.NEG_INFINITY, leaders: 0, waiting: 0, moved: 0.0, moves: true }
+}
+
+/// `IConstraintCalculationAlgorithm`: how to find out which blocks are in each other's way.
+@derive(Copy, Eq) pub enum Overlaps { Scanline, EdgeAware, Quadratic }
+
+pub struct Compactor {
+    priv blocks: Vec<Block>
+    priv clusters: Vec<Cluster>
+    /// Those that take part at the moment, in the order ELK has them.
+    priv used: Vec<u64>
+    priv used_clusters: Vec<u64>
+    priv direction: elk.options.Direction
+    priv overlaps: Overlaps
+    priv uprights: Vec<Upright>
+    /// `predefinedHorizontalConstraints`.
+    priv given: Vec<(u64, u64)>
+    /// The gaps between nodes and edges. Components only have their own.
+    priv settings: Option<Settings>
+}
+
+pub fn Compactor.new(overlaps: Overlaps, settings: Option<Settings>) -> Compactor {
+    Compactor { blocks: [], clusters: [], used: [], used_clusters: [], direction: .Undefined, overlaps, uprights: [], given: [], settings: settings.clone() }
+}
+
+/// Adds the block to a cluster, or to one of its own.
+pub fn Compactor.add(mut c: Compactor, move block: Block, cluster: Option<u64>) -> u64 {
+    let index = c.blocks.len()
+    c.blocks.push(move block)
+    c.used.push(index)
+    if cluster is .Some(given) {
+        c.clusters[given].blocks.push(index)
+        c.blocks[index].cluster = given
+    } else {
+        c.clusters.push(Cluster.new([index], .Some(index)))
+        c.used_clusters.push(c.clusters.len() - 1)
+        c.blocks[index].cluster = c.clusters.len() - 1
+    }
+    index
+}
+
+/// `isVerticalSegmentsOfSameEdge`.
+pub fn Compactor.same_edge(c: Compactor, i: u64, j: u64) -> bool {
+    let .Some(one) = c.blocks[i].upright else { return false }
+    let .Some(other) = c.blocks[j].upright else { return false }
+    c.uprights[one].edges.any({ e => c.uprights[other].edges.contains(e) })
+}
+
+/// The gap between two blocks along the way they are pushed.
+pub fn Compactor.gap(c: Compactor, i: u64, j: u64) -> f64 {
+    let .Some(settings) = c.settings else { return elk.util.java_min(c.blocks[i].node_gap, c.blocks[j].node_gap) }
+    if c.same_edge(i, j) || c.blocks[i].kind == .External || c.blocks[j].kind == .External { return 0.0 }
+    settings.gap_between_layers(c.blocks[i].kind, c.blocks[j].kind)
+}
+
+/// `calculateGroupOffsets`.
+pub fn Compactor.measure_offsets(mut c: Compactor) {
+    for k in c.used_clusters.clone() {
+        let members = c.clusters[k].blocks.clone()
+        if members.is_empty() { continue }
+        let first = members[0]
+        for i in members { if c.blocks[i].at.x < c.blocks[first].at.x { first = i } }
+        c.clusters[k].reference = first
+        let origin = c.blocks[first].at
+        for i in members { c.blocks[i].offset = elk.graph.Point { x: c.blocks[i].at.x - origin.x, y: c.blocks[i].at.y - origin.y } }
+    }
+}
+
+pub fn Compactor.mirror(mut c: Compactor) {
+    for i in c.used.clone() { c.blocks[i].at.x = -c.blocks[i].at.x - c.blocks[i].size.x }
+    c.measure_offsets()
+}
+
+pub fn Compactor.transpose(mut c: Compactor) {
+    for i in c.used.clone() {
+        c.blocks[i].at = swapped(c.blocks[i].at)
+        c.blocks[i].size = swapped(c.blocks[i].size)
+    }
+    c.measure_offsets()
+}
+
+/// `changeDirection`: turns the blocks so that they are always pushed to the left.
+pub fn Compactor.turn_to(mut c: Compactor, direction: elk.options.Direction) fails { elk.Error } {
+    let old = c.direction
+    if old == direction { return }
+    c.direction = direction
+    let was_vertical = is_vertical(old)
+    if was_vertical == is_vertical(direction) && old != .Undefined {
+        c.mirror()
+        c.reverse_followers()
+        return
+    }
+    if old == .Right || old == .Down { c.mirror() }
+    if was_vertical != is_vertical(direction) { c.transpose() }
+    if direction == .Right || direction == .Down { c.mirror() }
+    c.find_followers()?
+}
+
+/// `calculateConstraints`.
+pub fn Compactor.find_followers(mut c: Compactor) fails { elk.Error } {
+    for i in c.used.clone() { c.blocks[i].followers = [] }
+    if !is_vertical(c.direction) {
+        for (i, j) in c.given.clone() { if c.direction == .Left { c.blocks[i].followers.push(j) } else { c.blocks[j].followers.push(i) } }
+    }
+    match c.overlaps {
+        .Scanline => c.sweep(c.used.clone())?
+        .EdgeAware => c.sweep_with_gaps()?
+        .Quadratic => c.compare_all()
+    }
+    c.count_leaders()
+}
+
+pub fn Compactor.count_leaders(mut c: Compactor) {
+    for k in c.used_clusters.clone() { c.clusters[k].leaders = 0 }
+    for k in c.used_clusters.clone() {
+        for i in c.clusters[k].blocks.clone() {
+            for j in c.blocks[i].followers.clone() {
+                let other = c.blocks[j].cluster
+                if other != k { c.clusters[other].leaders += 1 }
+            }
+        }
+    }
+}
+
+pub fn Compactor.reverse_followers(mut c: Compactor) {
+    let turned: Vec<Vec<u64>> = Vec.filled(c.blocks.len(), [])
+    for i in c.used { for j in c.blocks[i].followers { turned[j].push(i) } }
+    for i in c.used.clone() { c.blocks[i].followers = turned[i].clone() }
+    c.count_leaders()
+}
+
+/// `QuadraticConstraintCalculation`.
+pub fn Compactor.compare_all(mut c: Compactor) {
+    for i in c.used.clone() { c.blocks[i].followers = [] }
+    let .Some(settings) = c.settings.clone() else { return }
+    for i in c.used.clone() {
+        for j in c.used.clone() {
+            if c.blocks[i].cluster == c.blocks[j].cluster { continue }
+            let one = c.blocks[i].clone()
+            let other = c.blocks[j].clone()
+            if !(other.at.x > one.at.x || (one.at.x == other.at.x && one.size.x < other.size.x)) { continue }
+            let gap = if c.same_edge(i, j) { 1.0 } else { settings.kind_gap(one.kind, other.kind) }
+            if fuzzy_order(other.at.y + other.size.y + gap, one.at.y) == .Greater && fuzzy_order(other.at.y, one.at.y + one.size.y + gap) == .Less {
+                c.blocks[i].followers.push(j)
+            }
+        }
+    }
+}
+
+/// `CompareFuzzy`.
+priv fn fuzzy_order(a: f64, b: f64) -> std.Ordering {
+    if (a - b).abs() <= 0.0001 { return .Equal }
+    elk.util.order_nan_last(a, b)
+}
+
+/// One end of a block in `sweep`.
+@derive(Copy) priv struct BlockEnd { priv block: u64, priv low: bool, priv y: f64 }
+
+/// `ScanlineConstraintCalculator`: goes from top to bottom, and ties blocks that are next to each other.
+pub fn Compactor.sweep(mut c: Compactor, among: Vec<u64>) fails { elk.Error } {
+    let ends: Vec<BlockEnd> = []
+    for i in among {
+        ends.push(BlockEnd { block: i, low: true, y: c.blocks[i].at.y })
+        ends.push(BlockEnd { block: i, low: false, y: c.blocks[i].at.y + c.blocks[i].size.y })
+    }
+    let end_order = elk.util.java_order(ends.len(), { i, j =>
+        let order = elk.util.java_compare(ends[i].y, ends[j].y)
+        if order == .Equal { ends[i].low.cmp(ends[j].low) } else { order }
+    })
+    let sorted_ends = [ends[i] for i in end_order]
+    let middle = [b.at.x + b.size.x / 2.0 for b in c.blocks]
+    // The blocks at the current height from left to right, and the one that was to the left of each.
+    let open: Vec<u64> = []
+    let left_of: Vec<Option<u64>> = Vec.filled(c.blocks.len(), .None)
+    for end in sorted_ends {
+        let i = end.block
+        let low = 0u64
+        let high = open.len()
+        while low < high {
+            let half = (low + high) / 2
+            if elk.util.java_compare(middle[open[half]], middle[i]) == .Less { low = half + 1 } else { high = half }
+        }
+        let found = low < open.len() && elk.util.java_compare(middle[open[low]], middle[i]) == .Equal
+        let left: Option<u64> = if low > 0 { .Some(open[low - 1]) } else { .None }
+        let after = if found { low + 1 } else { low }
+        let right: Option<u64> = if after < open.len() { .Some(open[after]) } else { .None }
+        if end.low {
+            if found && c.settings.is_some() { fail elk.Error.InvalidGraph("Nodes or edges on top of each other cannot be compacted.") }
+            if !found {
+                open.push(i)
+                for k in low + 1..open.len() { open.swap(low, k) }
+            }
+            left_of[i] = left
+            if right is .Some(j) { left_of[j] = .Some(i) }
+            continue
+        }
+        if left is .Some(j) { if left_of[i] == left && c.blocks[j].cluster != c.blocks[i].cluster { c.blocks[j].followers.push(i) } }
+        if right is .Some(j) { if left_of[j] == .Some(i) && c.blocks[j].cluster != c.blocks[i].cluster { c.blocks[i].followers.push(j) } }
+        if found { let _ = open.try_remove(low) }
+    }
+}
+
+/// `EdgeAwareScanlineConstraintCalculation`: sweeps several times with room added around the blocks.
+pub fn Compactor.sweep_with_gaps(mut c: Compactor) fails { elk.Error } {
+    let .Some(settings) = c.settings.clone() else { return }
+    let lines = [i for i in c.used if c.blocks[i].upright.is_some()]
+    let nodes = [i for i in c.used if c.blocks[i].upright.is_none()]
+    let line_gap = elk.util.java_max(0.0, settings.edge_edge / 2.0 - 0.5)
+    let least = std.f64.INFINITY
+    for i in c.used {
+        if c.blocks[i].kind == .External { continue }
+        least = elk.util.java_min(least, if c.blocks[i].upright.is_some() { line_gap } else { c.blocks[i].node_gap })
+    }
+    // Java has nothing to stop an infinite gap if there are only outer ports.
+    if least == std.f64.INFINITY { least = 0.0 }
+    if !settings.is_orthogonal() {
+        c.sweep(lines)?
+        for i in nodes { c.widen(i, least) }
+        c.sweep(c.used.clone())?
+        for i in nodes { c.widen(i, -least) }
+        return
+    }
+    for i in lines { c.widen(i, line_gap) }
+    c.sweep(lines)?
+    for i in lines { c.widen(i, -line_gap) }
+    for i in nodes { c.widen(i, c.blocks[i].edge_gap) }
+    c.sweep(nodes)?
+    for i in nodes { c.widen(i, -c.blocks[i].edge_gap) }
+    for k in c.used_clusters.clone() { c.widen_cluster(k, least) }
+    c.sweep(c.used.clone())?
+    for k in c.used_clusters.clone() { c.widen_cluster(k, -least) }
+}
+
+/// Keeps rounding away from lines that only touch.
+priv const LINE_TOLERANCE: f64 = 0.01
+
+/// `alterHitbox`. A negative gap does not quite undo what the same positive one did.
+pub fn Compactor.widen(mut c: Compactor, i: u64, gap: f64) {
+    if c.blocks[i].upright is .Some(k) {
+        let by = gap + LINE_TOLERANCE
+        if !c.uprights[k].touches_above {
+            c.blocks[i].at.y = c.blocks[i].at.y - by
+            c.blocks[i].size.y = c.blocks[i].size.y + by
+        } else if !c.uprights[k].touches_below {
+            c.blocks[i].size.y = c.blocks[i].size.y + by
+        }
+    } else {
+        c.blocks[i].at.y = c.blocks[i].at.y - gap
+        c.blocks[i].size.y = c.blocks[i].size.y + 2.0 * gap
+    }
+}
+
+/// `alterGroupedHitboxOrthogonal`: lines that end at a node make room for it.
+pub fn Compactor.widen_cluster(mut c: Compactor, cluster: u64, gap: f64) {
+    let members = c.clusters[cluster].blocks.clone()
+    let master = c.clusters[cluster].master ?? members[0]
+    c.widen(master, gap)
+    let by = gap + LINE_TOLERANCE
+    for i in members {
+        if i == master { continue }
+        let .Some(k) = c.blocks[i].upright else { continue }
+        if c.uprights[k].touches_above {
+            c.blocks[i].at.y = c.blocks[i].at.y + by
+            c.blocks[i].size.y = c.blocks[i].size.y - by
+        } else if c.uprights[k].touches_below {
+            c.blocks[i].size.y = c.blocks[i].size.y - by
+        }
+    }
+}
+
+/// Settles which blocks move back although nothing pushes them.
+pub fn Compactor.release_blocks(mut c: Compactor, moves: (Compactor, u64) -> bool) {
+    let free = [moves(c, i) for i in c.used]
+    for k in c.used_clusters.clone() { c.clusters[k].moves = true }
+    for n in 0..free.len() {
+        let i = c.used[n]
+        c.blocks[i].moves = free[n]
+        if !free[n] { c.clusters[c.blocks[i].cluster].moves = false }
+    }
+}
+
+/// `LongestPathCompaction`.
+pub fn Compactor.push(mut c: Compactor) {
+    let first = std.f64.INFINITY
+    for i in c.used {
+        c.blocks[i].start = std.f64.NEG_INFINITY
+        first = elk.util.java_min(first, c.blocks[c.clusters[c.blocks[i].cluster].reference].at.x + c.blocks[i].offset.x)
+    }
+    let ready: Vec<u64> = []
+    for k in c.used_clusters.clone() {
+        c.clusters[k].start = first
+        c.clusters[k].waiting = c.clusters[k].leaders
+        if c.clusters[k].waiting == 0 { ready.push(k) }
+    }
+    let next = 0u64
+    while next < ready.len() {
+        let k = ready[next]
+        next += 1
+        let members = c.clusters[k].blocks.clone()
+        for i in members {
+            let wanted = c.clusters[k].start + c.blocks[i].offset.x
+            c.blocks[i].start = if c.clusters[k].moves || c.blocks[i].at.x < wanted { wanted } else { c.blocks[i].at.x }
+        }
+        let reference = c.clusters[k].reference
+        let by = c.blocks[reference].at.x - c.blocks[reference].start
+        c.clusters[k].moved += if c.direction == .Right || c.direction == .Down { by } else { -by }
+        for i in members {
+            for j in c.blocks[i].followers.clone() {
+                let other = c.blocks[j].cluster
+                if other == k { continue }
+                let start = elk.util.java_max(c.clusters[other].start, c.blocks[i].start + c.blocks[i].size.x + c.gap(i, j) - c.blocks[j].offset.x)
+                if !c.blocks[j].moves { start = elk.util.java_max(start, c.blocks[j].at.x - c.blocks[j].offset.x) }
+                c.clusters[other].start = start
+                c.clusters[other].waiting -= 1
+                if c.clusters[other].waiting == 0 { ready.push(other) }
+            }
+        }
+    }
+    for i in c.used.clone() { c.blocks[i].at.x = c.blocks[i].start }
+}

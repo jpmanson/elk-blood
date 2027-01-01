@@ -65,6 +65,30 @@ pub fn Simplex.add_edge(mut s: Simplex, source: u64, target: u64, weight: f64, s
     edge
 }
 
+/// `addArtificialSourceNode`: gives the network one node that all others depend on.
+pub fn Simplex.add_source(mut s: Simplex) {
+    let sources = [n for n in s.order if s.nodes[n].incoming.is_empty()]
+    if sources.len() < 2 { return }
+    let first = s.add_node()
+    for node in sources { let _ = s.add_edge(first, node, 0.0, 1) }
+}
+
+/// Whether some nodes wait for each other.
+pub fn Simplex.is_cyclic(s: Simplex) -> bool {
+    let waiting = [node.incoming.len() for node in s.nodes]
+    let ready = [n for n in s.order if waiting[n] == 0]
+    let next = 0u64
+    while next < ready.len() {
+        for edge in s.nodes[ready[next]].outgoing {
+            let target = s.edges[edge].target
+            waiting[target] -= 1
+            if waiting[target] == 0 { ready.push(target) }
+        }
+        next += 1
+    }
+    ready.len() < s.nodes.len()
+}
+
 priv fn drop_edge(mut edges: Vec<u64>, edge: u64) {
     if edges.find_index({ e => e == edge }) is .Some(k) { let _ = edges.try_remove(k) }
 }

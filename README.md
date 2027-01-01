@@ -20,7 +20,8 @@ Lee y escribe el mismo JSON que `elkjs`.
 | `layered`: cortar en filas los grafos largos (`wrapping`), repartir capas (`layerUnzipping`) e hipernodos (`hypernode`) | hecho |
 | `layered`: ids de capa y posición, y `interactiveLayout` | se aceptan sin efecto, igual que en `elkjs` |
 | `layered`: comentarios (`commentBox`), alineación (`alignment`, `contentAlignment`), `directionCongruency`, puertos que cambian de lado, `portSortingStrategy` y espacios propios de un nodo (`spacing.individual`, `individualSpacings`, `spacing.baseValue`, `portsSurrounding`) | hecho |
-| `layered`: `compaction`, `insideSelfLoops` y opciones `topdown` | pendiente: devuelven `Error.Unsupported` |
+| `layered`: compactación tras el trazado (`postCompaction`) y de componentes conexas (`compaction.connectedComponents`) | hecho |
+| `layered`: `insideSelfLoops` y opciones `topdown` | pendiente: devuelven `Error.Unsupported` |
 | Resto de algoritmos | pendiente: devuelven `Error.Unsupported` |
 
 ## Uso
@@ -57,7 +58,8 @@ capas, y `STRATEGIES=order`, las que dependen del orden de los nodos o de sus po
 capa. `ROUTING=polyline` y `ROUTING=splines` trazan así la mayoría de las aristas. `EXTRAS=1` añade `mergeEdges`,
 `feedbackEdges`, particiones, `nodePromotion` y `highDegreeNodes`. `ORDERING=1` elige otras formas de reducir los cruces
 y de seguir el orden de entrada. `SHAPING=1` corta grafos en filas, reparte capas y añade hipernodos.
-`DETAILS=1` añade comentarios, alineaciones, rotación y espacios propios de los nodos. Las opciones se pueden combinar, salvo los
+`DETAILS=1` añade comentarios, alineaciones, rotación y espacios propios de los nodos. `COMPACTION=1` activa la
+compactación tras el trazado y de componentes conexas. Las opciones se pueden combinar, salvo los
 valores de una misma.
 
 `TOLERANCE=0` exige igualdad exacta; `REASONS=1` muestra los errores en que coinciden ambos.
@@ -113,6 +115,11 @@ valores de una misma.
   del sur. Este port lo conserva.
 - **`directionCongruency`:** `elkjs` aplica cada modo con el nombre del otro. Este port hace lo mismo.
 - **`validify.strategy: LOOK_BACK`:** en Java, una resta desborda y se pierde el corte. Este port hace lo mismo que `elkjs`.
+- **Compactación (`postCompaction` y `connectedComponents`):** si las restricciones forman un ciclo, `elkjs` devuelve
+  `null` (`Infinity` o `NaN`) en las coordenadas; este port devuelve `Error.InvalidGraph`. Con `SCANLINE` en grafos
+  anidados que solo tienen puertos exteriores, `elkjs` calcula un espacio infinito y devuelve `NaN`, mientras que este
+  port usa `0`. Con `connectedComponents` y aristas hacia puertos exteriores con varios tramos, `elkjs` falla con
+  `returnVal is not defined` (variable sin declarar en el código generado por GWT), y este port calcula el layout.
 
 ## Diseño
 
@@ -124,7 +131,7 @@ ciclos (`cycles`), capas (`layering`, y `layerers`, `model_order` e `interactive
 `placement`, `linear_segments` y `simplex_placement`) y trazado (`routing`, `segments` y `splitting` para
 aristas ortogonales; `polyline` y `splines` para las demás). `partitions`,
 `promotion` y `high_degree` cambian las capas antes o después de calcularlas. `cuts` y `wrapping` cortan el
-grafo en filas, `unzipping` reparte los nodos de una capa entre varias, `hypernodes` mueve los hipernodos y `comments` aparta los comentarios y los vuelve a poner junto a su nodo. `network_simplex` sirve
+grafo en filas, `unzipping` reparte los nodos de una capa entre varias, `hypernodes` mueve los hipernodos, `comments` aparta los comentarios y los vuelve a poner junto a su nodo, y `compactor`, `post_compaction` y `component_compaction` cierran huecos entre capas y entre componentes. `network_simplex` sirve
 tanto para las capas como para las posiciones.
 Los puertos se tratan en `ports`, `constraints` y `lateral` (los del norte y del sur); las etiquetas de aristas, en
 `labels`; los self loops, en `loops`. Los puertos del propio grafo se representan con nodos auxiliares (`external`, `layer_rules`);

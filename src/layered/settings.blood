@@ -50,6 +50,9 @@ priv const DAMPENING: str = "org.eclipse.elk.layered.nodePlacement.linearSegment
 priv const NODE_FLEXIBILITY: str = "org.eclipse.elk.layered.nodePlacement.networkSimplex.nodeFlexibility"
 priv const DEFAULT_FLEXIBILITY: str = "org.eclipse.elk.layered.nodePlacement.networkSimplex.nodeFlexibility.default"
 priv const PLACEMENT_AGAIN: str = "org.eclipse.elk.layered.nodePlacement.networkSimplex.nodeFlexibility.recomputeNodePlacement"
+priv const COMPACTION: str = "org.eclipse.elk.layered.compaction.postCompaction.strategy"
+priv const COMPACTION_OVERLAPS: str = "org.eclipse.elk.layered.compaction.postCompaction.constraints"
+priv const COMPACT_COMPONENTS: str = "org.eclipse.elk.layered.compaction.connectedComponents"
 priv const MERGE_EDGES: str = "org.eclipse.elk.layered.mergeEdges"
 priv const FEEDBACK_EDGES: str = "org.eclipse.elk.layered.feedbackEdges"
 priv const PARTITIONING: str = "org.eclipse.elk.partitioning.activate"
@@ -83,12 +86,13 @@ priv const LAYERED_ASPECT_RATIO: f64 = 1.600_000_023_841_858
 priv const NEUTRAL: str = """
 org.eclipse.elk.insideSelfLoops.activate false
 org.eclipse.elk.interactive false
-org.eclipse.elk.layered.compaction.connectedComponents false
-org.eclipse.elk.layered.compaction.postCompaction.strategy NONE
 """
 
 /// Options that this port follows, or that have no effect in ELK either: the last eight are for tools around it.
 priv const HANDLED: str = """
+org.eclipse.elk.layered.compaction.connectedComponents
+org.eclipse.elk.layered.compaction.postCompaction.strategy
+org.eclipse.elk.layered.compaction.postCompaction.constraints
 org.eclipse.elk.layered.wrapping.strategy
 org.eclipse.elk.layered.wrapping.additionalEdgeSpacing
 org.eclipse.elk.layered.wrapping.correctionFactor
@@ -284,6 +288,10 @@ pub struct Settings {
     priv edge_edge: f64
     /// The same before it is raised to what routing needs.
     priv edge_edge_as_given: f64
+    /// How to close gaps after the routing, and whether to look for them by sweeping over the graph.
+    priv compaction: u64
+    priv compaction_by_sweep: bool
+    priv compact_components: bool
     priv node_node_between: f64
     priv edge_node_between: f64
     priv edge_edge_between: f64
@@ -422,6 +430,8 @@ priv fn read_settings(props: elk.options.Props, owner: str) -> Settings fails { 
         edge_node: props.double(SPACING_EDGE_NODE, 10.0)
         edge_edge_as_given: props.double(SPACING_EDGE_EDGE, 10.0)
         edge_edge: elk.util.java_max(2.0, props.double(SPACING_EDGE_EDGE, 10.0))
+        compaction: props.ordinal(COMPACTION), compaction_by_sweep: !props.has(COMPACTION_OVERLAPS) || props.ordinal(COMPACTION_OVERLAPS) == 1
+        compact_components: props.flag(COMPACT_COMPONENTS)
         node_node_between: props.double(NODE_NODE_BETWEEN, 20.0)
         edge_node_between: props.double(EDGE_NODE_BETWEEN, 10.0)
         edge_edge_between: props.double(EDGE_EDGE_BETWEEN, 10.0)
@@ -523,6 +533,16 @@ pub fn Settings.kind_gap(s: Settings, a: Kind, b: Kind) -> f64 {
         (.Label, .Label) => s.edge_edge
         (.Normal | .Label, _) | (_, .Normal | .Label) | (.BreakingPoint, .LongEdge) | (.LongEdge, .BreakingPoint) => s.edge_node
         _ => s.edge_edge
+    }
+}
+
+/// `Spacings.getHorizontalSpacing`.
+pub fn Settings.gap_between_layers(s: Settings, a: Kind, b: Kind) -> f64 {
+    match (a, b) {
+        (.Label, .Label) => s.edge_edge
+        (.Normal | .Label, .Normal | .Label) => s.node_node_between
+        (.Normal | .Label, _) | (_, .Normal | .Label) => s.edge_node_between
+        _ => s.edge_edge_between
     }
 }
 

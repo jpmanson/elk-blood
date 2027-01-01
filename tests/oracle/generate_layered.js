@@ -14,6 +14,7 @@
 // ORDERING=1 adds options for the order of nodes and ports within layers, many of which follow the order of the input.
 // SHAPING=1 adds options that split layers or cut the graph into rows, and nodes that only join edges.
 // DETAILS=1 adds comments, gaps of a node's own, and the options that align, rotate or sort.
+// COMPACTION=1 closes gaps after the routing.
 // DENSE=1 prints equally sized, densely connected rows of nodes instead. Their edges often need split segments.
 const count = +(process.argv[2] ?? 1000);
 let state = +(process.argv[3] ?? 1);
@@ -46,6 +47,7 @@ const routing = process.env.ROUTING;
 const withExtras = !!process.env.EXTRAS;
 const withOrdering = !!process.env.ORDERING;
 const withShaping = !!process.env.SHAPING;
+const withCompaction = !!process.env.COMPACTION;
 const withDetails = !!process.env.DETAILS;
 const withLoops = !!process.env.LOOPS;
 const withEdgeLabels = !!process.env.EDGE_LABELS;
@@ -159,6 +161,13 @@ function options() {
   if (withExtras) extraOptions(o);
   if (withShaping) shapingOptions(o);
   if (withDetails) detailOptions(o);
+  if (withCompaction) {
+    if (chance(0.8)) {
+      o['elk.layered.compaction.postCompaction.strategy'] = pick(['LEFT', 'RIGHT', 'LEFT_RIGHT_CONSTRAINT_LOCKING', 'LEFT_RIGHT_CONNECTION_LOCKING', 'EDGE_LENGTH', 'EDGE_LENGTH']);
+      if (chance(0.4)) o['elk.layered.compaction.postCompaction.constraints'] = pick(['QUADRATIC', 'SCANLINE']);
+    }
+    if (chance(0.5)) o['elk.layered.compaction.connectedComponents'] = true;
+  }
   if (withStrategies) {
     delete o['elk.nodeSize.fixedGraphSize'];
     if (byOrder) return orderOptions(o);

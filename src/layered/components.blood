@@ -26,7 +26,7 @@ priv fn connected_components(a: Arena, nodes: Vec<NodeId>) -> Vec<Vec<NodeId>> {
 
 /// `SimpleRowGraphPlacer`: one graph out of all the parts.
 /// With `by_side` it is a `ModelOrderRowGraphPlacer`, which starts rows and leaves room for the edges to outer ports.
-priv fn combine(mut a: Arena, move parts: Vec<Part>, settings: Settings, by_side: bool) -> Part {
+priv fn combine(mut a: Arena, move parts: Vec<Part>, settings: Settings, by_side: bool) -> Part fails { elk.Error } {
     let whole = Part.new([])
     if parts.is_empty() { return whole }
     if parts.len() == 1 {
@@ -47,9 +47,12 @@ priv fn combine(mut a: Arena, move parts: Vec<Part>, settings: Settings, by_side
     }
     row_width = elk.util.java_max(row_width, area.sqrt() * settings.aspect)
     if settings.component_order == COMPONENTS_BY_SIZE {
-        ranks.sort_by({ r, s =>
+        let order = elk.util.java_order(ranks.len(), { i, j =>
+            let r = ranks[i]
+            let s = ranks[j]
             if r.priority != s.priority { s.priority.cmp(r.priority) } else { elk.util.order_nan_last(r.area, s.area) }
         })
+        ranks = [ranks[i] for i in order]
     }
 
     let at = elk.graph.Point {}
@@ -67,7 +70,9 @@ priv fn combine(mut a: Arena, move parts: Vec<Part>, settings: Settings, by_side
             highest = 0.0
         }
         if north { at.x = broadest + settings.components }
-        move_part(mut a, parts[rank.index], shifted(at, parts[rank.index].offset), mut whole)
+        let by = shifted(at, parts[rank.index].offset)
+        transform(mut a, parts[rank.index], { p, _ => shifted(p, by) })
+        parts[rank.index].offset = elk.graph.Point {}
         broadest = elk.util.java_max(broadest, at.x + size.x)
         if sides & 4 != 0 { start = elk.util.java_max(start, at.x + size.x + settings.components) }
         highest = elk.util.java_max(highest, size.y)
@@ -75,6 +80,13 @@ priv fn combine(mut a: Arena, move parts: Vec<Part>, settings: Settings, by_side
         before = sides
     }
     whole.size = elk.graph.Point { x: broadest, y: at.y + highest }
+    if settings.compact_components {
+        let ordered_parts = [parts[r.index].clone() for r in ranks]
+        let (extra, size) = compact_components(mut a, ordered_parts, settings.components)?
+        for k in 0..parts.len() { parts[k].offset = extra }
+        whole.size = size
+    }
+    for rank in ranks { move_part(mut a, parts[rank.index], parts[rank.index].offset, mut whole) }
     whole
 }
 
@@ -163,7 +175,7 @@ priv fn sides_of(a: Arena, part: Part) -> u64 {
 /// `ComponentGroupGraphPlacer`: puts components next to the sides of the graph that they have ports on. Those
 /// that would be in each other's way go to different groups, which are placed diagonally. If components keep the order of
 /// the input, `ComponentGroupModelOrderGraphPlacer` fills one group after the other instead.
-priv fn combine_by_side(mut a: Arena, move parts: Vec<Part>, settings: Settings) -> Part {
+priv fn combine_by_side(mut a: Arena, move parts: Vec<Part>, settings: Settings) -> Part fails { elk.Error } {
     let whole = Part.new([])
     let sides = [part.sides for part in parts]
     let groups: Vec<Vec<u64>> = []
@@ -248,6 +260,16 @@ priv fn combine_by_side(mut a: Arena, move parts: Vec<Part>, settings: Settings)
     }
     if ordered { at = most }
     whole.size = elk.graph.Point { x: at.x - settings.components, y: at.y - settings.components }
+    if settings.compact_components && settings.routing == elk.options.EDGE_ROUTING_ORTHOGONAL {
+        for k in 0..parts.len() {
+            let off = parts[k].offset
+            transform(mut a, parts[k], { p, _ => shifted(p, off) })
+            parts[k].offset = elk.graph.Point {}
+        }
+        let (extra, size) = compact_components(mut a, parts, settings.components)?
+        for k in 0..parts.len() { parts[k].offset = extra }
+        whole.size = size
+    }
     for group in groups { for k in group { move_part(mut a, parts[k], parts[k].offset, mut whole) } }
     whole
 }

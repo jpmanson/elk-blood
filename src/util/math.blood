@@ -17,6 +17,14 @@ pub fn order_nan_last(a: f64, b: f64) -> std.Ordering {
     if a < b { .Less } else if a > b { .Greater } else { (a != a).cmp(b != b) }
 }
 
+/// Exact `Double.compare`, distinguishing `-0.0` from `+0.0`. NaN comes last.
+pub fn java_compare(a: f64, b: f64) -> std.Ordering {
+    if a < b { .Less }
+    else if a > b { .Greater }
+    else if a == b { if a == 0.0 { order(1.0 / a, 1.0 / b) } else { .Equal } }
+    else { (a != a).cmp(b != b) }
+}
+
 /// The order in which `List.sort` leaves this many elements in elkjs, given by their indices. That matters if the
 /// comparison contradicts itself.
 pub fn java_order(count: u64, compare: (u64, u64) -> std.Ordering) -> Vec<u64> {

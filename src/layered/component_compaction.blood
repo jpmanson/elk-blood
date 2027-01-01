@@ -1,0 +1,611 @@
+/// `ComponentsCompactor`, `RectilinearConvexHull` and `OneDimensionalComponentsCompaction`:
+/// packs connected components closer together using their rectilinear convex hulls.
+namespace elk.layered
+
+/// Quadrants of a rectilinear convex hull, in ELK's enum order (`Q1, Q4, Q2, Q3`).
+priv const Q1: u64 = 0
+priv const Q4: u64 = 1
+priv const Q2: u64 = 2
+priv const Q3: u64 = 3
+
+@derive(Copy) priv struct HullPoint { priv x: f64, priv y: f64, priv q: u64, priv convex: bool }
+
+priv fn is_left_q(q: u64) -> bool { q == Q1 || q == Q4 }
+priv fn is_upper_q(q: u64) -> bool { q == Q1 || q == Q2 }
+
+/// `RectilinearConvexHull.of` and `splitIntoRectangles`.
+priv fn rectilinear_hull(points: Vec<elk.graph.Point>) -> Vec<elk.graph.Rect> {
+    if points.is_empty() { return [] }
+    let x_min1 = std.f64.INFINITY
+    let x_min2 = std.f64.INFINITY
+    for p in points {
+        if p.x <= x_min1 {
+            x_min2 = x_min1
+            x_min1 = p.x
+        }
+    }
+    if x_min2 == std.f64.INFINITY { x_min2 = x_min1 }
+
+    let q1 = hull_quadrant(points, Q1, true, false)
+    let q4 = hull_quadrant(points, Q4, true, true)
+    let q2 = hull_quadrant(points, Q2, false, false)
+    let q3 = hull_quadrant(points, Q3, false, true)
+    let hull: Vec<HullPoint> = []
+    for p in q1 { hull.push(p) }
+    for k in 0..q2.len() { hull.push(q2[q2.len() - 1 - k]) }
+    for p in q3 { hull.push(p) }
+    for k in 0..q4.len() { hull.push(q4[q4.len() - 1 - k]) }
+
+    let hull_order = elk.util.java_order(hull.len(), { i, j =>
+        let a = hull[i]
+        let b = hull[j]
+        if a.x != b.x {
+            elk.util.order_nan_last(a.x, b.x)
+        } else {
+            if a.q == b.q || is_left_q(a.q) == is_left_q(b.q) {
+                let left = is_left_q(a.q)
+                if a.convex && !b.convex { return if left { .Greater } else { .Less } }
+                if !a.convex && b.convex { return if left { .Less } else { .Greater } }
+            }
+            a.q.cmp(b.q)
+        }
+    })
+    let sorted_hull = [hull[i] for i in hull_order]
+
+    let rects: Vec<elk.graph.Rect> = []
+    let last_x = elk.util.java_min(x_min1, x_min2)
+    let min_y: Option<f64> = .None
+    let max_y: Option<f64> = .None
+    let queued: Option<elk.graph.Rect> = .None
+    let queued_x = 0.0
+    let queued_q = 0u64
+    for p in sorted_hull {
+        if queued is .Some(r) {
+            if p.x != queued_x || is_left_q(queued_q) != is_left_q(p.q) {
+                rects.push(r)
+                last_x = r.x + r.width
+                queued = .None
+            }
+        }
+        if is_upper_q(p.q) { min_y = .Some(p.y) } else { max_y = .Some(p.y) }
+        let closes = (p.q == Q1 && !p.convex) || (p.q == Q2 && p.convex) || (p.q == Q3 && p.convex) || (p.q == Q4 && !p.convex)
+        if closes {
+            if min_y is .Some(y0) {
+                if max_y is .Some(y1) {
+                    queued = .Some(elk.graph.Rect { x: last_x, y: y0, width: p.x - last_x, height: y1 - y0 })
+                    queued_x = p.x
+                    queued_q = p.q
+                }
+            }
+        }
+    }
+    if queued is .Some(r) { rects.push(r) }
+    rects
+}
+
+/// One quadrant sweep (`MaximalElementsEventHandler`) plus `addConcaveCorners`.
+priv fn hull_quadrant(points: Vec<elk.graph.Point>, q: u64, left_to_right: bool, high_first: bool) -> Vec<HullPoint> {
+    let order = elk.util.java_order(points.len(), { i, j =>
+        let a = points[i]
+        let b = points[j]
+        if a.x == b.x {
+            if high_first { elk.util.order_nan_last(b.y, a.y) } else { elk.util.order_nan_last(a.y, b.y) }
+        } else if left_to_right {
+            elk.util.order_nan_last(a.x, b.x)
+        } else {
+            elk.util.order_nan_last(b.x, a.x)
+        }
+    })
+    let sorted = [points[i] for i in order]
+    let upper = is_upper_q(q)
+    let best = if upper { std.f64.INFINITY } else { std.f64.NEG_INFINITY }
+    let kept: Vec<HullPoint> = []
+    for p in sorted {
+        let better = if upper { elk.util.order_nan_last(best, p.y) == .Greater } else { elk.util.order_nan_last(p.y, best) == .Greater }
+        if better {
+            kept.push(HullPoint { x: p.x, y: p.y, q, convex: true })
+            best = p.y
+        }
+    }
+    if kept.len() < 2 { return kept }
+    let with_corners: Vec<HullPoint> = [kept[0]]
+    for k in 1..kept.len() {
+        with_corners.push(HullPoint { x: kept[k].x, y: kept[k - 1].y, q, convex: false })
+        with_corners.push(kept[k])
+    }
+    with_corners
+}
+
+priv struct ExtBlock {
+    priv cluster: u64
+    priv block: u64
+    priv direction: elk.options.Direction
+    priv placeholder: u64
+}
+
+priv struct CompInfo {
+    priv cluster: u64
+    priv first_block: Option<u64>
+    priv old_pos: elk.graph.Point
+    priv ext_edges: Vec<EdgeId>
+}
+
+priv fn side_to_dir(side: elk.options.PortSide) -> elk.options.Direction {
+    match side {
+        .North => .Up
+        .East => .Right
+        .South => .Down
+        .West => .Left
+        .Undefined => .Undefined
+    }
+}
+
+priv fn side_index(side: elk.options.PortSide) -> u64 {
+    match side { .Undefined => 0, .North => 1, .East => 2, .South => 3, .West => 4 }
+}
+
+priv fn external_port_at(pos: elk.graph.Point, side: elk.options.PortSide, top_left: elk.graph.Point, bottom_right: elk.graph.Point) -> elk.graph.Point {
+    match side {
+        .North => elk.graph.Point { x: pos.x, y: elk.util.java_min(top_left.y, pos.y) }
+        .East => elk.graph.Point { x: elk.util.java_max(bottom_right.x, pos.x), y: pos.y }
+        .South => elk.graph.Point { x: pos.x, y: elk.util.java_max(bottom_right.y, pos.y) }
+        .West => elk.graph.Point { x: elk.util.java_min(pos.x, top_left.x), y: pos.y }
+        .Undefined => pos
+    }
+}
+
+priv fn port_on_margin(a: Arena, port: PortId) -> elk.graph.Point {
+    let p = a.anchor(port)
+    let m = a.nodes[a.ports[port.i].node.i].margin
+    match a.ports[port.i].side {
+        .North => elk.graph.Point { x: p.x, y: p.y - m.top }
+        .East => elk.graph.Point { x: p.x + m.right, y: p.y }
+        .South => elk.graph.Point { x: p.x, y: p.y + m.bottom }
+        .West => elk.graph.Point { x: p.x - m.left, y: p.y }
+        .Undefined => p
+    }
+}
+
+priv fn segment_rect(p1: elk.graph.Point, p2: elk.graph.Point, extent: f64) -> elk.graph.Rect {
+    elk.graph.Rect {
+        x: elk.util.java_min(p1.x, p2.x) - extent / 2.0
+        y: elk.util.java_min(p1.y, p2.y) - extent / 2.0
+        width: (p1.x - p2.x).abs() + extent
+        height: (p1.y - p2.y).abs() + extent
+    }
+}
+
+priv fn add_rect_corners(mut pts: Vec<elk.graph.Point>, r: elk.graph.Rect) {
+    pts.push(elk.graph.Point { x: r.x, y: r.y })
+    pts.push(elk.graph.Point { x: r.x + r.width, y: r.y })
+    pts.push(elk.graph.Point { x: r.x, y: r.y + r.height })
+    pts.push(elk.graph.Point { x: r.x + r.width, y: r.y + r.height })
+}
+
+priv fn apply_lock(mut b: Block, sides: u64) {
+    b.held_left = sides != 2 && sides != 3 && sides != 6
+    b.held_right = sides != 8 && sides != 12 && sides != 9
+    b.held_up = sides != 4 && sides != 6 && sides != 12
+    b.held_down = sides != 1 && sides != 3 && sides != 9
+}
+
+/// `ComponentsCompactor.compact`: compacts `parts` in place and returns `(yetAnotherOffset, compactedGraphSize)`.
+priv fn compact_components(mut a: Arena, parts: Vec<Part>, spacing: f64) -> (elk.graph.Point, elk.graph.Point) fails { elk.Error } {
+    let graph_tl = elk.graph.Point { x: std.f64.INFINITY, y: std.f64.INFINITY }
+    let graph_br = elk.graph.Point { x: std.f64.NEG_INFINITY, y: std.f64.NEG_INFINITY }
+    for part in parts {
+        for node in part.nodes {
+            let n = a.nodes[node.i]
+            graph_tl.x = elk.util.java_min(graph_tl.x, n.at.x - n.margin.left)
+            graph_tl.y = elk.util.java_min(graph_tl.y, n.at.y - n.margin.top)
+            graph_br.x = elk.util.java_max(graph_br.x, n.at.x + n.size.x + n.margin.right)
+            graph_br.y = elk.util.java_max(graph_br.y, n.at.y + n.size.y + n.margin.bottom)
+        }
+    }
+
+    let c = Compactor.new(.Scanline, .None)
+    let comps: Vec<CompInfo> = []
+    let h_exts: Vec<ExtBlock> = []
+    let v_exts: Vec<ExtBlock> = []
+
+    for part in parts {
+        let has_normal = part.nodes.any({ node => a.nodes[node.i].kind == .Normal })
+        let pts: Vec<elk.graph.Point> = []
+        let min_seg = Vec.filled(5, std.f64.INFINITY)
+        let max_seg = Vec.filled(5, std.f64.NEG_INFINITY)
+        let extent_seg = Vec.filled(5, std.f64.NEG_INFINITY)
+        let ext_edges: Vec<EdgeId> = []
+
+        if !has_normal && !part.nodes.is_empty() {
+            // `createDummyNode`: a component with only an external port dummy gets a synthetic 1x1+ node 2px inward.
+            let ext = a.nodes[part.nodes[0].i]
+            let d_pos = ext.at
+            match ext.external.side {
+                .West => { d_pos.x += 2.0 }
+                .North => { d_pos.y += 2.0 }
+                .East => { d_pos.x -= 2.0 }
+                .South => { d_pos.y -= 2.0 }
+                .Undefined => {}
+            }
+            let d_size = elk.graph.Point { x: elk.util.java_max(1.0, ext.size.x), y: elk.util.java_max(1.0, ext.size.y) }
+            add_rect_corners(mut pts, elk.graph.Rect { x: d_pos.x, y: d_pos.y, width: d_size.x, height: d_size.y })
+            if !ext.ports.is_empty() {
+                let p_ext = ext.ports[0]
+                let p1 = external_port_at(a.anchor(p_ext), ext.external.side, graph_tl, graph_br)
+                let p2 = elk.graph.Point {
+                    x: d_pos.x + a.ports[p_ext.i].at.x + a.ports[p_ext.i].anchor.x
+                    y: d_pos.y + a.ports[p_ext.i].at.y + a.ports[p_ext.i].anchor.y
+                }
+                let r = segment_rect(p1, p2, 1.0)
+                let si = side_index(ext.external.side)
+                if ext.external.side == .West || ext.external.side == .East {
+                    min_seg[si] = elk.util.java_min(min_seg[si], r.y)
+                    max_seg[si] = elk.util.java_max(max_seg[si], r.y + r.height)
+                } else {
+                    min_seg[si] = elk.util.java_min(min_seg[si], r.x)
+                    max_seg[si] = elk.util.java_max(max_seg[si], r.x + r.width)
+                }
+                let ext_m = match ext.external.side {
+                    .West => ext.margin.right, .East => ext.margin.left, .North => ext.margin.bottom, .South => ext.margin.top, .Undefined => std.f64.NEG_INFINITY
+                }
+                extent_seg[si] = elk.util.java_max(extent_seg[si], ext_m)
+            }
+        }
+
+        for node in part.nodes {
+            let n = a.nodes[node.i]
+            if n.kind != .External {
+                add_rect_corners(mut pts, elk.graph.Rect {
+                    x: n.at.x - n.margin.left, y: n.at.y - n.margin.top
+                    width: n.size.x + n.margin.left + n.margin.right, height: n.size.y + n.margin.top + n.margin.bottom
+                })
+                for edge in a.outgoing(node) {
+                    if a.nodes[a.source_node(edge).i].kind == .External || a.nodes[a.target_node(edge).i].kind == .External { continue }
+                    for bp in a.edges[edge.i].bends { pts.push(bp) }
+                }
+            }
+            for edge in a.outgoing(node) {
+                let src_ext = a.nodes[a.source_node(edge).i].kind == .External
+                let tgt_ext = a.nodes[a.target_node(edge).i].kind == .External
+                if !src_ext && !tgt_ext { continue }
+                ext_edges.push(edge)
+                let ext_port = if src_ext { a.edges[edge.i].source } else { a.edges[edge.i].target }
+                let side = a.nodes[a.ports[ext_port.i].node.i].external.side
+                let p1 = if src_ext { external_port_at(a.anchor(a.edges[edge.i].source), side, graph_tl, graph_br) } else { port_on_margin(a, a.edges[edge.i].source) }
+                let p2 = if src_ext { port_on_margin(a, a.edges[edge.i].target) } else { external_port_at(a.anchor(a.edges[edge.i].target), side, graph_tl, graph_br) }
+                let chain: Vec<elk.graph.Point> = [p1]
+                for bp in a.edges[edge.i].bends { chain.push(bp) }
+                chain.push(p2)
+                let thickness = elk.util.java_max(a.edges[edge.i].thickness, 1.0)
+                let seg_count = chain.len() - 1
+                let outer_idx = if src_ext { 0u64 } else { seg_count - 1 }
+                for k in 0..seg_count {
+                    let r = segment_rect(chain[k], chain[k + 1], thickness)
+                    if k == outer_idx {
+                        let si = side_index(side)
+                        if side == .West || side == .East {
+                            min_seg[si] = elk.util.java_min(min_seg[si], r.y)
+                            max_seg[si] = elk.util.java_max(max_seg[si], r.y + r.height)
+                        } else {
+                            min_seg[si] = elk.util.java_min(min_seg[si], r.x)
+                            max_seg[si] = elk.util.java_max(max_seg[si], r.x + r.width)
+                        }
+                        let m = a.nodes[a.ports[ext_port.i].node.i].margin
+                        let ext_m = match side {
+                            .West => m.right, .East => m.left, .North => m.bottom, .South => m.top, .Undefined => std.f64.NEG_INFINITY
+                        }
+                        extent_seg[si] = elk.util.java_max(extent_seg[si], ext_m)
+                    } else {
+                        add_rect_corners(mut pts, r)
+                    }
+                }
+            }
+        }
+
+        let hull_tl = elk.graph.Point { x: std.f64.INFINITY, y: std.f64.INFINITY }
+        let hull_br = elk.graph.Point { x: std.f64.NEG_INFINITY, y: std.f64.NEG_INFINITY }
+        for p in pts {
+            hull_tl.x = elk.util.java_min(hull_tl.x, p.x)
+            hull_tl.y = elk.util.java_min(hull_tl.y, p.y)
+            hull_br.x = elk.util.java_max(hull_br.x, p.x)
+            hull_br.y = elk.util.java_max(hull_br.y, p.y)
+        }
+
+        let comp_exts: Vec<(elk.options.Direction, elk.graph.Rect, elk.graph.Rect)> = []
+        // EnumSet<PortSide> iterates in declaration order: NORTH, EAST, SOUTH, WEST.
+        for side in [elk.options.PortSide.North, .East, .South, .West] {
+            let bit = match side { .North => 1u64, .East => 2, .South => 4, .West => 8, .Undefined => 0 }
+            if part.sides & bit == 0 { continue }
+            let si = side_index(side)
+            let lo = min_seg[si]
+            let hi = max_seg[si]
+            let ext = extent_seg[si]
+            let (ext_r, ph_r) = match side {
+                .West => {
+                    let er = elk.graph.Rect { x: graph_tl.x, y: lo, width: hull_tl.x - graph_tl.x, height: hi - lo }
+                    let pr = elk.graph.Rect { x: graph_tl.x, y: lo, width: ext, height: hi - lo }
+                    pts.push(elk.graph.Point { x: er.x + er.width, y: er.y })
+                    pts.push(elk.graph.Point { x: er.x + er.width, y: er.y + er.height })
+                    (er, pr)
+                }
+                .East => {
+                    let er = elk.graph.Rect { x: hull_br.x, y: lo, width: graph_br.x - hull_br.x, height: hi - lo }
+                    let pr = elk.graph.Rect { x: graph_br.x - ext, y: lo, width: ext, height: hi - lo }
+                    pts.push(elk.graph.Point { x: er.x, y: er.y })
+                    pts.push(elk.graph.Point { x: er.x, y: er.y + er.height })
+                    (er, pr)
+                }
+                .North => {
+                    let er = elk.graph.Rect { x: lo, y: graph_tl.y, width: hi - lo, height: hull_tl.y - graph_tl.y }
+                    let pr = elk.graph.Rect { x: lo, y: graph_tl.y, width: hi - lo, height: ext }
+                    pts.push(elk.graph.Point { x: er.x, y: er.y + er.height })
+                    pts.push(elk.graph.Point { x: er.x + er.width, y: er.y + er.height })
+                    (er, pr)
+                }
+                .South => {
+                    let er = elk.graph.Rect { x: lo, y: hull_br.y, width: hi - lo, height: graph_br.y - hull_br.y }
+                    let pr = elk.graph.Rect { x: lo, y: graph_br.y - ext, width: hi - lo, height: ext }
+                    pts.push(elk.graph.Point { x: er.x, y: er.y })
+                    pts.push(elk.graph.Point { x: er.x + er.width, y: er.y })
+                    (er, pr)
+                }
+                .Undefined => (elk.graph.Rect {}, elk.graph.Rect {})
+            }
+            comp_exts.push((side_to_dir(side), ext_r, ph_r))
+        }
+
+        let rects = rectilinear_hull(pts)
+        let cluster = c.clusters.len()
+        c.clusters.push(Cluster.new([], .None))
+        c.used_clusters.push(cluster)
+        let first_block: Option<u64> = .None
+        let old_pos = elk.graph.Point {}
+        for r in rects {
+            let b = Block.new(elk.graph.Point { x: r.x, y: r.y }, elk.graph.Point { x: r.width, y: r.height })
+            b.node_gap = spacing
+            apply_lock(mut b, part.sides)
+            let idx = c.add(move b, .Some(cluster))
+            if first_block.is_none() {
+                first_block = .Some(idx)
+                old_pos = elk.graph.Point { x: r.x, y: r.y }
+            }
+        }
+        for (dir, er, pr) in comp_exts {
+            let eb = Block.new(elk.graph.Point { x: er.x, y: er.y }, elk.graph.Point { x: er.width, y: er.height })
+            eb.node_gap = spacing
+            apply_lock(mut eb, part.sides)
+            eb.cluster = cluster
+            let eb_idx = c.blocks.len()
+            c.blocks.push(move eb)
+
+            let pb = Block.new(elk.graph.Point { x: pr.x, y: pr.y }, elk.graph.Point { x: pr.width, y: pr.height })
+            pb.node_gap = 1.0
+            apply_lock(mut pb, part.sides)
+            let pb_cluster = c.clusters.len()
+            let pb_idx = c.blocks.len()
+            pb.cluster = pb_cluster
+            c.blocks.push(move pb)
+            c.clusters.push(Cluster.new([pb_idx], .None))
+
+            let info = ExtBlock { cluster, block: eb_idx, direction: dir, placeholder: pb_idx }
+            if !is_vertical(dir) { h_exts.push(info) } else { v_exts.push(info) }
+        }
+        comps.push(CompInfo { cluster, first_block, old_pos, ext_edges: move ext_edges })
+    }
+
+    // `OneDimensionalComponentsCompaction.compact`: initial bounds across all hull + extension blocks.
+    let comp_tl = elk.graph.Point { x: std.f64.INFINITY, y: std.f64.INFINITY }
+    let comp_br = elk.graph.Point { x: std.f64.NEG_INFINITY, y: std.f64.NEG_INFINITY }
+    for b_idx in c.used {
+        let b = c.blocks[b_idx]
+        comp_tl.x = elk.util.java_min(comp_tl.x, b.at.x)
+        comp_tl.y = elk.util.java_min(comp_tl.y, b.at.y)
+        comp_br.x = elk.util.java_max(comp_br.x, b.at.x + b.size.x)
+        comp_br.y = elk.util.java_max(comp_br.y, b.at.y + b.size.y)
+    }
+    for ext in h_exts {
+        let b = c.blocks[ext.block]
+        comp_tl.x = elk.util.java_min(comp_tl.x, b.at.x)
+        comp_tl.y = elk.util.java_min(comp_tl.y, b.at.y)
+        comp_br.x = elk.util.java_max(comp_br.x, b.at.x + b.size.x)
+        comp_br.y = elk.util.java_max(comp_br.y, b.at.y + b.size.y)
+    }
+    for ext in v_exts {
+        let b = c.blocks[ext.block]
+        comp_tl.x = elk.util.java_min(comp_tl.x, b.at.x)
+        comp_tl.y = elk.util.java_min(comp_tl.y, b.at.y)
+        comp_br.x = elk.util.java_max(comp_br.x, b.at.x + b.size.x)
+        comp_br.y = elk.util.java_max(comp_br.y, b.at.y + b.size.y)
+    }
+
+    let run = 0u64
+    let delta: f64 = 0.0
+    while (run < 2 || delta > 0.0001) && run < 10 {
+        delta = compact_round(mut c, h_exts, v_exts, comp_tl, false)?
+        run += 1
+    }
+    let _ = compact_round(mut c, h_exts, v_exts, comp_tl, true)?
+    c.turn_to(.Left)?
+
+    // `ComponentsToCGraphTransformer.applyLayout`
+    let top_left = elk.graph.Point { x: std.f64.INFINITY, y: std.f64.INFINITY }
+    let bottom_right = elk.graph.Point { x: std.f64.NEG_INFINITY, y: std.f64.NEG_INFINITY }
+    for b_idx in c.used {
+        let b = c.blocks[b_idx]
+        top_left.x = elk.util.java_min(top_left.x, b.at.x)
+        top_left.y = elk.util.java_min(top_left.y, b.at.y)
+        bottom_right.x = elk.util.java_max(bottom_right.x, b.at.x + b.size.x)
+        bottom_right.y = elk.util.java_max(bottom_right.y, b.at.y + b.size.y)
+    }
+    for ext in h_exts {
+        let b = c.blocks[ext.placeholder]
+        top_left.x = elk.util.java_min(top_left.x, b.at.x)
+        top_left.y = elk.util.java_min(top_left.y, b.at.y)
+        bottom_right.x = elk.util.java_max(bottom_right.x, b.at.x + b.size.x)
+        bottom_right.y = elk.util.java_max(bottom_right.y, b.at.y + b.size.y)
+    }
+    for ext in v_exts {
+        let b = c.blocks[ext.placeholder]
+        top_left.x = elk.util.java_min(top_left.x, b.at.x)
+        top_left.y = elk.util.java_min(top_left.y, b.at.y)
+        bottom_right.x = elk.util.java_max(bottom_right.x, b.at.x + b.size.x)
+        bottom_right.y = elk.util.java_max(bottom_right.y, b.at.y + b.size.y)
+    }
+    let global_offset = elk.graph.Point { x: -top_left.x, y: -top_left.y }
+    let compacted_size = elk.graph.Point { x: bottom_right.x - top_left.x, y: bottom_right.y - top_left.y }
+
+    for k in 0..parts.len() {
+        let info = comps[k]
+        if info.first_block is .Some(fb) {
+            let new_pos = c.blocks[fb].at
+            let offset = elk.graph.Point { x: -(info.old_pos.x - new_pos.x) + global_offset.x, y: -(info.old_pos.y - new_pos.y) + global_offset.y }
+            transform(mut a, parts[k], { p, _ => shifted(p, offset) })
+        }
+        for node in parts[k].nodes {
+            if a.nodes[node.i].kind == .External {
+                let side = a.nodes[node.i].external.side
+                a.nodes[node.i].at = external_port_at(a.nodes[node.i].at, side, graph_tl, graph_br)
+            }
+        }
+    }
+
+    let extra = elk.graph.Point {}
+    for k in 0..parts.len() {
+        for edge in comps[k].ext_edges {
+            let chain: Vec<elk.graph.Point> = [a.anchor(a.edges[edge.i].source)]
+            for bp in a.edges[edge.i].bends { chain.push(bp) }
+            chain.push(a.anchor(a.edges[edge.i].target))
+            for m in 1..chain.len() {
+                let p = chain[m - 1]
+                let q = chain[m]
+                if fuzzy_order(p.x, q.x) == .Equal {
+                    extra.x = elk.util.java_min(extra.x, p.x)
+                    compacted_size.x = elk.util.java_max(compacted_size.x, p.x)
+                } else if fuzzy_order(p.y, q.y) == .Equal {
+                    extra.y = elk.util.java_min(extra.y, p.y)
+                    compacted_size.y = elk.util.java_max(compacted_size.y, p.y)
+                }
+            }
+        }
+    }
+    let yet_another = elk.graph.Point { x: -extra.x, y: -extra.y }
+    compacted_size = shifted(compacted_size, yet_another)
+    (yet_another, compacted_size)
+}
+
+priv fn add_exts(mut c: Compactor, exts: Vec<ExtBlock>) {
+    for e in exts {
+        c.used.push(e.block)
+        c.clusters[e.cluster].blocks.push(e.block)
+    }
+}
+
+priv fn remove_exts(mut c: Compactor, exts: Vec<ExtBlock>) {
+    for e in exts {
+        if c.used.find_index({ b => b == e.block }) is .Some(i) { let _ = c.used.try_remove(i) }
+        if c.clusters[e.cluster].blocks.find_index({ b => b == e.block }) is .Some(i) { let _ = c.clusters[e.cluster].blocks.try_remove(i) }
+    }
+}
+
+priv fn add_placeholders(mut c: Compactor, exts: Vec<ExtBlock>) {
+    for e in exts {
+        c.used.push(e.placeholder)
+        c.used_clusters.push(c.blocks[e.placeholder].cluster)
+    }
+}
+
+priv fn remove_placeholders(mut c: Compactor, exts: Vec<ExtBlock>) {
+    for e in exts {
+        let cl = c.blocks[e.placeholder].cluster
+        if c.used.find_index({ b => b == e.placeholder }) is .Some(i) { let _ = c.used.try_remove(i) }
+        if c.used_clusters.find_index({ k => k == cl }) is .Some(i) { let _ = c.used_clusters.try_remove(i) }
+    }
+}
+
+priv fn push_and_reset(mut c: Compactor) {
+    c.count_leaders()
+    c.push()
+    // ELK's `OneDimensionalCompactor.compact` only resets `cNode.reposition`, leaving `cGroup.reposition` as it was.
+    for i in c.used.clone() { c.blocks[i].moves = true }
+}
+
+priv fn apply_strategy(mut c: Compactor, final_pass: bool) {
+    if final_pass {
+        c.release_blocks({ comp, i => comp.blocks[i].held(comp.direction) })
+    } else {
+        c.release_blocks({ comp, i => comp.clusters[comp.blocks[i].cluster].leaders != 0 })
+    }
+}
+
+/// One horizontal + vertical round of `OneDimensionalComponentsCompaction.compact`.
+priv fn compact_round(mut c: Compactor, h_exts: Vec<ExtBlock>, v_exts: Vec<ExtBlock>, comp_tl: elk.graph.Point, final_pass: bool) -> f64 fails { elk.Error } {
+    let delta = 0.0
+    for k in c.used_clusters.clone() { c.clusters[k].moved = 0.0 }
+
+    // Horizontal phase
+    add_placeholders(mut c, h_exts)
+    add_exts(mut c, v_exts)
+    c.measure_offsets()
+    c.turn_to(.Left)?
+    c.find_followers()?
+    push_and_reset(mut c)
+    c.turn_to(.Right)?
+    apply_strategy(mut c, final_pass)
+    push_and_reset(mut c)
+    c.turn_to(.Left)?
+    apply_strategy(mut c, final_pass)
+    push_and_reset(mut c)
+    c.turn_to(.Left)?
+    remove_exts(mut c, v_exts)
+    remove_placeholders(mut c, h_exts)
+    // Update horizontal extension dimensions and vertical placeholders.
+    for e in h_exts {
+        let moved = c.clusters[e.cluster].moved
+        if e.direction == .Left {
+            c.blocks[e.block].at.x = comp_tl.x
+            c.blocks[e.block].size.x = elk.util.java_max(1.0, c.blocks[e.block].size.x + moved)
+        } else {
+            c.blocks[e.block].at.x = c.blocks[e.block].at.x + moved
+            c.blocks[e.block].size.x = elk.util.java_max(1.0, c.blocks[e.block].size.x - moved)
+        }
+    }
+    for e in v_exts {
+        c.blocks[e.placeholder].at.x = c.blocks[e.placeholder].at.x + c.clusters[e.cluster].moved
+    }
+    for k in c.used_clusters { delta += c.clusters[k].moved.abs() }
+
+    // Vertical phase
+    add_placeholders(mut c, v_exts)
+    add_exts(mut c, h_exts)
+    c.measure_offsets()
+    for k in c.used_clusters.clone() { c.clusters[k].moved = 0.0 }
+    c.turn_to(.Up)?
+    c.find_followers()?
+    push_and_reset(mut c)
+    c.turn_to(.Down)?
+    apply_strategy(mut c, final_pass)
+    push_and_reset(mut c)
+    c.turn_to(.Up)?
+    apply_strategy(mut c, final_pass)
+    push_and_reset(mut c)
+    c.turn_to(.Left)?
+    remove_exts(mut c, h_exts)
+    remove_placeholders(mut c, v_exts)
+    // Update vertical extension dimensions and horizontal placeholders.
+    for e in v_exts {
+        let moved = c.clusters[e.cluster].moved
+        if e.direction == .Up {
+            c.blocks[e.block].at.y = comp_tl.y
+            c.blocks[e.block].size.y = elk.util.java_max(1.0, c.blocks[e.block].size.y + moved)
+        } else {
+            c.blocks[e.block].at.y = c.blocks[e.block].at.y + moved
+            c.blocks[e.block].size.y = elk.util.java_max(1.0, c.blocks[e.block].size.y - moved)
+        }
+    }
+    for e in h_exts {
+        c.blocks[e.placeholder].at.y = c.blocks[e.placeholder].at.y + c.clusters[e.cluster].moved
+    }
+    c.find_followers()?
+    for k in c.used_clusters { delta += c.clusters[k].moved.abs() }
+    delta
+}

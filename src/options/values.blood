@@ -49,6 +49,8 @@ priv fn enum_names(id: str) -> Option<Vec<str>> {
         "org.eclipse.elk.layered.wrapping.cutting.strategy" => .Some("ARD MSD MANUAL".split(" "))
         "org.eclipse.elk.layered.wrapping.validify.strategy" => .Some("NO GREEDY LOOK_BACK".split(" "))
         "org.eclipse.elk.layered.layerUnzipping.strategy" => .Some("NONE ALTERNATING".split(" "))
+        "org.eclipse.elk.layered.compaction.postCompaction.strategy" => .Some("NONE LEFT RIGHT LEFT_RIGHT_CONSTRAINT_LOCKING LEFT_RIGHT_CONNECTION_LOCKING EDGE_LENGTH".split(" "))
+        "org.eclipse.elk.layered.compaction.postCompaction.constraints" => .Some("QUADRATIC SCANLINE".split(" "))
         "org.eclipse.elk.layered.crossingMinimization.strategy" => .Some("LAYER_SWEEP MEDIAN_LAYER_SWEEP INTERACTIVE NONE".split(" "))
         "org.eclipse.elk.layered.considerModelOrder.strategy" => .Some("NONE NODES_AND_EDGES PREFER_EDGES PREFER_NODES".split(" "))
         "org.eclipse.elk.layered.considerModelOrder.longEdgeStrategy" => .Some("DUMMY_NODE_OVER DUMMY_NODE_UNDER EQUAL".split(" "))
