@@ -39,7 +39,7 @@ priv fn failure(text: str) -> str { layout_json(text) catch { e => return "$e" }
 test "bad input and unported algorithms fail with a reason" {
     assert failure("{").starts_with("Error.InvalidJson")
     assert failure(r#"{"id":"r","children":[{"id":"r"}]}"#).contains("Duplicate id")
-    assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"disco"},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
+    assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"sporeOverlap"},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
     assert failure(r#"{"id":"r","layoutOptions":{"elk.interactive":true},"children":[{"id":"a"}]}"#).starts_with("Error.Unsupported")
     assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"nope"},"children":[{"id":"a"}]}"#).contains("not found")
 }
@@ -1484,4 +1484,19 @@ test "rectpacking packs rectangles, eliminates whitespace, reorders interactivel
 
     assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"rectpacking","elk.rectpacking.packing.strategy":"NONE","elk.rectpacking.whiteSpaceElimination.strategy":"EQUAL_BETWEEN_STRUCTURES"},"children":[{"id":"a","width":30,"height":20}]}"#).contains("rows")
     assert failure(r#"{"id":"r","layoutOptions":{"algorithm":"rectpacking","elk.rectpacking.widthApproximation.strategy":"TARGET_WIDTH"},"children":[{"id":"a","width":30,"height":20}]}"#).contains("target width")
+}
+
+test "disco compacts disconnected components with polyominoes and componentLayoutAlgorithm" {
+    let basic = std.json.Value.parse(layout_json(r#"{"id":"r","width":200,"height":200,"layoutOptions":{"algorithm":"disco","elk.spacing.componentComponent":20,"elk.aspectRatio":1.5},"children":[{"id":"a","x":0,"y":0,"width":40,"height":30},{"id":"b","x":100,"y":10,"width":40,"height":30},{"id":"c","x":0,"y":150,"width":50,"height":40}],"edges":[{"id":"e1","sources":["a"],"targets":["b"],"sections":[{"id":"s1","startPoint":{"x":40,"y":15},"endPoint":{"x":100,"y":25}}]}]}"#)?)?
+    assert (at(basic, "width")? - 190.55705808412347).abs() < 1e-9
+    assert (at(basic, "height")? - 144.2912086163114).abs() < 1e-9
+    assert (at(basic, "children/0/x")? - 13.278529042061734).abs() < 1e-9
+    assert (at(basic, "children/2/x")? - 86.03803872274898).abs() < 1e-9
+    assert (at(basic, "edges/0/sections/0/startPoint/x")? - 53.278529042061734).abs() < 1e-9
+
+    let with_alg = std.json.Value.parse(layout_json(r#"{"id":"r","width":200,"height":200,"layoutOptions":{"algorithm":"disco","elk.disco.componentCompaction.componentLayoutAlgorithm":"layered","elk.polyomino.fill":false},"children":[{"id":"a","width":30,"height":20},{"id":"b","width":30,"height":20},{"id":"c","width":40,"height":25}],"edges":[{"id":"e1","sources":["a"],"targets":["b"]}]}"#)?)?
+    assert (at(with_alg, "width")? - 153.01164835706558).abs() < 1e-9
+    assert (at(with_alg, "height")? - 114.30815384994591).abs() < 1e-9
+    assert (at(with_alg, "children/0/x")? - 37.40698901423934).abs() < 1e-9
+    assert (at(with_alg, "children/2/y")? - 10.077038462486477).abs() < 1e-9
 }

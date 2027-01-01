@@ -1,0 +1,146 @@
+/// Entry point for `org.eclipse.elk.disco` (`DisCoLayoutProvider` + `DisCoPolyominoCompactor`).
+namespace elk.disco
+
+priv const DEFAULT_PADDING: elk.options.Spacing = elk.options.Spacing { top: 12.0, right: 12.0, bottom: 12.0, left: 12.0 }
+
+priv fn compute_cell_size(mut comps: Vec<DCComponent>) -> f64 {
+    let sum_term = 0.0
+    let prod_term = 0.0
+    let n = comps.len().to_f64()
+    for i in 0..comps.len() {
+        let b = comp_bounds(mut comps[i])
+        sum_term += b.x + b.y
+        prod_term += b.x * b.y
+    }
+    let num = (400.0 * n * prod_term - 4.0 * prod_term + sum_term * sum_term).sqrt() + sum_term
+    let den = 2.0 * (100.0 * n - 1.0)
+    if den == 0.0 { num } else { num / den }
+}
+
+priv fn compute_low_res_dim(dim: f64, cell_size: f64) -> i64 {
+    let cell_fit = dim / cell_size
+    let trunc = cell_fit.to_i64()
+    if cell_fit > trunc.to_f64() { trunc + 1 } else { trunc }
+}
+
+priv fn make_dc_polyomino(mut comp: DCComponent, comp_idx: u64, cs_x: f64, cs_y: f64) -> Polyomino fails { elk.Error } {
+    let dims = comp_bounds(mut comp)
+    let pw = compute_low_res_dim(dims.x, cs_x)
+    let ph = compute_low_res_dim(dims.y, cs_y)
+    let grid = new_grid(pw, ph)
+    let corner = comp_min_corner(mut comp)
+    let poly_off_x = (dims.x - pw.to_f64() * cs_x) * -0.5
+    let poly_off_y = (dims.y - ph.to_f64() * cs_y) * -0.5
+    let base_x = corner.x - poly_off_x
+    let cur_y = corner.y - poly_off_y
+    let y = 0i64
+    while y < ph {
+        let cur_x = base_x
+        let x = 0i64
+        while x < pw {
+            if comp_intersects(comp, elk.graph.Rect { x: cur_x, y: cur_y, width: cs_x, height: cs_y }) {
+                grid_set(mut grid, x, y, CELL_BLOCKED)?
+            }
+            cur_x += cs_x
+            x += 1
+        }
+        cur_y += cs_y
+        y += 1
+    }
+    let exts: Vec<PolyExt> = []
+    for elem in comp.shapes {
+        if elem.extensions.is_empty() { continue }
+        let e_base_x = elem.bounds.x - base_x
+        let e_base_y = elem.bounds.y - (corner.y - poly_off_y)
+        for ext in elem.extensions {
+            let xe = e_base_x + ext.offset.x
+            let ye = e_base_y + ext.offset.y
+            let xp = (xe / cs_x).to_i64()
+            let yp = (ye / cs_y).to_i64()
+            if dir_is_horizontal(ext.dir) {
+                let yp2 = ((ye + ext.width) / cs_y).to_i64()
+                exts.push(PolyExt { dir: ext.dir, start: yp, end: yp2 })
+                if ext.dir == DIR_WEST {
+                    grid_weakly_block_area(mut grid, 0, yp, xp, yp2)?
+                } else {
+                    grid_weakly_block_area(mut grid, xp, yp, pw - 1, yp2)?
+                }
+            } else {
+                let xp2 = ((xe + ext.width) / cs_x).to_i64()
+                exts.push(PolyExt { dir: ext.dir, start: xp, end: xp2 })
+                if ext.dir == DIR_NORTH {
+                    grid_weakly_block_area(mut grid, xp, 0, xp2, yp)?
+                } else {
+                    grid_weakly_block_area(mut grid, xp, yp, xp2, ph - 1)?
+                }
+            }
+        }
+    }
+    Polyomino { comp_idx, grid: move grid, exts: move exts, x: 0, y: 0, cell_size_x: cs_x, cell_size_y: cs_y }
+}
+
+priv fn compact_polyomino(mut t: Transformer, props: elk.options.Props) fails { elk.Error } {
+    let cs = compute_cell_size(mut t.components)
+    let cs_x = cs
+    let cs_y = cs
+    let fill = if props.has(elk.options.POLYOMINO_FILL) { props.flag(elk.options.POLYOMINO_FILL) } else { true }
+    let ar = if props.has(elk.options.ASPECT_RATIO) { props.double(elk.options.ASPECT_RATIO, 1.0) } else { 1.0 }
+    if ar > 1.0 { cs_x *= ar } else { cs_y /= ar }
+    let polys: Vec<Polyomino> = []
+    for i in 0..t.components.len() {
+        polys.push(make_dc_polyomino(mut t.components[i], i, cs_x, cs_y)?)
+    }
+    // ELK's DisCoPolyominoCompactor creates Polyominoes without copying graph properties,
+    // so lowLevelSort=BY_SIZE_AND_SHAPE (1), highLevelSort=NUM_OF_EXTERNAL_SIDES... (0), traversal=QUADRANTS_LINE_BY_LINE (4).
+    let grid = pack_polyominoes(mut polys, ar, fill, 1, 0, 4)?
+    let (crop_x, crop_y, crop_w, crop_h) = grid_filled_bounds(grid)
+    let pad = props.spacing(elk.options.PADDING, DEFAULT_PADDING)
+    t.dimensions = elk.graph.Point {
+        x: crop_w.to_f64() * cs_x + (pad.left + pad.right)
+        y: crop_h.to_f64() * cs_y + (pad.top + pad.bottom)
+    }
+    for poly in polys {
+        let ci = poly.comp_idx
+        let abs_ix = poly.x - crop_x
+        let abs_iy = poly.y - crop_y
+        let dims = comp_bounds(mut t.components[ci])
+        let canvas_x = abs_ix.to_f64() * poly.cell_size_x + (dims.x - poly.grid.x_size.to_f64() * poly.cell_size_x) * -0.5
+        let canvas_y = abs_iy.to_f64() * poly.cell_size_y + (dims.y - poly.grid.y_size.to_f64() * poly.cell_size_y) * -0.5
+        let orig = comp_min_corner(mut t.components[ci])
+        t.components[ci].offset = elk.graph.Point { x: canvas_x - orig.x, y: canvas_y - orig.y }
+        t.components[ci].changed = true
+    }
+}
+
+priv fn default_padding_for(alg_id: str) -> elk.options.Spacing {
+    match alg_id {
+        "org.eclipse.elk.force" | "org.eclipse.elk.stress" => elk.options.Spacing { top: 50.0, right: 50.0, bottom: 50.0, left: 50.0 }
+        "org.eclipse.elk.mrtree" => elk.options.Spacing { top: 20.0, right: 20.0, bottom: 20.0, left: 20.0 }
+        "org.eclipse.elk.box" | "org.eclipse.elk.fixed" | "org.eclipse.elk.random" | "org.eclipse.elk.rectpacking" => elk.options.Spacing { top: 15.0, right: 15.0, bottom: 15.0, left: 15.0 }
+        _ => DEFAULT_PADDING
+    }
+}
+
+/// `DisCoLayoutProvider.layout`.
+pub fn layout(mut g: elk.graph.Graph, registry: elk.options.Registry, parent: elk.graph.NodeId) fails { elk.Error } {
+    let spacing = g.nodes[parent.i].props.double(elk.options.SPACING_COMPONENT_COMPONENT, 20.0)
+    let eff_pad = g.nodes[parent.i].props.spacing(elk.options.PADDING, DEFAULT_PADDING)
+    let has_pad = g.nodes[parent.i].props.has(elk.options.PADDING)
+    if g.nodes[parent.i].props.has(elk.options.DISCO_COMPONENT_LAYOUT_ALGORITHM) {
+        let req = g.nodes[parent.i].props.text(elk.options.DISCO_COMPONENT_LAYOUT_ALGORITHM)
+        if !has_pad {
+            if registry.algorithm(req) is .Some(id) {
+                eff_pad = default_padding_for(id)
+            }
+        }
+        elk.core.run_algorithm_by_name(mut g, registry, parent, req)?
+    }
+    let t = import_graph(mut g, parent, spacing)?
+    let strategy = g.nodes[parent.i].props.ordinal(elk.options.DISCO_STRATEGY)
+    if strategy == 0 {
+        let props = g.nodes[parent.i].props.clone()
+        if !has_pad { props.set(elk.options.PADDING, elk.options.Value.Spacing(eff_pad)) }
+        compact_polyomino(mut t, props)?
+    }
+    apply_layout(mut g, t)?
+}

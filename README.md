@@ -8,7 +8,7 @@ Lee y escribe el mismo JSON que `elkjs`.
 | Parte | Estado |
 |---|---|
 | Grafo, JSON, opciones, motor recursivo | hecho |
-| `fixed`, `random`, `box`, `mrtree`, `radial`, `force`, `stress`, `rectpacking` | hecho |
+| `fixed`, `random`, `box`, `mrtree`, `radial`, `force`, `stress`, `rectpacking`, `disco` | hecho |
 | `layered` (el algoritmo por defecto), grafos planos | hecho |
 | `layered`: puertos, etiquetas de nodos, puertos y aristas, self loops | hecho |
 | `layered`: grafos anidados, con puertos que conectan hacia dentro o con `INCLUDE_CHILDREN` | hecho |
@@ -45,13 +45,14 @@ node compare.js 5000 1    # cantidad y semilla; exige build/elk al día
 ```
 
 `compare.js` genera grafos al azar, los calcula con `elkjs` 0.12.2 y con este port, y compara todos los campos.
-Por defecto prueba `fixed`, `random` y `box` (`BOX=1` prueba solo `box`). Para `mrtree`, `radial`, `force`, `stress` y `rectpacking`:
+Por defecto prueba `fixed`, `random` y `box` (`BOX=1` prueba solo `box`). Para `mrtree`, `radial`, `force`, `stress`, `rectpacking` y `disco`:
 
 ```sh
 GENERATOR=generate_mrtree.js node compare.js 1000 1       # COMPACTION=1, LABELS=1, NESTED=1, CYCLES=1
 GENERATOR=generate_radial.js node compare.js 1000 1       # COMPACT=1, WEDGE=1, OPT=1, LABELS=1, NESTED=1
 GENERATOR=generate_force.js node compare.js 1000 1        # STRESS=1, LABELS=1, BENDPOINTS=1, NESTED=1
 GENERATOR=generate_rectpacking.js node compare.js 1000 1  # WS=1, INTERACTIVE=1, LABELS=1, NESTED=1
+GENERATOR=generate_disco.js node compare.js 1000 1        # COMP_ALG=1, LABELS=1, NESTED=1
 ```
 
 Para `layered`:

@@ -1,17 +1,13 @@
 /// `RecursiveGraphLayoutEngine`: lays out nested graphs from the inside out.
 namespace elk.core
 
-@derive(Copy, Eq) priv enum Algorithm { Box, Fixed, Force, Layered, MrTree, Radial, Random, RectPacking, Stress }
+@derive(Copy, Eq) priv enum Algorithm { Box, DisCo, Fixed, Force, Layered, MrTree, Radial, Random, RectPacking, Stress }
 
-/// The algorithm for a node's children. ELK falls back to `layered` when none is named.
-priv fn algorithm_of(registry: elk.options.Registry, node: elk.graph.Node) -> Algorithm fails { elk.Error } {
-    let name = node.props.text(elk.options.ALGORITHM)
-    let wanted = if name.trim().is_empty() { "org.eclipse.elk.layered" } else { name }
-    let .Some(id) = registry.algorithm(wanted) else {
-        fail elk.Error.InvalidGraph("Layout algorithm '$wanted' not found for node '${node.id}'.")
-    }
+/// Resolves an algorithm id to a ported `Algorithm`, or fails with `Unsupported`.
+priv fn resolve_algorithm(id: str, node_id: str) -> Algorithm fails { elk.Error } {
     match id {
         "org.eclipse.elk.box" => .Box
+        "org.eclipse.elk.disco" => .DisCo
         "org.eclipse.elk.fixed" => .Fixed
         "org.eclipse.elk.force" => .Force
         "org.eclipse.elk.layered" => .Layered
@@ -20,8 +16,25 @@ priv fn algorithm_of(registry: elk.options.Registry, node: elk.graph.Node) -> Al
         "org.eclipse.elk.random" => .Random
         "org.eclipse.elk.rectpacking" => .RectPacking
         "org.eclipse.elk.stress" => .Stress
-        _ => fail elk.Error.Unsupported("Layout algorithm '$id' is not ported yet (node '${node.id}').")
+        _ => fail elk.Error.Unsupported("Layout algorithm '$id' is not ported yet (node '$node_id').")
     }
+}
+
+/// The algorithm for a node's children. ELK falls back to `layered` when none is named.
+priv fn algorithm_of(registry: elk.options.Registry, node: elk.graph.Node) -> Algorithm fails { elk.Error } {
+    let name = node.props.text(elk.options.ALGORITHM)
+    let wanted = if name.trim().is_empty() { "org.eclipse.elk.layered" } else { name }
+    let .Some(id) = registry.algorithm(wanted) else {
+        fail elk.Error.InvalidGraph("Layout algorithm '$wanted' not found for node '${node.id}'.")
+    }
+    resolve_algorithm(id, node.id)?
+}
+
+/// Runs a layout algorithm looked up by suffix (used by `disco.componentCompaction.componentLayoutAlgorithm`).
+pub fn run_algorithm_by_name(mut g: elk.graph.Graph, registry: elk.options.Registry, node: elk.graph.NodeId, name: str) fails { elk.Error } {
+    let .Some(id) = registry.algorithm(name) else { return }
+    let alg = resolve_algorithm(id, g.nodes[node.i].id)?
+    execute_algorithm(mut g, registry, alg, node)?
 }
 
 /// Lays out the whole graph in place.
@@ -93,9 +106,10 @@ priv const TOPDOWN_ROOT: u64 = 2
 
 priv const DEFAULT_PADDING: elk.options.Spacing = elk.options.Spacing { top: 12.0, right: 12.0, bottom: 12.0, left: 12.0 }
 
-priv fn execute_algorithm(mut g: elk.graph.Graph, algorithm: Algorithm, node: elk.graph.NodeId) fails { elk.Error } {
+priv fn execute_algorithm(mut g: elk.graph.Graph, registry: elk.options.Registry, algorithm: Algorithm, node: elk.graph.NodeId) fails { elk.Error } {
     match algorithm {
         .Box => layout_box(mut g, node)
+        .DisCo => elk.disco.layout(mut g, registry, node)?
         .Fixed => layout_fixed(mut g, node)?
         .Force => elk.force.layout_force(mut g, node)?
         .Layered => elk.layered.layout(mut g, node)?
@@ -157,7 +171,7 @@ priv fn compute_child_area_dimensions(mut g: elk.graph.Graph, node: elk.graph.No
 }
 
 /// Topdown layout step executed before recursing into `node`'s children.
-priv fn layout_topdown(mut g: elk.graph.Graph, algorithm: Algorithm, node: elk.graph.NodeId) fails { elk.Error } {
+priv fn layout_topdown(mut g: elk.graph.Graph, registry: elk.options.Registry, algorithm: Algorithm, node: elk.graph.NodeId) fails { elk.Error } {
     if !g.nodes[node.i].props.has(elk.options.TOPDOWN_NODE_TYPE) {
         fail elk.Error.InvalidGraph("${g.nodes[node.i].id} has not been assigned a top-down node type.")
     }
@@ -177,7 +191,7 @@ priv fn layout_topdown(mut g: elk.graph.Graph, algorithm: Algorithm, node: elk.g
     let avail_w = g.nodes[node.i].rect.width - (pad.left + pad.right)
     let avail_h = g.nodes[node.i].rect.height - (pad.top + pad.bottom)
     g.nodes[node.i].props.set(elk.options.ASPECT_RATIO, elk.options.Value.Double(avail_w / avail_h))
-    execute_algorithm(mut g, algorithm, node)?
+    execute_algorithm(mut g, registry, algorithm, node)?
     pad = g.nodes[node.i].props.spacing(elk.options.PADDING, DEFAULT_PADDING)
     if node_type == TOPDOWN_ROOT {
         compute_child_area_dimensions(mut g, node)
@@ -286,7 +300,7 @@ priv fn layout_node(mut g: elk.graph.Graph, registry: elk.options.Registry, node
             }
         }
     } else {
-        if is_topdown { layout_topdown(mut g, algorithm, node)? }
+        if is_topdown { layout_topdown(mut g, registry, algorithm, node)? }
         for k in 0..g.nodes[node.i].children.len() {
             let child = g.nodes[node.i].children[k]
             for e in layout_node(mut g, registry, child)? { child_loops.push(e) }
@@ -294,7 +308,7 @@ priv fn layout_node(mut g: elk.graph.Graph, registry: elk.options.Registry, node
         }
     }
     for e in child_loops { g.edges[e.i].props.set(elk.options.NO_LAYOUT, elk.options.Value.Bool(true)) }
-    if !is_topdown { execute_algorithm(mut g, algorithm, node)? }
+    if !is_topdown { execute_algorithm(mut g, registry, algorithm, node)? }
     post_process_inside_self_loops(mut g, child_loops)
     if has_inside && supports_inside { inside_loops } else { [] }
 }

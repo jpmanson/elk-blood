@@ -1,0 +1,659 @@
+/// `DCGraph`, `DCComponent`, `DCElement`, `DCExtension`, and `ElkGraphTransformer` for `org.eclipse.elk.disco`.
+namespace elk.disco
+
+priv const FUZZY_TOL: f64 = 1.0e-5
+priv const HALF_PI: f64 = 1.5707963267948966
+
+priv fn fuzzy_eq(a: f64, b: f64) -> bool { (a - b).abs() <= FUZZY_TOL || a == b }
+
+priv fn fuzzy_lt(a: f64, b: f64) -> bool { !fuzzy_eq(a, b) && a < b }
+
+priv fn rect_contains_pt(r: elk.graph.Rect, p: elk.graph.Point) -> bool {
+    p.x > r.x && p.x < r.x + r.width && p.y > r.y && p.y < r.y + r.height
+}
+
+priv fn rect_contains_path(r: elk.graph.Rect, path: Vec<elk.graph.Point>) -> bool {
+    if path.len() < 2 { return false }
+    for i in 0..path.len() {
+        let p1 = path[i]
+        let p2 = path[(i + 1) % path.len()]
+        if !(rect_contains_pt(r, p1) && rect_contains_pt(r, p2)) { return false }
+    }
+    true
+}
+
+priv fn seg_intersects(l11: elk.graph.Point, l12: elk.graph.Point, l21: elk.graph.Point, l22: elk.graph.Point) -> bool {
+    let x00 = l11.x
+    let y00 = l11.y
+    let x01 = l12.x - l11.x
+    let y01 = l12.y - l11.y
+    let x10 = l21.x
+    let y10 = l21.y
+    let x11 = l22.x - l21.x
+    let y11 = l22.y - l21.y
+    let d = x11 * y01 - x01 * y11
+    if fuzzy_eq(0.0, d) { return false }
+    let s = (1.0 / d) * ((x00 - x10) * y01 - (y00 - y10) * x01)
+    let t = (1.0 / d) * -(-(x00 - x10) * y11 + (y00 - y10) * x11)
+    fuzzy_lt(0.0, s) && fuzzy_lt(s, 1.0) && fuzzy_lt(0.0, t) && fuzzy_lt(t, 1.0)
+}
+
+priv fn rect_intersects_seg(r: elk.graph.Rect, p1: elk.graph.Point, p2: elk.graph.Point) -> bool {
+    if rect_contains_pt(r, p1) && rect_contains_pt(r, p2) { return false }
+    let tl = elk.graph.Point { x: r.x, y: r.y }
+    let tr = elk.graph.Point { x: r.x + r.width, y: r.y }
+    let br = elk.graph.Point { x: r.x + r.width, y: r.y + r.height }
+    let bl = elk.graph.Point { x: r.x, y: r.y + r.height }
+    seg_intersects(tl, tr, p1, p2) || seg_intersects(tr, br, p1, p2) || seg_intersects(br, bl, p1, p2) || seg_intersects(bl, tl, p1, p2)
+}
+
+priv fn rect_intersects_path(r: elk.graph.Rect, path: Vec<elk.graph.Point>) -> bool {
+    if path.len() < 2 { return false }
+    for i in 0..path.len() {
+        let p1 = path[i]
+        let p2 = path[(i + 1) % path.len()]
+        if rect_intersects_seg(r, p1, p2) { return true }
+    }
+    false
+}
+
+priv fn get_orthogonal_points(cx: f64, cy: f64, nx: f64, ny: f64, radius: f64) -> (elk.graph.Point, elk.graph.Point) {
+    let angle = (nx - cx).atan2(ny - cy)
+    let accw = angle + HALF_PI
+    let acw = angle - HALF_PI
+    (
+        elk.graph.Point { x: radius * accw.sin() + cx, y: radius * accw.cos() + cy },
+        elk.graph.Point { x: radius * acw.sin() + cx, y: radius * acw.cos() + cy },
+    )
+}
+
+priv fn compute_intersection(p1: elk.graph.Point, p2: elk.graph.Point, p3: elk.graph.Point, p4: elk.graph.Point) -> elk.graph.Point {
+    let f1 = p1.x * p2.y - p1.y * p2.x
+    let f2 = p3.x * p4.y - p3.y * p4.x
+    let den = (p1.x - p2.x) * (p3.y - p4.y) - (p1.y - p2.y) * (p3.x - p4.x)
+    elk.graph.Point {
+        x: (f1 * (p3.x - p4.x) - f2 * (p1.x - p2.x)) / den
+        y: (f1 * (p3.y - p4.y) - f2 * (p1.y - p2.y)) / den
+    }
+}
+
+priv fn get_contour(edge_points: Vec<elk.graph.Point>, thickness: f64) -> Vec<elk.graph.Point> {
+    let ccw: Vec<elk.graph.Point> = []
+    let cw: Vec<elk.graph.Point> = []
+    let radius = thickness / 2.0
+    let n = edge_points.len()
+    let cur = edge_points[0]
+    let succ = edge_points[1]
+    let (o0, o1) = get_orthogonal_points(cur.x, cur.y, succ.x, succ.y, radius)
+    ccw.push(o0)
+    cw.push(o1)
+    let i = 2u64
+    while i < n {
+        let pred = cur
+        cur = succ
+        succ = edge_points[i]
+        let (a0, a1) = get_orthogonal_points(cur.x, cur.y, pred.x, pred.y, radius)
+        ccw.push(a1)
+        cw.push(a0)
+        let (b0, b1) = get_orthogonal_points(cur.x, cur.y, succ.x, succ.y, radius)
+        ccw.push(b0)
+        cw.push(b1)
+        i += 1
+    }
+    let (e0, e1) = get_orthogonal_points(succ.x, succ.y, cur.x, cur.y, radius)
+    ccw.push(e1)
+    cw.push(e0)
+    let merged: Vec<elk.graph.Point> = []
+    let cw_merged: Vec<elk.graph.Point> = []
+    merged.push(ccw[0])
+    let i1 = 1u64
+    while i1 + 2 < ccw.len() {
+        let cp = ccw[i1]
+        let ip = compute_intersection(ccw[i1 - 1], cp, ccw[i1 + 1], ccw[i1 + 2])
+        if !ip.x.is_finite() || !ip.y.is_finite() { merged.push(cp) } else { merged.push(ip) }
+        i1 += 2
+    }
+    merged.push(ccw[ccw.len() - 1])
+    cw_merged.push(cw[0])
+    let i2 = 1u64
+    while i2 + 2 < cw.len() {
+        let cp = cw[i2]
+        let ip = compute_intersection(cw[i2 - 1], cp, cw[i2 + 1], cw[i2 + 2])
+        if !ip.x.is_finite() || !ip.y.is_finite() { cw_merged.push(cp) } else { cw_merged.push(ip) }
+        i2 += 2
+    }
+    cw_merged.push(cw[cw.len() - 1])
+    let k = cw_merged.len()
+    while k > 0 {
+        k -= 1
+        merged.push(cw_merged[k])
+    }
+    merged
+}
+
+@derive(Copy) priv struct DCExtension {
+    priv dir: u64
+    priv offset: elk.graph.Point
+    priv width: f64
+}
+
+priv struct DCElement {
+    priv shape: Vec<elk.graph.Point>
+    priv bounds: elk.graph.Rect
+    priv extensions: Vec<DCExtension>
+}
+
+priv fn new_dc_element(move shape: Vec<elk.graph.Point>) -> DCElement {
+    let min_x = std.f64.INFINITY
+    let min_y = std.f64.INFINITY
+    let max_x = std.f64.NEG_INFINITY
+    let max_y = std.f64.NEG_INFINITY
+    for v in shape {
+        min_x = elk.util.java_min(min_x, v.x)
+        min_y = elk.util.java_min(min_y, v.y)
+        max_x = elk.util.java_max(max_x, v.x)
+        max_y = elk.util.java_max(max_y, v.y)
+    }
+    DCElement {
+        shape: move shape
+        bounds: elk.graph.Rect { x: min_x, y: min_y, width: max_x - min_x, height: max_y - min_y }
+        extensions: []
+    }
+}
+
+priv fn add_dc_extension(mut elem: DCElement, dir: u64, middle: elk.graph.Point, width: f64) {
+    let half = width / 2.0
+    let ox = -elem.bounds.x + middle.x - (if dir_is_horizontal(dir) { 0.0 } else { half })
+    let oy = -elem.bounds.y + middle.y - (if dir_is_horizontal(dir) { half } else { 0.0 })
+    elem.extensions.push(DCExtension { dir, offset: elk.graph.Point { x: ox, y: oy }, width })
+}
+
+priv struct DCComponent {
+    priv shapes: Vec<DCElement>
+    priv offset: elk.graph.Point
+    priv bounds: elk.graph.Point
+    priv min_corner: elk.graph.Point
+    priv changed: bool
+}
+
+priv fn comp_update(mut comp: DCComponent) {
+    comp.changed = false
+    let min_x = std.f64.INFINITY
+    let max_x = std.f64.NEG_INFINITY
+    let min_y = std.f64.INFINITY
+    let max_y = std.f64.NEG_INFINITY
+    for elem in comp.shapes {
+        let b = elem.bounds
+        min_x = elk.util.java_min(min_x, b.x)
+        max_x = elk.util.java_max(max_x, b.x + b.width)
+        min_y = elk.util.java_min(min_y, b.y)
+        max_y = elk.util.java_max(max_y, b.y + b.height)
+        for ext in elem.extensions {
+            if dir_is_horizontal(ext.dir) {
+                let lo = b.y + ext.offset.y
+                let hi = lo + ext.width
+                min_y = elk.util.java_min(min_y, lo)
+                max_y = elk.util.java_max(max_y, hi)
+            } else {
+                let lo = b.x + ext.offset.x
+                let hi = lo + ext.width
+                min_x = elk.util.java_min(min_x, lo)
+                max_x = elk.util.java_max(max_x, hi)
+            }
+        }
+    }
+    comp.bounds = elk.graph.Point { x: max_x - min_x, y: max_y - min_y }
+    comp.min_corner = elk.graph.Point { x: min_x + comp.offset.x, y: min_y + comp.offset.y }
+}
+
+priv fn comp_bounds(mut comp: DCComponent) -> elk.graph.Point {
+    if comp.changed { comp_update(mut comp) }
+    comp.bounds
+}
+
+priv fn comp_min_corner(mut comp: DCComponent) -> elk.graph.Point {
+    if comp.changed { comp_update(mut comp) }
+    comp.min_corner
+}
+
+priv fn comp_intersects(comp: DCComponent, r: elk.graph.Rect) -> bool {
+    for elem in comp.shapes {
+        if rect_intersects_path(r, elem.shape) || rect_contains_path(r, elem.shape) { return true }
+    }
+    false
+}
+
+@derive(Copy) priv enum MappedKind {
+    Node { id: elk.graph.NodeId }
+    Label { id: elk.graph.LabelId }
+    Edge { id: elk.graph.EdgeId }
+}
+
+@derive(Copy) priv struct MappedItem {
+    priv kind: MappedKind
+    priv comp_idx: u64
+}
+
+@derive(Copy) priv struct ExtEdgeEntry {
+    priv edge: elk.graph.EdgeId
+    priv dir: u64
+}
+
+priv struct Transformer {
+    priv parent: elk.graph.NodeId
+    priv spacing: f64
+    priv components: Vec<DCComponent>
+    priv dimensions: elk.graph.Point
+    priv mapped: Vec<MappedItem>
+    priv incoming_exts: Vec<ExtEdgeEntry>
+    priv outgoing_exts: Vec<ExtEdgeEntry>
+}
+
+priv fn all_incoming_edges(g: elk.graph.Graph, nid: elk.graph.NodeId) -> Vec<elk.graph.EdgeId> {
+    let out = g.nodes[nid.i].incoming.clone()
+    for pid in g.nodes[nid.i].ports {
+        for eid in g.ports[pid.i].incoming { out.push(eid) }
+    }
+    out
+}
+
+priv fn all_outgoing_edges(g: elk.graph.Graph, nid: elk.graph.NodeId) -> Vec<elk.graph.EdgeId> {
+    let out = g.nodes[nid.i].outgoing.clone()
+    for pid in g.nodes[nid.i].ports {
+        for eid in g.ports[pid.i].outgoing { out.push(eid) }
+    }
+    out
+}
+
+priv fn edge_src_node(g: elk.graph.Graph, eid: elk.graph.EdgeId) -> elk.graph.NodeId fails { elk.Error } {
+    if g.edges[eid.i].sources.is_empty() { fail elk.Error.InvalidGraph("Edge has no source.") }
+    g.node_of(g.edges[eid.i].sources[0])
+}
+
+priv fn edge_tgt_node(g: elk.graph.Graph, eid: elk.graph.EdgeId) -> elk.graph.NodeId fails { elk.Error } {
+    if g.edges[eid.i].targets.is_empty() { fail elk.Error.InvalidGraph("Edge has no target.") }
+    g.node_of(g.edges[eid.i].targets[0])
+}
+
+priv fn edge_src_port(g: elk.graph.Graph, eid: elk.graph.EdgeId) -> Option<elk.graph.PortId> {
+    if g.edges[eid.i].sources.is_empty() { return .None }
+    match g.edges[eid.i].sources[0] { .Port(pid) => .Some(pid), _ => .None }
+}
+
+priv fn edge_tgt_port(g: elk.graph.Graph, eid: elk.graph.EdgeId) -> Option<elk.graph.PortId> {
+    if g.edges[eid.i].targets.is_empty() { return .None }
+    match g.edges[eid.i].targets[0] { .Port(pid) => .Some(pid), _ => .None }
+}
+
+priv fn inner_neighbors_of_port(g: elk.graph.Graph, pid: elk.graph.PortId) -> Vec<elk.graph.NodeId> fails { elk.Error } {
+    let port_parent = g.ports[pid.i].parent
+    let res: Vec<elk.graph.NodeId> = []
+    let all = g.ports[pid.i].incoming.clone()
+    for e in g.ports[pid.i].outgoing { all.push(e) }
+    for eid in all {
+        let sn = edge_src_node(g, eid)?
+        let tn = edge_tgt_node(g, eid)?
+        let sp = g.nodes[sn.i].parent
+        let tp = g.nodes[tn.i].parent
+        let is_inward = (sp is .Some(p) && p == port_parent) || (tp is .Some(p) && p == port_parent)
+        if is_inward {
+            let other = if sn == port_parent { tn } else { sn }
+            res.push(other)
+        }
+    }
+    res
+}
+
+/// `ElkGraphComponentsProcessor.split`.
+priv fn split_components(g: elk.graph.Graph, parent: elk.graph.NodeId) -> Vec<Vec<elk.graph.NodeId>> fails { elk.Error } {
+    let children = g.nodes[parent.i].children.clone()
+    let child_idx: Vec<Option<u64>> = Vec.filled(g.nodes.len(), .None)
+    for k in 0..children.len() { child_idx[children[k].i] = .Some(k) }
+    let adj: Vec<Vec<u64>> = Vec.filled(children.len(), [])
+    for k in 0..children.len() {
+        let nid = children[k]
+        let seen = Vec.filled(children.len(), false)
+        for eid in all_incoming_edges(g, nid) {
+            let sn = edge_src_node(g, eid)?
+            let tn = edge_tgt_node(g, eid)?
+            if g.nodes[sn.i].parent == g.nodes[tn.i].parent {
+                if child_idx[sn.i] is .Some(si) && !seen[si] {
+                    seen[si] = true
+                    adj[k].push(si)
+                }
+            } else if g.nodes[tn.i].parent is .Some(tp) && sn == tp {
+                if edge_src_port(g, eid) is .Some(pid) {
+                    for nb in inner_neighbors_of_port(g, pid)? {
+                        if child_idx[nb.i] is .Some(ni) && !seen[ni] {
+                            seen[ni] = true
+                            adj[k].push(ni)
+                        }
+                    }
+                }
+            }
+        }
+        for eid in all_outgoing_edges(g, nid) {
+            let sn = edge_src_node(g, eid)?
+            let tn = edge_tgt_node(g, eid)?
+            if g.nodes[sn.i].parent == g.nodes[tn.i].parent {
+                if child_idx[tn.i] is .Some(ti) && !seen[ti] {
+                    seen[ti] = true
+                    adj[k].push(ti)
+                }
+            } else if g.nodes[sn.i].parent is .Some(sp) && tn == sp {
+                if edge_tgt_port(g, eid) is .Some(pid) {
+                    for nb in inner_neighbors_of_port(g, pid)? {
+                        if child_idx[nb.i] is .Some(ni) && !seen[ni] {
+                            seen[ni] = true
+                            adj[k].push(ni)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let visited = Vec.filled(children.len(), false)
+    let comps: Vec<Vec<elk.graph.NodeId>> = []
+    for k in 0..children.len() {
+        if !visited[k] {
+            let comp: Vec<elk.graph.NodeId> = []
+            // Iterative DFS preserving recursive order
+            let stack: Vec<u64> = [k]
+            while !stack.is_empty() {
+                let u = stack.pop() catch { std.NotFound { .. } => break }
+                if visited[u] { continue }
+                visited[u] = true
+                comp.push(children[u])
+                let j = adj[u].len()
+                while j > 0 {
+                    j -= 1
+                    let v = adj[u][j]
+                    if !visited[v] { stack.push(v) }
+                }
+            }
+            comps.push(move comp)
+        }
+    }
+    comps
+}
+
+priv fn make_rect_element(r: elk.graph.Rect, spacing: f64, ox: f64, oy: f64) -> DCElement {
+    let half = spacing / 2.0
+    let x0 = r.x + ox - half
+    let y0 = r.y + oy - half
+    let x1 = x0 + r.width + spacing
+    let y1 = y0 + r.height + spacing
+    let pts: Vec<elk.graph.Point> = [
+        elk.graph.Point { x: x0, y: y0 },
+        elk.graph.Point { x: x0, y: y1 },
+        elk.graph.Point { x: x1, y: y1 },
+        elk.graph.Point { x: x1, y: y0 },
+    ]
+    new_dc_element(move pts)
+}
+
+priv fn nearest_side(pt: elk.graph.Point, node_rect: elk.graph.Rect) -> u64 {
+    let best = pt.y.abs()
+    let dir = DIR_NORTH
+    let d = (node_rect.height - pt.y).abs()
+    if d < best { best = d; dir = DIR_SOUTH }
+    d = pt.x.abs()
+    if d < best { best = d; dir = DIR_WEST }
+    d = (node_rect.width - pt.x).abs()
+    if d < best { dir = DIR_EAST }
+    dir
+}
+
+priv fn section_points(mut g: elk.graph.Graph, eid: elk.graph.EdgeId) -> Vec<elk.graph.Point> {
+    if g.edges[eid.i].sections.is_empty() {
+        g.edges[eid.i].sections.push(elk.graph.Section.new())
+    }
+    let sec = g.edges[eid.i].sections[0]
+    let pts: Vec<elk.graph.Point> = [sec.start]
+    for b in sec.bends { pts.push(b) }
+    pts.push(sec.end)
+    pts
+}
+
+priv fn apply_section_points(mut g: elk.graph.Graph, eid: elk.graph.EdgeId, pts: Vec<elk.graph.Point>) fails { elk.Error } {
+    if pts.len() < 2 { fail elk.Error.InvalidGraph("The vector chain must contain at least two vectors.") }
+    g.edges[eid.i].sections[0].start = pts[0]
+    let bends: Vec<elk.graph.Point> = []
+    for i in 1..(pts.len() - 1) { bends.push(pts[i]) }
+    g.edges[eid.i].sections[0].bends = move bends
+    g.edges[eid.i].sections[0].end = pts[pts.len() - 1]
+}
+
+priv fn import_graph(mut g: elk.graph.Graph, parent: elk.graph.NodeId, spacing: f64) -> Transformer fails { elk.Error } {
+    let raw_comps = split_components(g, parent)?
+    let t = Transformer {
+        parent, spacing
+        components: []
+        dimensions: elk.graph.Point {}
+        mapped: []
+        incoming_exts: []
+        outgoing_exts: []
+    }
+    let node_to_shape: Vec<Option<(u64, u64)>> = Vec.filled(g.nodes.len(), .None)
+    let edge_mapped = Vec.filled(g.edges.len(), false)
+    let edge_in_ext = Vec.filled(g.edges.len(), false)
+    let edge_out_ext = Vec.filled(g.edges.len(), false)
+
+    for ci in 0..raw_comps.len() {
+        let comp = DCComponent {
+            shapes: []
+            offset: elk.graph.Point {}
+            bounds: elk.graph.Point {}
+            min_corner: elk.graph.Point {}
+            changed: true
+        }
+        let edge_seen = Vec.filled(g.edges.len(), false)
+        let comp_edges: Vec<elk.graph.EdgeId> = []
+        for nid in raw_comps[ci] {
+            let nr = g.nodes[nid.i].rect
+            let shape_idx = comp.shapes.len()
+            comp.shapes.push(make_rect_element(nr, spacing, 0.0, 0.0))
+            node_to_shape[nid.i] = .Some((ci, shape_idx))
+            t.mapped.push(MappedItem { kind: .Node(nid), comp_idx: ci })
+            for lid in g.nodes[nid.i].labels {
+                comp.shapes.push(make_rect_element(g.labels[lid.i].rect, spacing, nr.x, nr.y))
+            }
+            for pid in g.nodes[nid.i].ports {
+                let pr = g.ports[pid.i].rect
+                comp.shapes.push(make_rect_element(pr, spacing, nr.x, nr.y))
+                let px = pr.x + nr.x
+                let py = pr.y + nr.y
+                for lid in g.ports[pid.i].labels {
+                    comp.shapes.push(make_rect_element(g.labels[lid.i].rect, spacing, px, py))
+                }
+            }
+            for eid in all_outgoing_edges(g, nid) {
+                if !edge_seen[eid.i] { edge_seen[eid.i] = true; comp_edges.push(eid) }
+            }
+            for eid in all_incoming_edges(g, nid) {
+                if !edge_seen[eid.i] { edge_seen[eid.i] = true; comp_edges.push(eid) }
+            }
+        }
+        for eid in comp_edges {
+            if edge_mapped[eid.i] { continue }
+            let sn = edge_src_node(g, eid)?
+            let tn = edge_tgt_node(g, eid)?
+            let thickness = g.edges[eid.i].props.double(elk.options.EDGE_THICKNESS, 1.0)
+            if g.nodes[sn.i].parent == g.nodes[tn.i].parent {
+                let pts = section_points(mut g, eid)
+                let contour = get_contour(pts, thickness + spacing)
+                comp.shapes.push(new_dc_element(move contour))
+                edge_mapped[eid.i] = true
+                t.mapped.push(MappedItem { kind: .Edge(eid), comp_idx: ci })
+                for lid in g.edges[eid.i].labels {
+                    comp.shapes.push(make_rect_element(g.labels[lid.i].rect, spacing, 0.0, 0.0))
+                    t.mapped.push(MappedItem { kind: .Label(lid), comp_idx: ci })
+                }
+            } else if g.nodes[tn.i].parent is .Some(tp) && sn == tp {
+                if !edge_in_ext[eid.i] && node_to_shape[tn.i] is .Some((tci, tsi)) {
+                    let pts = section_points(mut g, eid)
+                    let outer = pts[0]
+                    let inner = pts[1]
+                    let elem_idx = tsi
+                    if pts.len() > 2 {
+                        let fixed: Vec<elk.graph.Point> = [pts[k] for k in 1..pts.len()]
+                        let contour = get_contour(fixed, thickness + spacing)
+                        elem_idx = comp.shapes.len()
+                        comp.shapes.push(new_dc_element(move contour))
+                    } else if tci != ci {
+                        // Should not happen because tn is in this component, but guard safely
+                        elem_idx = 0
+                    }
+                    let dir = nearest_side(outer, g.nodes[sn.i].rect)
+                    let ext_w = thickness + spacing + (if dir_is_horizontal(dir) { (outer.y - inner.y).abs() } else { (outer.x - inner.x).abs() })
+                    let mid = if dir_is_horizontal(dir) {
+                        elk.graph.Point { x: inner.x, y: (inner.y + outer.y) / 2.0 }
+                    } else {
+                        elk.graph.Point { x: (inner.x + outer.x) / 2.0, y: inner.y }
+                    }
+                    add_dc_extension(mut comp.shapes[elem_idx], dir, mid, ext_w)
+                    edge_in_ext[eid.i] = true
+                    edge_mapped[eid.i] = true
+                    t.incoming_exts.push(ExtEdgeEntry { edge: eid, dir })
+                    t.mapped.push(MappedItem { kind: .Edge(eid), comp_idx: ci })
+                    for lid in g.edges[eid.i].labels {
+                        comp.shapes.push(make_rect_element(g.labels[lid.i].rect, spacing, 0.0, 0.0))
+                        t.mapped.push(MappedItem { kind: .Label(lid), comp_idx: ci })
+                    }
+                }
+            } else {
+                if !edge_out_ext[eid.i] && node_to_shape[sn.i] is .Some((sci, ssi)) {
+                    let raw_pts = section_points(mut g, eid)
+                    let pts: Vec<elk.graph.Point> = []
+                    let k = raw_pts.len()
+                    while k > 0 { k -= 1; pts.push(raw_pts[k]) }
+                    let outer = pts[0]
+                    let inner = pts[1]
+                    let elem_idx = ssi
+                    if pts.len() > 2 {
+                        let fixed: Vec<elk.graph.Point> = [pts[j] for j in 1..pts.len()]
+                        let contour = get_contour(fixed, thickness + spacing)
+                        elem_idx = comp.shapes.len()
+                        comp.shapes.push(new_dc_element(move contour))
+                    } else if sci != ci {
+                        elem_idx = 0
+                    }
+                    let dir = nearest_side(outer, g.nodes[tn.i].rect)
+                    let ext_w = thickness + spacing + (if dir_is_horizontal(dir) { (outer.y - inner.y).abs() } else { (outer.x - inner.x).abs() })
+                    let mid = if dir_is_horizontal(dir) {
+                        elk.graph.Point { x: inner.x, y: (inner.y + outer.y) / 2.0 }
+                    } else {
+                        elk.graph.Point { x: (inner.x + outer.x) / 2.0, y: inner.y }
+                    }
+                    add_dc_extension(mut comp.shapes[elem_idx], dir, mid, ext_w)
+                    edge_out_ext[eid.i] = true
+                    edge_mapped[eid.i] = true
+                    t.outgoing_exts.push(ExtEdgeEntry { edge: eid, dir })
+                    t.mapped.push(MappedItem { kind: .Edge(eid), comp_idx: ci })
+                    for lid in g.edges[eid.i].labels {
+                        comp.shapes.push(make_rect_element(g.labels[lid.i].rect, spacing, 0.0, 0.0))
+                        t.mapped.push(MappedItem { kind: .Label(lid), comp_idx: ci })
+                    }
+                }
+            }
+        }
+        t.components.push(move comp)
+    }
+    t
+}
+
+priv fn adjust_first_segment(src_rect: elk.graph.Rect, mut pts: Vec<elk.graph.Point>, dir: u64) {
+    match dir {
+        0 => { pts[0].y = 0.0 }
+        2 => { pts[0].y = src_rect.height }
+        3 => { pts[0].x = 0.0 }
+        _ => { pts[0].x = src_rect.width }
+    }
+}
+
+priv fn adjust_related_port(mut g: elk.graph.Graph, pid: elk.graph.PortId, pt: elk.graph.Point, dir: u64) {
+    if dir_is_horizontal(dir) {
+        g.ports[pid.i].rect.y = pt.y - g.ports[pid.i].rect.height / 2.0
+    } else {
+        g.ports[pid.i].rect.x = pt.x - g.ports[pid.i].rect.width / 2.0
+    }
+}
+
+priv fn apply_layout(mut g: elk.graph.Graph, t: Transformer) fails { elk.Error } {
+    let parent = t.parent
+    let new_w = t.dimensions.x
+    let new_h = t.dimensions.y
+    let old_w = g.nodes[parent.i].rect.width
+    let old_h = g.nodes[parent.i].rect.height
+    g.nodes[parent.i].rect.width = new_w
+    g.nodes[parent.i].rect.height = new_h
+    let x_fac = new_w / old_w
+    let y_fac = new_h / old_h
+    for lid in g.nodes[parent.i].labels.clone() {
+        g.labels[lid.i].rect.x = g.labels[lid.i].rect.x * x_fac
+        g.labels[lid.i].rect.y = g.labels[lid.i].rect.y * y_fac
+    }
+    for pid in g.nodes[parent.i].ports.clone() {
+        let px = g.ports[pid.i].rect.x
+        let py = g.ports[pid.i].rect.y
+        if px > 0.0 { g.ports[pid.i].rect.x = px * x_fac }
+        if py > 0.0 { g.ports[pid.i].rect.y = py * y_fac }
+    }
+    for item in t.mapped {
+        let off = t.components[item.comp_idx].offset
+        match item.kind {
+            .Node(nid) => {
+                g.nodes[nid.i].rect.x = g.nodes[nid.i].rect.x + off.x
+                g.nodes[nid.i].rect.y = g.nodes[nid.i].rect.y + off.y
+            }
+            .Label(lid) => {
+                g.labels[lid.i].rect.x = g.labels[lid.i].rect.x + off.x
+                g.labels[lid.i].rect.y = g.labels[lid.i].rect.y + off.y
+            }
+            .Edge(eid) => {
+                let pts = section_points(mut g, eid)
+                for i in 0..pts.len() {
+                    pts[i].x = pts[i].x + off.x
+                    pts[i].y = pts[i].y + off.y
+                }
+                apply_section_points(mut g, eid, pts)?
+                if g.edges[eid.i].props.has(elk.options.JUNCTION_POINTS) {
+                    let jpts = g.edges[eid.i].props.chain(elk.options.JUNCTION_POINTS)
+                    let shifted = [elk.graph.Point { x: p.x + off.x, y: p.y + off.y } for p in jpts]
+                    g.edges[eid.i].props.set(elk.options.JUNCTION_POINTS, elk.options.Value.Chain(move shifted))
+                }
+            }
+        }
+    }
+    let adjusted = Vec.filled(g.ports.len(), false)
+    for entry in t.incoming_exts {
+        let eid = entry.edge
+        let sn = edge_src_node(g, eid)?
+        let pts = section_points(mut g, eid)
+        adjust_first_segment(g.nodes[sn.i].rect, mut pts, entry.dir)
+        let first_pt = pts[0]
+        apply_section_points(mut g, eid, pts)?
+        if edge_src_port(g, eid) is .Some(pid) && !adjusted[pid.i] {
+            adjusted[pid.i] = true
+            adjust_related_port(mut g, pid, first_pt, entry.dir)
+        }
+    }
+    for entry in t.outgoing_exts {
+        let eid = entry.edge
+        let tn = edge_tgt_node(g, eid)?
+        let raw_pts = section_points(mut g, eid)
+        let rev: Vec<elk.graph.Point> = []
+        let k = raw_pts.len()
+        while k > 0 { k -= 1; rev.push(raw_pts[k]) }
+        adjust_first_segment(g.nodes[tn.i].rect, mut rev, entry.dir)
+        let pts: Vec<elk.graph.Point> = []
+        let m = rev.len()
+        while m > 0 { m -= 1; pts.push(rev[m]) }
+        let last_pt = pts[pts.len() - 1]
+        apply_section_points(mut g, eid, pts)?
+        if edge_tgt_port(g, eid) is .Some(pid) && !adjusted[pid.i] {
+            adjusted[pid.i] = true
+            adjust_related_port(mut g, pid, last_pt, entry.dir)
+        }
+    }
+}

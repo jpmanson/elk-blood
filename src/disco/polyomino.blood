@@ -1,0 +1,416 @@
+/// Polyomino grid, filling, sorting, traversal strategies, and packing (`org.eclipse.elk.alg.common.polyomino`).
+namespace elk.disco
+
+priv const DIR_NORTH: u64 = 0
+priv const DIR_EAST: u64 = 1
+priv const DIR_SOUTH: u64 = 2
+priv const DIR_WEST: u64 = 3
+
+priv const CELL_EMPTY: u8 = 0
+priv const CELL_BLOCKED: u8 = 1
+priv const CELL_WEAKLY_BLOCKED: u8 = 2
+
+priv fn dir_is_horizontal(d: u64) -> bool { d == DIR_EAST || d == DIR_WEST }
+
+@derive(Copy) priv struct PolyExt {
+    priv dir: u64
+    priv start: i64
+    priv end: i64
+}
+
+priv struct PlanarGrid {
+    priv cells: Vec<u8>
+    priv x_size: i64
+    priv y_size: i64
+    priv x_center: i64
+    priv y_center: i64
+}
+
+priv fn new_grid(w: i64, h: i64) -> PlanarGrid {
+    let total = if w > 0 && h > 0 { (w * h).to_u64() } else { 0u64 }
+    PlanarGrid {
+        cells: Vec.filled(total, CELL_EMPTY)
+        x_size: w
+        y_size: h
+        x_center: (w - 1) >> 1
+        y_center: (h - 1) >> 1
+    }
+}
+
+priv fn grid_get(grid: PlanarGrid, x: i64, y: i64) -> u8 fails { elk.Error } {
+    if x < 0 || y < 0 || x >= grid.x_size || y >= grid.y_size {
+        fail elk.Error.InvalidGraph("Grid is only of size ${grid.x_size}*${grid.y_size}. Requested point ($x, $y) is out of bounds.")
+    }
+    grid.cells[(y * grid.x_size + x).to_u64()]
+}
+
+priv fn grid_set(mut grid: PlanarGrid, x: i64, y: i64, val: u8) fails { elk.Error } {
+    if x < 0 || y < 0 || x >= grid.x_size || y >= grid.y_size {
+        fail elk.Error.InvalidGraph("Grid is only of size ${grid.x_size}*${grid.y_size}. Requested point ($x, $y) is out of bounds.")
+    }
+    grid.cells[(y * grid.x_size + x).to_u64()] = val
+}
+
+priv fn grid_weakly_block_area(mut grid: PlanarGrid, x0: i64, y0: i64, x1: i64, y1: i64) fails { elk.Error } {
+    let yi = y0
+    while yi <= y1 {
+        let xi = x0
+        while xi <= x1 {
+            if grid_get(grid, xi, yi)? != CELL_BLOCKED {
+                grid_set(mut grid, xi, yi, CELL_WEAKLY_BLOCKED)?
+            }
+            xi += 1
+        }
+        yi += 1
+    }
+}
+
+priv fn grid_weakly_intersects_area(grid: PlanarGrid, x0: i64, y0: i64, x1: i64, y1: i64) -> bool fails { elk.Error } {
+    let yi = y0
+    while yi <= y1 {
+        let xi = x0
+        while xi <= x1 {
+            if grid_get(grid, xi, yi)? == CELL_BLOCKED { return true }
+            xi += 1
+        }
+        yi += 1
+    }
+    false
+}
+
+priv struct Polyomino {
+    priv comp_idx: u64
+    priv grid: PlanarGrid
+    priv exts: Vec<PolyExt>
+    priv x: i64
+    priv y: i64
+    priv cell_size_x: f64
+    priv cell_size_y: f64
+}
+
+priv fn fill_polyomino(mut poly: Polyomino) fails { elk.Error } {
+    let w = poly.grid.x_size
+    let h = poly.grid.y_size
+    if w <= 0 || h <= 0 { return }
+    let north = Vec.filled(w.to_u64(), 0i64)
+    let south = Vec.filled(w.to_u64(), 0i64)
+    let east = Vec.filled(h.to_u64(), 0i64)
+    let west = Vec.filled(h.to_u64(), 0i64)
+    for xi in 0..w.to_u64() {
+        let y = 0i64
+        while y < h && grid_get(poly.grid, xi.to_i64(), y)? != CELL_BLOCKED { y += 1 }
+        north[xi] = y
+    }
+    for xi in 0..w.to_u64() {
+        let y = h - 1
+        while y >= 0 && grid_get(poly.grid, xi.to_i64(), y)? != CELL_BLOCKED { y -= 1 }
+        south[xi] = y
+    }
+    for yi in 0..h.to_u64() {
+        let x = 0i64
+        while x < w && grid_get(poly.grid, x, yi.to_i64())? != CELL_BLOCKED { x += 1 }
+        east[yi] = x
+    }
+    for yi in 0..h.to_u64() {
+        let x = w - 1
+        while x >= 0 && grid_get(poly.grid, x, yi.to_i64())? != CELL_BLOCKED { x -= 1 }
+        west[yi] = x
+    }
+    for xi in 0..w.to_u64() {
+        let x = xi.to_i64()
+        for yi in 0..h.to_u64() {
+            let y = yi.to_i64()
+            if x < west[yi] && x > east[yi] && y < south[xi] && y > north[xi] {
+                grid_set(mut poly.grid, x, y, CELL_BLOCKED)?
+            }
+        }
+    }
+}
+
+priv fn grid_intersects_poly(grid: PlanarGrid, poly: Polyomino, off_x: i64, off_y: i64) -> bool fails { elk.Error } {
+    let pw = poly.grid.x_size
+    let ph = poly.grid.y_size
+    let x = 0i64
+    while x < pw {
+        let xt = x - poly.grid.x_center + off_x + grid.x_center
+        let y = 0i64
+        while y < ph {
+            let yt = y - poly.grid.y_center + off_y + grid.y_center
+            if xt >= 0 && yt >= 0 && xt < grid.x_size && yt < grid.y_size {
+                let pc = grid_get(poly.grid, x, y)?
+                let gc = grid_get(grid, xt, yt)?
+                if (pc != CELL_EMPTY && gc == CELL_BLOCKED) || (pc == CELL_BLOCKED && gc != CELL_EMPTY) {
+                    return true
+                }
+            }
+            y += 1
+        }
+        x += 1
+    }
+    let left_x = grid.x_center - poly.grid.x_center + off_x
+    let right_x = left_x + pw
+    let top_y = grid.y_center - poly.grid.y_center + off_y
+    let bottom_y = top_y + ph
+    for ext in poly.exts {
+        let hit = match ext.dir {
+            0 => grid_weakly_intersects_area(grid, left_x + ext.start, 0, left_x + ext.end, top_y - 1)?
+            1 => grid_weakly_intersects_area(grid, right_x, top_y + ext.start, grid.x_size - 1, top_y + ext.end)?
+            2 => grid_weakly_intersects_area(grid, left_x + ext.start, bottom_y, left_x + ext.end, grid.y_size - 1)?
+            _ => grid_weakly_intersects_area(grid, 0, top_y + ext.start, left_x - 1, top_y + ext.end)?
+        }
+        if hit { return true }
+    }
+    false
+}
+
+priv fn grid_add_poly(mut grid: PlanarGrid, mut poly: Polyomino, off_x: i64, off_y: i64) fails { elk.Error } {
+    let pw = poly.grid.x_size
+    let ph = poly.grid.y_size
+    let x = 0i64
+    while x < pw {
+        let xt = x - poly.grid.x_center + off_x + grid.x_center
+        let y = 0i64
+        while y < ph {
+            let yt = y - poly.grid.y_center + off_y + grid.y_center
+            let pc = grid_get(poly.grid, x, y)?
+            if pc == CELL_BLOCKED {
+                if grid_get(grid, xt, yt)? != CELL_WEAKLY_BLOCKED {
+                    grid_set(mut grid, xt, yt, CELL_BLOCKED)?
+                }
+            } else if pc == CELL_WEAKLY_BLOCKED {
+                if grid_get(grid, xt, yt)? != CELL_BLOCKED {
+                    grid_set(mut grid, xt, yt, CELL_WEAKLY_BLOCKED)?
+                }
+            }
+            y += 1
+        }
+        x += 1
+    }
+    poly.x = grid.x_center - poly.grid.x_center + off_x
+    poly.y = grid.y_center - poly.grid.y_center + off_y
+    for ext in poly.exts {
+        match ext.dir {
+            0 => grid_weakly_block_area(mut grid, poly.x + ext.start, 0, poly.x + ext.end, poly.y - 1)?
+            1 => grid_weakly_block_area(mut grid, poly.x + pw, poly.y + ext.start, grid.x_size - 1, poly.y + ext.end)?
+            2 => grid_weakly_block_area(mut grid, poly.x + ext.start, poly.y + ph, poly.x + ext.end, grid.y_size - 1)?
+            _ => grid_weakly_block_area(mut grid, 0, poly.y + ext.start, poly.x - 1, poly.y + ext.end)?
+        }
+    }
+}
+
+priv fn grid_filled_bounds(grid: PlanarGrid) -> (i64, i64, i64, i64) {
+    let min_x = 2147483647i64
+    let max_x = -2147483648i64
+    let min_y = 2147483647i64
+    let max_y = -2147483648i64
+    let xi = 0i64
+    while xi < grid.x_size {
+        let yi = 0i64
+        while yi < grid.y_size {
+            if grid.cells[(yi * grid.x_size + xi).to_u64()] == CELL_BLOCKED {
+                if xi < min_x { min_x = xi }
+                if xi > max_x { max_x = xi }
+                if yi < min_y { min_y = yi }
+                if yi > max_y { max_y = yi }
+            }
+            yi += 1
+        }
+        xi += 1
+    }
+    (min_x, min_y, max_x - min_x + 1, max_y - min_y + 1)
+}
+
+priv fn ext_dir_mask(exts: Vec<PolyExt>) -> u64 {
+    let mask = 0u64
+    for e in exts { mask = mask | (1u64 << e.dir) }
+    mask
+}
+
+priv fn popcount4(mask: u64) -> u64 {
+    ((mask >> 0) & 1) + ((mask >> 1) & 1) + ((mask >> 2) & 1) + ((mask >> 3) & 1)
+}
+
+priv fn is_corner_case(exts: Vec<PolyExt>) -> u64 {
+    let mask = ext_dir_mask(exts)
+    if popcount4(mask) != 2 { return 0 }
+    let horiz = ((mask >> DIR_EAST) & 1) + ((mask >> DIR_WEST) & 1)
+    if horiz % 2 == 0 { 0 } else { 1 }
+}
+
+priv fn cmp_u64(a: u64, b: u64) -> std.Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn cmp_i64(a: i64, b: i64) -> std.Ordering {
+    if a < b { .Less } else if a > b { .Greater } else { .Equal }
+}
+
+priv fn perimeter_with_shape(p: Polyomino) -> i64 {
+    let w = p.grid.x_size
+    let h = p.grid.y_size
+    if w < h { w * w + h } else { w + h * h }
+}
+
+priv fn succ_spiral(x: i64, y: i64) -> (i64, i64) {
+    let ax = if x < 0 { -x } else { x }
+    let ay = if y < 0 { -y } else { y }
+    let cost = if ax > ay { ax } else { ay }
+    if x < cost && y == -cost { return (x + 1, y) }
+    if x == cost && y < cost { return (x, y + 1) }
+    if x >= -cost && y == cost { return (x - 1, y) }
+    (x, y - 1)
+}
+
+priv fn succ_line_by_line(x: i64, y: i64) -> (i64, i64) {
+    if x >= 0 {
+        if x == y { return (-x - 1, -x - 1) }
+        if x == -y { return (-x, y + 1) }
+    }
+    let ax = if x < 0 { -x } else { x }
+    let ay = if y < 0 { -y } else { y }
+    if ax > ay {
+        if x < 0 { return (-x, y) }
+        return (-x, y + 1)
+    }
+    (x + 1, y)
+}
+
+priv fn succ_manhattan(x: i64, y: i64) -> (i64, i64) {
+    if x == 0 && y == 0 { return (0, -1) }
+    if x == -1 && y <= 0 { return (0, y - 2) }
+    if x <= 0 && y > 0 { return (x - 1, y - 1) }
+    if x >= 0 && y < 0 { return (x + 1, y + 1) }
+    if x > 0 && y >= 0 { return (x - 1, y + 1) }
+    (x + 1, y - 1)
+}
+
+priv fn succ_jitter(x: i64, y: i64) -> (i64, i64) {
+    let ax = if x < 0 { -x } else { x }
+    let ay = if y < 0 { -y } else { y }
+    let cost = if ax > ay { ax } else { ay }
+    if x <= 0 && x == y { return (0, y - 1) }
+    if x == -cost && y != cost {
+        let nx = if y >= 0 { y + 1 } else { y }
+        return (nx, x)
+    }
+    (-y, x)
+}
+
+priv fn succ_quadrants(x: i64, y: i64, dir_mask: u64, base_kind: u64) -> (i64, i64) {
+    let has_n = (dir_mask & (1u64 << DIR_NORTH)) != 0
+    let has_s = (dir_mask & (1u64 << DIR_SOUTH)) != 0
+    let has_e = (dir_mask & (1u64 << DIR_EAST)) != 0
+    let has_w = (dir_mask & (1u64 << DIR_WEST)) != 0
+    let pos_y = !(has_n && !has_s)
+    let neg_y = !(!has_n && has_s)
+    let neg_x = !(has_e && !has_w)
+    let pos_x = !(!has_e && has_w)
+    let cx = x
+    let cy = y
+    loop {
+        let (nx, ny) = match base_kind {
+            1 => succ_line_by_line(cx, cy)
+            2 => succ_manhattan(cx, cy)
+            _ => succ_jitter(cx, cy)
+        }
+        let ok_x = if nx < 0 { neg_x } else { pos_x }
+        let ok_y = if ny < 0 { neg_y } else { pos_y }
+        if ok_x && ok_y { return (nx, ny) }
+        cx = nx
+        cy = ny
+    }
+}
+
+priv fn next_coords(x: i64, y: i64, poly: Polyomino, strategy: u64) -> (i64, i64) {
+    let mask = ext_dir_mask(poly.exts)
+    match strategy {
+        0 => succ_spiral(x, y)
+        1 => succ_line_by_line(x, y)
+        2 => succ_manhattan(x, y)
+        3 => succ_jitter(x, y)
+        4 => succ_quadrants(x, y, mask, 1)
+        5 => succ_quadrants(x, y, mask, 2)
+        6 => succ_quadrants(x, y, mask, 3)
+        7 => if !poly.exts.is_empty() { succ_quadrants(x, y, mask, 2) } else { succ_quadrants(x, y, mask, 1) }
+        8 => if !poly.exts.is_empty() { succ_quadrants(x, y, mask, 2) } else { succ_quadrants(x, y, mask, 3) }
+        _ => succ_quadrants(x, y, mask, 3)
+    }
+}
+
+/// `Polyominoes` + `PolyominoCompactor.packPolyominoes`.
+/// Note: `DisCoPolyominoCompactor` constructs `Polyominoes` without copying graph properties,
+/// so low-level/high-level sort and traversal strategy use their PolyominoOptions defaults.
+priv fn pack_polyominoes(
+    mut polys: Vec<Polyomino>,
+    aspect_ratio: f64,
+    fill: bool,
+    low_level_sort: u64,
+    high_level_sort: u64,
+    traversal: u64,
+) -> PlanarGrid fails { elk.Error } {
+    let grid_w = 0i64
+    let grid_h = 0i64
+    for i in 0..polys.len() {
+        if fill { fill_polyomino(mut polys[i])? }
+        grid_w += polys[i].grid.x_size
+        grid_h += polys[i].grid.y_size
+    }
+    if !polys.is_empty() {
+        grid_w += polys[0].grid.x_size
+        grid_h += polys[0].grid.y_size
+    }
+    grid_w *= 2
+    grid_h *= 2
+    if aspect_ratio > 1.0 {
+        grid_w = (grid_w.to_f64() * aspect_ratio).ceil().to_i64()
+    } else {
+        grid_h = (grid_h.to_f64() / aspect_ratio).ceil().to_i64()
+    }
+    let grid = new_grid(grid_w, grid_h)
+    // Low-level sort (descending)
+    let order = elk.util.java_order(polys.len(), { i, j =>
+        match low_level_sort {
+            0 => cmp_i64(polys[j].grid.x_size + polys[j].grid.y_size, polys[i].grid.x_size + polys[i].grid.y_size)
+            _ => cmp_i64(perimeter_with_shape(polys[j]), perimeter_with_shape(polys[i]))
+        }
+    })
+    let sorted: Vec<Polyomino> = []
+    for idx in order { sorted.push(polys[idx].clone()) }
+    polys = move sorted
+    // High-level sort (stable passes matching Java List.sort)
+    if high_level_sort == 1 {
+        let o1 = elk.util.java_order(polys.len(), { i, j => cmp_u64(polys[i].exts.len(), polys[j].exts.len()) })
+        let s1: Vec<Polyomino> = [polys[idx].clone() for idx in o1]
+        polys = move s1
+        let o2 = elk.util.java_order(polys.len(), { i, j =>
+            let d1 = if popcount4(ext_dir_mask(polys[i].exts)) == 1 { 1u64 } else { 0u64 }
+            let d2 = if popcount4(ext_dir_mask(polys[j].exts)) == 1 { 1u64 } else { 0u64 }
+            cmp_u64(d1, d2)
+        })
+        let s2: Vec<Polyomino> = [polys[idx].clone() for idx in o2]
+        polys = move s2
+        let o3 = elk.util.java_order(polys.len(), { i, j => cmp_u64(is_corner_case(polys[i].exts), is_corner_case(polys[j].exts)) })
+        let s3: Vec<Polyomino> = [polys[idx].clone() for idx in o3]
+        polys = move s3
+    } else {
+        let o1 = elk.util.java_order(polys.len(), { i, j => cmp_u64(polys[i].exts.len(), polys[j].exts.len()) })
+        let s1: Vec<Polyomino> = [polys[idx].clone() for idx in o1]
+        polys = move s1
+        let o2 = elk.util.java_order(polys.len(), { i, j =>
+            cmp_u64(popcount4(ext_dir_mask(polys[i].exts)), popcount4(ext_dir_mask(polys[j].exts)))
+        })
+        let s2: Vec<Polyomino> = [polys[idx].clone() for idx in o2]
+        polys = move s2
+    }
+    for i in 0..polys.len() {
+        let ox = 0i64
+        let oy = 0i64
+        while grid_intersects_poly(grid, polys[i], ox, oy)? {
+            let (nx, ny) = next_coords(ox, oy, polys[i], traversal)
+            ox = nx
+            oy = ny
+        }
+        grid_add_poly(mut grid, mut polys[i], ox, oy)?
+    }
+    grid
+}
