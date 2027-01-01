@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    # Branches of this repository are already tested when they are pushed.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BLOOD_VERSION: 0.0.28
+      # Of blood-0.0.28-linux-x86_64.tar.gz, as its release lists it in SHA256SUMS.txt.
+      BLOOD_SHA256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tests/oracle/package-lock.json
+
+      - name: Install Blood
+        run: |
+          archive="$RUNNER_TEMP/blood.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-x86_64.tar.gz"
+          echo "$BLOOD_SHA256  $archive" | sha256sum -c
+          home="$HOME/.blood/toolchains/v$BLOOD_VERSION"
+          mkdir -p "$home"
+          tar -xzf "$archive" -C "$home"
+          ln -s "toolchains/v$BLOOD_VERSION" "$HOME/.blood/default"
+          echo "$HOME/.blood/default" >> "$GITHUB_PATH"
+          "$home/blood" --version
+
+      - run: blood check
+      - run: blood lint
+      - run: blood test
+      - run: blood build -o build/elk
+
+      - name: Compare with elkjs
+        working-directory: tests/oracle
+        run: |
+          npm ci --ignore-scripts
+          node ci.js

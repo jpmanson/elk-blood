@@ -74,6 +74,9 @@ compactación tras el trazado y de componentes conexas. `INSIDE_LOOPS=1` traza s
 `TOPDOWN=1` calcula grafos anidados desde la raíz hacia dentro. Las opciones se pueden combinar, salvo los
 valores de una misma.
 
+`node ci.js` ejecuta varios lotes a la vez con semillas fijas y falla si hay alguna diferencia. GitHub Actions lo hace en cada
+push, junto con `blood check`, `blood lint` y `blood test` (`.github/workflows/ci.yml`).
+
 `TOLERANCE=0` exige igualdad exacta; `REASONS=1` muestra los errores en que coinciden ambos.
 
 ## Diferencias deliberadas
@@ -140,6 +143,8 @@ valores de una misma.
   `elkjs` queda en bucle infinito; este port devuelve `Error.InvalidGraph`. En árboles simétricos con
   `optimizationCriteria: EDGE_LENGTH`, empates exactos de longitud pueden elegir un ángulo simétrico por diferencias de
   1 ULP entre `libm` y V8 en `sin`/`cos`.
+- **`radial` con `rotation.computeAdditionalWedgeSpace`:** si el primer hijo y el último quedan en lados opuestos, un
+  redondeo puede hacer que ELK devuelva `null` en todas las coordenadas. Este port no.
 - **`nodeSize.fixedGraphSize` con puertos que conectan hacia dentro:** ELK ajusta el tamaño de todos modos. El sitio para
   puertos y etiquetas solo cuenta si el nodo tiene su propio `nodeSize.minimum`. Este port hace lo mismo.
 - **`force`:** con `EADES` y nodos justo a distancia 0 (`1/d²` o `100`), una diferencia en el último decimal de `Math.log`

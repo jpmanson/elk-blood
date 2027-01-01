@@ -356,7 +356,9 @@ priv fn rotate_graph(mut g: elk.graph.Graph, parent: elk.graph.NodeId, root: elk
         let fvy = fr.y + fr.height / 2.0
         let alpha = target_angle
         if alpha <= 0.0 { alpha += TWO_PI }
-        let wedge_angle = ((lvx * fvx + lvy * fvy) / ((lvx * lvx + lvy * lvy).sqrt() * (fvx * fvx + fvy * fvy).sqrt())).acos()
+        let cosine = (lvx * fvx + lvy * fvy) / ((lvx * lvx + lvy * lvy).sqrt() * (fvx * fvx + fvy * fvy).sqrt())
+        // Rounding can take it just past 1 or -1, where ELK gets NaN for the whole layout.
+        let wedge_angle = elk.util.java_max(-1.0, elk.util.java_min(1.0, cosine)).acos()
         if wedge_angle <= 0.0 { wedge_angle += TWO_PI }
         let align_angle = lvy.atan2(lvx)
         if align_angle <= 0.0 { align_angle += TWO_PI }

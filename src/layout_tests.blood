@@ -1544,3 +1544,9 @@ test "force separates the bend points of opposite edges" {
     let out = std.json.Value.parse(layout_json(r#"{"id":"root","layoutOptions":{"algorithm":"force"},"children":[{"id":"a","width":30,"height":30},{"id":"b","width":30,"height":30}],"edges":[{"id":"e1","sources":["a"],"targets":["b"],"layoutOptions":{"elk.force.repulsivePower":1}},{"id":"e2","sources":["b"],"targets":["a"],"layoutOptions":{"elk.force.repulsivePower":1}}]}"#)?)?
     assert at(out, "edges/0/sections/0/bendPoints/0/y")? != at(out, "edges/1/sections/0/bendPoints/0/y")?
 }
+
+test "radial rotates a graph whose children are opposite each other" {
+    let out = std.json.Value.parse(layout_json(r#"{"id":"root","width":65,"height":120,"layoutOptions":{"algorithm":"elk.radial","elk.radial.rotate":true,"elk.radial.rotation.computeAdditionalWedgeSpace":true},"children":[{"id":"n0","width":34,"height":24},{"id":"n1","width":53,"height":27,"children":[{"id":"n4","width":53,"height":20},{"id":"n5","width":33,"height":31}],"edges":[{"id":"e7","sources":["n4"],"targets":["n5"]}],"layoutOptions":{"algorithm":"org.eclipse.elk.radial","elk.radial.radius":116}},{"id":"n9","width":45,"height":41}],"edges":[{"id":"e10","sources":["n0"],"targets":["n1"]},{"id":"e11","sources":["n0"],"targets":["n9"]}]}"#)?)?
+    assert (at(out, "width")? - 184.68878652806828).abs() < 1e-6
+    assert (at(out, "height")? - 502.05221490352943).abs() < 1e-6
+}

@@ -1,4 +1,4 @@
-// elkjs without eight bugs that would hide everything else. Each patch has to find its place in the source.
+// elkjs without ten bugs that would hide everything else. Each patch has to find its place in the source.
 const fs = require('fs'), Module = require('module'), ELK = require('elkjs/lib/elk-api.js').default;
 const file = require.resolve('elkjs/lib/elk-worker.js');
 const patches = [
@@ -24,6 +24,12 @@ const patches = [
   // gets wrong distances between nodes, mostly in graphs with more than ten of them. A sorted array is a valid heap.
   [/\$remove_25\(nodes, v\);(?=\n\s*checkCriticalState_0\(\$offer\(nodes, v\))/, 1, () => `nodes.heap.array.splice(nodes.heap.array.indexOf(v), 1);
         nodes.heap.array.sort((a, b) => dist[a.id_0] - dist[b.id_0]);`],
+  // RadialCompaction and AnnulusWedgeCompaction may move nodes inwards forever, as they never overlap anything.
+  [/while \(!isOverlapping\) \{/, 2, found => `let moves = 0;
+  ${found}
+    if (++moves > 100000) throw new Error('compaction does not end');`],
+  // AngleRotation gets NaN if rounding takes the cosine of an angle just past 1 or -1.
+  [/wedgeAngle = \$wnd\.Math\.acos\((.*)\);/, 1, found => found.replace(/acos\((.*)\);/, 'acos(Math.max(-1, Math.min(1, $1)));')],
   // PartitionMidprocessor connects partitions even if that closes a cycle, and then layering may never end.
   [/\$connectNodes\(castTo\(\$get\(partitionToNodesMap, firstId\)[^\n]*\n[^\n]*\n  \}/, 1, found => `${found}
   const state = new Map(), visit = node => {
