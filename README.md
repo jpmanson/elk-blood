@@ -88,8 +88,8 @@ charge: [Point { x: 64.0, y: 124.0 }, Point { x: 64.0, y: 161.0 }]
 - **Repeatable.** `layout` does not change the graph, so you can set another option and lay it out again.
 - **Strict.** `set_option` fails with `InvalidOption` if the name or the value has a typo.
 
-There are also ports (`add_port`), labels (`add_label`) and starting positions (`set_pos`). To see everything, run
-`blood map src/graph.blood --docs` in this repository.
+There are also ports (`add_port`), labels (`add_label`), starting positions (`set_pos`), and SVG export (`layout.to_svg()` or `layout.to_svg_with(elk.SvgStyle { .. })`). To see everything, run
+`blood map src/graph.blood --docs` or `blood map src/svg.blood --docs` in this repository.
 
 ### With JSON
 
@@ -107,7 +107,7 @@ let result = elk.layout_json(r#"{
 }"#)?
 ```
 
-As in ELK, these coordinates are relative: those of a node to its parent, and those of an edge to its `container`.
+As in ELK, these coordinates are relative: those of a node to its parent, and those of an edge to its `container`. To go straight from JSON to a standalone SVG string, call `elk.layout_svg(text)` (or `elk.layout_svg_with(text, style)`).
 
 ### Errors
 
@@ -129,7 +129,7 @@ git clone https://github.com/jpmanson/elk-blood && cd elk-blood
 blood build elk.cli.main -o build/elk
 
 build/elk < examples/tree.json                                      # JSON with coordinates
-build/elk < examples/tree.json | node examples/render.js > tree.svg # a picture
+build/elk --svg < examples/tree.json > tree.svg                     # standalone SVG directly
 build/elk --lines < graphs.jsonl                                    # one graph per line
 ```
 

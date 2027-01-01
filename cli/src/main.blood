@@ -1,8 +1,8 @@
-/// `elk [--lines] < graph.json`: prints the laid-out graph.
+/// `elk [--lines | --svg] < graph.json`: prints the laid-out graph as JSON or SVG.
 namespace elk.cli
 
 /// With `--lines`, standard input holds one graph per line, and a graph that fails prints
-/// `{"error": ".."}` instead of stopping the run.
+/// `{"error": ".."}` instead of stopping the run. With `--svg`, prints a standalone SVG document.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     try {
         let args = std.os.args()
@@ -13,6 +13,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
                 let result = elk.layout_json(line) catch { e => "{\"error\":${std.json.encode("$e")}}" }
                 std.sys.Stdio.write_out("$result\n")?
             }
+        } else if args.len() > 0 && args[0] == "--svg" {
+            let result = elk.layout_svg(input)?
+            std.sys.Stdio.write_out(result)?
         } else {
             let result = elk.layout_json(input)?
             std.sys.Stdio.write_out("$result\n")?

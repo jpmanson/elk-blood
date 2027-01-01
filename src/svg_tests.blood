@@ -1,0 +1,43 @@
+namespace elk
+
+test "Layout.to_svg renders groups, nodes, ports, edges, labels and escapes XML" {
+    let g = Graph.new()
+    g.set_option(.Graph, "elk.direction", "DOWN")?
+    g.set_option(.Graph, "elk.hierarchyHandling", "INCLUDE_CHILDREN")?
+
+    let grp = g.add_node("grp", 0.0, 0.0)
+    let _ = g.add_label(.Node(grp), "Group <A & B>", 90.0, 16.0)
+    let a = g.add_child(grp, "a", 80.0, 40.0)
+    let _ = g.add_label(.Node(a), "Node \"1\"", 50.0, 16.0)
+    let p = g.add_port(a, "p1", 8.0, 8.0)
+    let b = g.add_node("b", 80.0, 40.0)
+    let e = g.add_edge("e1", .Port(p), .Node(b))
+    let _ = g.add_label(.Edge(e), "go", 20.0, 14.0)
+
+    let laid = g.layout()?
+    let svg = laid.to_svg()
+    assert svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\"")
+    assert svg.ends_with("</svg>\n")
+    assert svg.contains("id=\"elk-arrow\"")
+    assert svg.contains("class=\"elk-groups\"")
+    assert svg.contains("class=\"elk-nodes\"")
+    assert svg.contains("class=\"elk-ports\"")
+    assert svg.contains("class=\"elk-edges\"")
+    assert svg.contains("Group &lt;A &amp; B&gt;")
+    assert svg.contains("Node &quot;1&quot;")
+    assert svg.contains(">go</text>")
+
+    let dark = laid.to_svg_with(SvgStyle { background: "", arrows: false, node_fill: "#222" })
+    assert !dark.contains("elk-arrow")
+    assert dark.contains("fill=\"#222\"")
+}
+
+test "layout_svg renders splines and empty graphs cleanly" {
+    let splines = layout_svg(r#"{"id":"root","layoutOptions":{"elk.edgeRouting":"SPLINES"},"children":[{"id":"a","width":60,"height":30},{"id":"b","width":60,"height":30},{"id":"c","width":60,"height":30}],"edges":[{"id":"e1","sources":["a"],"targets":["b"]},{"id":"e2","sources":["a"],"targets":["c"]},{"id":"e3","sources":["b"],"targets":["c"]}]}"#)?
+    assert splines.starts_with("<svg ")
+    assert splines.contains("<path d=\"M")
+    assert splines.contains("C")
+
+    let empty = layout_svg(r#"{"id":"root"}"#)?
+    assert empty.contains("viewBox=\"-12 -12 24 24\"")
+}

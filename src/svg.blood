@@ -1,0 +1,215 @@
+/// Rendering a `Layout` to a standalone SVG string.
+namespace elk
+
+/// Colors, sizes and geometry options for `Layout.to_svg_with`.
+pub struct SvgStyle {
+    pub padding: f64 = 12.0
+    /// Canvas background color; an empty string leaves it transparent.
+    pub background: str = "#ffffff"
+    pub node_fill: str = "#ffffff"
+    pub node_stroke: str = "#8a94a1"
+    pub group_fill: str = "#f1f5f9"
+    pub group_stroke: str = "#cbd5e1"
+    pub port_fill: str = "#ffffff"
+    pub port_stroke: str = "#59626e"
+    pub edge_stroke: str = "#59626e"
+    pub edge_width: f64 = 1.4
+    pub text_fill: str = "#171a1f"
+    pub label_fill: str = "#565e69"
+    pub font_family: str = "ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif"
+    pub font_size: f64 = 13.0
+    pub node_radius: f64 = 6.0
+    pub group_radius: f64 = 10.0
+    pub bend_radius: f64 = 6.0
+    pub arrows: bool = true
+}
+
+/// Renders the layout as a standalone SVG document using the default style.
+pub fn Layout.to_svg(l: Layout) -> str { l.to_svg_with(SvgStyle {}) }
+
+/// Renders the layout as a standalone SVG document with custom styling.
+pub fn Layout.to_svg_with(l: Layout, style: SvgStyle) -> str {
+    let sz = l.size()
+    let pad = finite(style.padding)
+    let vw = elk.util.java_max(0.0, finite(sz.x)) + 2.0 * pad
+    let vh = elk.util.java_max(0.0, finite(sz.y)) + 2.0 * pad
+    let vx = -pad
+    let vy = -pad
+
+    let out = std.bytes.Bytes.new()
+    out.push_str("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${n(vw)}\" height=\"${n(vh)}\" viewBox=\"${n(vx)} ${n(vy)} ${n(vw)} ${n(vh)}\">\n")
+    if style.arrows {
+        out.push_str("<defs><marker id=\"elk-arrow\" viewBox=\"0 0 8 8\" refX=\"7\" refY=\"4\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M0 0L8 4L0 8Z\" fill=\"${esc(style.edge_stroke)}\"/></marker></defs>\n")
+    }
+    if !style.background.is_empty() {
+        out.push_str("<rect x=\"${n(vx)}\" y=\"${n(vy)}\" width=\"${n(vw)}\" height=\"${n(vh)}\" fill=\"${esc(style.background)}\"/>\n")
+    }
+
+    // 1. Groups (pre-order so nested groups render on top of their parents)
+    out.push_str("<g class=\"elk-groups\">\n")
+    for i in 1..l.inner.nodes.len() {
+        if l.inner.nodes[i].children.is_empty() { continue }
+        let r = l.node_rect(NodeId { i })
+        out.push_str("<rect x=\"${n(r.x)}\" y=\"${n(r.y)}\" width=\"${n(nn(r.width))}\" height=\"${n(nn(r.height))}\" rx=\"${n(style.group_radius)}\" fill=\"${esc(style.group_fill)}\" stroke=\"${esc(style.group_stroke)}\" stroke-width=\"1.25\"/>\n")
+    }
+    out.push_str("</g>\n")
+
+    // 2. Edges + junction points
+    let root_splines = l.inner.nodes[0].props.ordinal(elk.options.EDGE_ROUTING) == elk.options.EDGE_ROUTING_SPLINES
+    out.push_str("<g class=\"elk-edges\" fill=\"none\" stroke=\"${esc(style.edge_stroke)}\" stroke-width=\"${n(style.edge_width)}\">\n")
+    for i in 0..l.inner.edges.len() {
+        let eid = EdgeId { i }
+        let container = l.inner.edges[i].container
+        let is_spline = root_splines || l.inner.nodes[container.i].props.ordinal(elk.options.EDGE_ROUTING) == elk.options.EDGE_ROUTING_SPLINES
+        for pts in l.edge_sections(eid) {
+            if pts.len() < 2 { continue }
+            let d = edge_path(pts, is_spline, style.bend_radius)
+            let marker = if style.arrows { " marker-end=\"url(#elk-arrow)\"" } else { "" }
+            out.push_str("<path d=\"$d\"$marker/>\n")
+        }
+        for jp in l.edge_junction_points(eid) {
+            out.push_str("<circle cx=\"${n(jp.x)}\" cy=\"${n(jp.y)}\" r=\"2.5\" fill=\"${esc(style.edge_stroke)}\" stroke=\"none\"/>\n")
+        }
+    }
+    out.push_str("</g>\n")
+
+    // 3. Leaf nodes
+    out.push_str("<g class=\"elk-nodes\">\n")
+    for i in 1..l.inner.nodes.len() {
+        if !l.inner.nodes[i].children.is_empty() { continue }
+        let r = l.node_rect(NodeId { i })
+        out.push_str("<rect x=\"${n(r.x)}\" y=\"${n(r.y)}\" width=\"${n(nn(r.width))}\" height=\"${n(nn(r.height))}\" rx=\"${n(style.node_radius)}\" fill=\"${esc(style.node_fill)}\" stroke=\"${esc(style.node_stroke)}\" stroke-width=\"1.25\"/>\n")
+    }
+    out.push_str("</g>\n")
+
+    // 4. Ports
+    if !l.inner.ports.is_empty() {
+        out.push_str("<g class=\"elk-ports\">\n")
+        for i in 0..l.inner.ports.len() {
+            let r = l.port_rect(PortId { i })
+            out.push_str("<rect x=\"${n(r.x)}\" y=\"${n(r.y)}\" width=\"${n(nn(r.width))}\" height=\"${n(nn(r.height))}\" rx=\"1.5\" fill=\"${esc(style.port_fill)}\" stroke=\"${esc(style.port_stroke)}\" stroke-width=\"1.25\"/>\n")
+        }
+        out.push_str("</g>\n")
+    }
+
+    // 5. Labels
+    if !l.inner.labels.is_empty() {
+        out.push_str("<g class=\"elk-labels\" font-family=\"${esc(style.font_family)}\" font-size=\"${n(style.font_size)}\" text-anchor=\"middle\" dominant-baseline=\"central\">\n")
+        for i in 0..l.inner.labels.len() {
+            let lbl = l.inner.labels[i]
+            if lbl.text.is_empty() { continue }
+            let r = l.label_rect(LabelId { i })
+            let cx = r.x + r.width / 2.0
+            let cy = r.y + r.height / 2.0
+            let fill = style.label_fill
+            let weight = "400"
+            match lbl.owner {
+                .Node(nid) => {
+                    if nid.i > 0 {
+                        let is_group = !l.inner.nodes[nid.i].children.is_empty()
+                        if is_group {
+                            weight = "600"
+                        } else {
+                            fill = style.text_fill
+                            weight = "500"
+                            if lbl.rect.width == 0.0 && lbl.rect.height == 0.0 && lbl.rect.x == 0.0 && lbl.rect.y == 0.0 {
+                                let nr = l.node_rect(NodeId { i: nid.i })
+                                cx = nr.x + nr.width / 2.0
+                                cy = nr.y + nr.height / 2.0
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+            out.push_str("<text x=\"${n(cx)}\" y=\"${n(cy)}\" fill=\"${esc(fill)}\" font-weight=\"$weight\">${esc(lbl.text)}</text>\n")
+        }
+        out.push_str("</g>\n")
+    }
+
+    out.push_str("</svg>\n")
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+priv fn finite(v: f64) -> f64 { if v.is_finite() { v } else { 0.0 } }
+priv fn nn(v: f64) -> f64 { elk.util.java_max(0.0, finite(v)) }
+
+/// Formats a coordinate rounded to two decimal places, dropping trailing zeros.
+priv fn n(v: f64) -> str {
+    let f = finite(v)
+    let scaled = (f * 100.0).round()
+    let i = scaled.to_i64()
+    if i == 0 { return "0" }
+    let neg = i < 0
+    let a = if neg { -i } else { i }
+    let whole = a / 100
+    let frac = a % 100
+    let sign = if neg { "-" } else { "" }
+    if frac == 0 {
+        "$sign$whole"
+    } else if frac % 10 == 0 {
+        "$sign$whole.${frac / 10}"
+    } else if frac < 10 {
+        "$sign$whole.0$frac"
+    } else {
+        "$sign$whole.$frac"
+    }
+}
+
+priv fn pt(p: Point) -> str { "${n(p.x)} ${n(p.y)}" }
+
+priv fn edge_path(points: Vec<Point>, splines: bool, bend_radius: f64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("M${pt(points[0])}")
+    if splines && points.len() >= 4 {
+        let i = 1u64
+        while i + 2 < points.len() {
+            out.push_str("C${pt(points[i])} ${pt(points[i + 1])} ${pt(points[i + 2])}")
+            i += 3
+        }
+        if i + 1 < points.len() {
+            out.push_str("Q${pt(points[i])} ${pt(points[i + 1])}")
+        } else if i < points.len() {
+            out.push_str("L${pt(points[i])}")
+        }
+        return out.to_str() catch { std.Malformed { .. } => "" }
+    }
+    let rad = nn(bend_radius)
+    for i in 1..(points.len() - 1) {
+        let corner = points[i]
+        let prev = points[i - 1]
+        let next = points[i + 1]
+        if rad > 0.0 {
+            let p1 = step_toward(corner, prev, rad)
+            let p2 = step_toward(corner, next, rad)
+            out.push_str("L${pt(p1)}Q${pt(corner)} ${pt(p2)}")
+        } else {
+            out.push_str("L${pt(corner)}")
+        }
+    }
+    out.push_str("L${pt(points[points.len() - 1])}")
+    out.to_str() catch { std.Malformed { .. } => "" }
+}
+
+priv fn step_toward(corner: Point, other: Point, max_r: f64) -> Point {
+    let dx = other.x - corner.x
+    let dy = other.y - corner.y
+    let len = (dx * dx + dy * dy).sqrt()
+    if len == 0.0 || !len.is_finite() { return corner }
+    let r = elk.util.java_min(max_r, len / 2.0)
+    Point { x: corner.x + dx / len * r, y: corner.y + dy / len * r }
+}
+
+priv fn esc(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == '&' { out.push_str("&amp;") }
+        else if b == '<' { out.push_str("&lt;") }
+        else if b == '>' { out.push_str("&gt;") }
+        else if b == '"' { out.push_str("&quot;") }
+        else if b == '\'' { out.push_str("&#39;") }
+        else { out.push_byte(b) }
+    }
+    out.to_str() catch { std.Malformed { .. } => "" }
+}

@@ -7,3 +7,16 @@ pub fn layout_json(text: str) -> str fails { Error } {
     elk.core.layout(mut state.graph, state.registry, state.root)?
     elk.json.export(json, state)
 }
+
+/// Lays out a graph in ELK JSON and renders it as a standalone SVG document.
+pub fn layout_svg(text: str) -> str fails { Error } { layout_svg_with(text, SvgStyle {})? }
+
+/// Lays out a graph in ELK JSON and renders it as a standalone SVG document with custom styling.
+pub fn layout_svg_with(text: str, style: SvgStyle) -> str fails { Error } {
+    let json = std.json.Value.parse(text) catch { e => fail Error.InvalidJson("$e") }
+    let state = elk.json.import(json)?
+    elk.core.layout(mut state.graph, state.registry, state.root)?
+    let node_at = corners(state.graph)
+    let laid = Layout { inner: move state.graph, node_at: move node_at }
+    laid.to_svg_with(style)
+}
