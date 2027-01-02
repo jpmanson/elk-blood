@@ -26,6 +26,18 @@ pub fn layout_trace(input: [u8], max_frames: u64, mut out: [u8]) -> u64 {
     write_result(lay_out_trace(input, max_frames), mut out)
 }
 
+/// Smoothly interpolates between two laid-out ELK JSON documents at `t` in `[0.0, 1.0]`.
+@export("elk_lerp")
+pub fn lerp(from_in: [u8], to_in: [u8], t: f64, mut out: [u8]) -> u64 {
+    write_result(do_lerp(from_in, to_in, t), mut out)
+}
+
+/// Samples a point, unit tangent and total length along `edge_id` in a laid-out ELK JSON document at `u`.
+@export("elk_edge_sample")
+pub fn edge_sample(input: [u8], edge_id: [u8], u: f64, mut out: [u8]) -> u64 {
+    write_result(do_edge_sample(input, edge_id, u), mut out)
+}
+
 priv fn write_result(result: str, mut out: [u8]) -> u64 {
     let bytes = std.bytes.of_str(result)
     if bytes.len() <= out.len() { let _ = std.slice.copy_bytes(mut out, bytes) }
@@ -57,6 +69,28 @@ priv fn lay_out_svg(input: [u8], animated: bool) -> str {
 priv fn lay_out_trace(input: [u8], max_frames: u64) -> str {
     let text = input.to_str() catch { std.Malformed { .. } => return failure("The input is not UTF-8") }
     elk.layout_trace_json(text, max_frames) catch {
+        elk.Error.InvalidJson { message } => failure("Invalid JSON: $message")
+        elk.Error.InvalidGraph { message } => failure(message)
+        elk.Error.InvalidOption { message, .. } => failure(message)
+        elk.Error.Unsupported { message } => failure(message)
+    }
+}
+
+priv fn do_lerp(from_in: [u8], to_in: [u8], t: f64) -> str {
+    let from_text = from_in.to_str() catch { std.Malformed { .. } => return failure("The input is not UTF-8") }
+    let to_text = to_in.to_str() catch { std.Malformed { .. } => return failure("The input is not UTF-8") }
+    elk.lerp_json(from_text, to_text, t) catch {
+        elk.Error.InvalidJson { message } => failure("Invalid JSON: $message")
+        elk.Error.InvalidGraph { message } => failure(message)
+        elk.Error.InvalidOption { message, .. } => failure(message)
+        elk.Error.Unsupported { message } => failure(message)
+    }
+}
+
+priv fn do_edge_sample(input: [u8], edge_id: [u8], u: f64) -> str {
+    let text = input.to_str() catch { std.Malformed { .. } => return failure("The input is not UTF-8") }
+    let eid = edge_id.to_str() catch { std.Malformed { .. } => return failure("The edge id is not UTF-8") }
+    elk.edge_sample_json(text, eid, u) catch {
         elk.Error.InvalidJson { message } => failure("Invalid JSON: $message")
         elk.Error.InvalidGraph { message } => failure(message)
         elk.Error.InvalidOption { message, .. } => failure(message)

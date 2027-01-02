@@ -113,6 +113,19 @@ test "Graph.layout_trace captures convergence frames for force and stress" {
     assert anim_svg.contains("@keyframes elk-flow")
 }
 
+test "lerp_json and edge_sample_json operate on laid-out ELK JSON" {
+    let right = layout_json(r#"{"id":"root","layoutOptions":{"elk.direction":"RIGHT"},"children":[{"id":"a","width":60,"height":30},{"id":"b","width":60,"height":30}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]}]}"#)?
+    let down = layout_json(r#"{"id":"root","layoutOptions":{"elk.direction":"DOWN","elk.edgeRouting":"SPLINES"},"children":[{"id":"a","width":60,"height":30},{"id":"b","width":60,"height":30}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]}]}"#)?
+    let mid = lerp_json(right, down, 0.5)?
+    assert mid.contains("\"sections\"")
+    assert mid.contains("\"bendPoints\"")
+
+    let sample = edge_sample_json(down, "ab", 0.5)?
+    assert sample.contains("\"point\"")
+    assert sample.contains("\"tangent\"")
+    assert sample.contains("\"length\"")
+}
+
 /// Two nodes joined by an edge with a label, named `ab`.
 priv fn labeled_pair(direction: str) -> Layout fails { Error } {
     let g = Graph.new()

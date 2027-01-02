@@ -21,6 +21,14 @@ pub fn layout_svg_animated(input: [u8], mut out: [u8]) -> u64 { write(lay_out(in
 @export("elk_python_layout_trace")
 pub fn layout_trace(input: [u8], max_frames: u64, mut out: [u8]) -> u64 { write(lay_out(input, 3, max_frames), mut out) }
 
+/// Smoothly interpolates between two laid-out ELK JSON documents at `t` in `[0.0, 1.0]`.
+@export("elk_python_lerp")
+pub fn lerp(from_in: [u8], to_in: [u8], t: f64, mut out: [u8]) -> u64 { write(do_lerp(from_in, to_in, t), mut out) }
+
+/// Samples a point, unit tangent and total length along `edge_id` in a laid-out ELK JSON document at `u`.
+@export("elk_python_edge_sample")
+pub fn edge_sample(input: [u8], edge_id: [u8], u: f64, mut out: [u8]) -> u64 { write(do_edge_sample(input, edge_id, u), mut out) }
+
 priv struct Outcome {
     code: u8
     text: str
@@ -49,6 +57,32 @@ priv fn lay_out(input: [u8], mode: u8, max_frames: u64) -> Outcome {
             elk.layout_json(text)?
         }
         Outcome { code: 0, text: result }
+    } catch {
+        elk.Error.InvalidJson { message } => Outcome { code: 1, text: message }
+        elk.Error.InvalidGraph { message } => Outcome { code: 2, text: message }
+        elk.Error.InvalidOption { message, .. } => Outcome { code: 2, text: message }
+        elk.Error.Unsupported { message } => Outcome { code: 3, text: message }
+    }
+}
+
+priv fn do_lerp(from_in: [u8], to_in: [u8], t: f64) -> Outcome {
+    let from_text = from_in.to_str() catch { std.Malformed { .. } => return Outcome { code: 1, text: "The input is not UTF-8" } }
+    let to_text = to_in.to_str() catch { std.Malformed { .. } => return Outcome { code: 1, text: "The input is not UTF-8" } }
+    try {
+        Outcome { code: 0, text: elk.lerp_json(from_text, to_text, t)? }
+    } catch {
+        elk.Error.InvalidJson { message } => Outcome { code: 1, text: message }
+        elk.Error.InvalidGraph { message } => Outcome { code: 2, text: message }
+        elk.Error.InvalidOption { message, .. } => Outcome { code: 2, text: message }
+        elk.Error.Unsupported { message } => Outcome { code: 3, text: message }
+    }
+}
+
+priv fn do_edge_sample(input: [u8], edge_id: [u8], u: f64) -> Outcome {
+    let text = input.to_str() catch { std.Malformed { .. } => return Outcome { code: 1, text: "The input is not UTF-8" } }
+    let eid = edge_id.to_str() catch { std.Malformed { .. } => return Outcome { code: 1, text: "The edge id is not UTF-8" } }
+    try {
+        Outcome { code: 0, text: elk.edge_sample_json(text, eid, u)? }
     } catch {
         elk.Error.InvalidJson { message } => Outcome { code: 1, text: message }
         elk.Error.InvalidGraph { message } => Outcome { code: 2, text: message }

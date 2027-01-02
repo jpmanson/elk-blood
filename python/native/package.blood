@@ -1,6 +1,6 @@
 Package {
     name: "elk.python"
     caps: []
-    ffi: Ffi { symbols: ["elk_python_layout", "elk_python_layout_svg", "elk_python_layout_svg_animated", "elk_python_layout_trace"] }
+    ffi: Ffi { symbols: ["elk_python_layout", "elk_python_layout_svg", "elk_python_layout_svg_animated", "elk_python_layout_trace", "elk_python_lerp", "elk_python_edge_sample"] }
     deps: [Dep { name: "elk" }]
 }

@@ -42,3 +42,50 @@ pub fn layout_trace_json(text: str, max_frames: u64) -> str fails { Error } {
     out.push("]")
     out
 }
+
+/// Smoothly interpolates between two laid-out ELK JSON documents at `t` in `[0.0, 1.0]`.
+pub fn lerp_json(from_text: str, to_text: str, t: f64) -> str fails { Error } {
+    let from_json = std.json.Value.parse(from_text) catch { e => fail Error.InvalidJson("$e") }
+    let to_json = std.json.Value.parse(to_text) catch { e => fail Error.InvalidJson("$e") }
+    let from_state = elk.json.import(from_json)?
+    let to_state = elk.json.import(to_json)?
+    let from_at = corners(from_state.graph)
+    let to_at = corners(to_state.graph)
+    let from_layout = Layout { inner: from_state.graph.clone(), node_at: move from_at }
+    let to_layout = Layout { inner: to_state.graph.clone(), node_at: move to_at }
+    let blended = from_layout.lerp(to_layout, t)
+    to_state.graph = move blended.inner
+    elk.json.export(to_json, to_state)
+}
+
+/// Samples a point, unit tangent and total length along `edge_id` in a laid-out ELK JSON document
+/// at normalized arc length `u` in `[0.0, 1.0]`. Returns `"null"` if the edge has no routed points.
+pub fn edge_sample_json(text: str, edge_id: str, u: f64) -> str fails { Error } {
+    let json = std.json.Value.parse(text) catch { e => fail Error.InvalidJson("$e") }
+    let state = elk.json.import(json)?
+    let found: Option<u64> = .None
+    for i in 0..state.graph.edges.len() {
+        if state.graph.edges[i].id == edge_id {
+            found = .Some(i)
+            break
+        }
+    }
+    let .Some(idx) = found else { fail Error.InvalidGraph("Edge not found: '$edge_id'.") }
+    let node_at = corners(state.graph)
+    let laid = Layout { inner: move state.graph, node_at: move node_at }
+    let eid = EdgeId { i: idx }
+    let .Some(s) = laid.edge_sample(eid, u) else { return "null" }
+    let len = laid.edge_length(eid)
+    let out = "{\"point\":{\"x\":"
+    std.text.push_f64_shortest(mut out, s.point.x)
+    out.push(",\"y\":")
+    std.text.push_f64_shortest(mut out, s.point.y)
+    out.push("},\"tangent\":{\"x\":")
+    std.text.push_f64_shortest(mut out, s.tangent.x)
+    out.push(",\"y\":")
+    std.text.push_f64_shortest(mut out, s.tangent.y)
+    out.push("},\"length\":")
+    std.text.push_f64_shortest(mut out, len)
+    out.push("}")
+    out
+}

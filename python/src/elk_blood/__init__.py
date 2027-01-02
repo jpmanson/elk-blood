@@ -17,10 +17,12 @@ __all__ = [
     "InvalidGraphError",
     "InvalidJsonError",
     "UnsupportedError",
+    "edge_sample",
     "layout",
     "layout_json",
     "layout_svg",
     "layout_trace",
+    "lerp",
 ]
 
 
@@ -46,15 +48,35 @@ def layout_svg(graph: Mapping[str, Any] | str | bytes, *, animate: bool = False)
     return _native.layout_svg(_encode(graph), animate=animate).decode()
 
 
-def layout_trace(
-    graph: Mapping[str, Any] | str | bytes, *, max_frames: int = 24
-) -> list[dict[str, Any]]:
-    """Lay out a graph and return how it got there, as at most ``max_frames`` layouts.
+def layout_trace(graph: Mapping[str, Any] | str | bytes, *, max_frames: int = 24) -> list[dict[str, Any]]:
+    """Lay out a graph and return up to ``max_frames`` convergence frames as ELK JSON dicts.
 
-    With ``force`` and ``stress``, they go from the starting positions to the final
-    layout, which is the last one. Other algorithms give only the final layout.
+    For ``force`` and ``stress``, returns real intermediate iterations from initial state to
+    final convergence. For non-iterative algorithms, returns a single-element list.
     """
-    return json.loads(_native.layout_trace(_encode(graph), max_frames))
+    return json.loads(_native.layout_trace(_encode(graph), max_frames=max_frames))
+
+
+def lerp(
+    from_graph: Mapping[str, Any] | str | bytes,
+    to_graph: Mapping[str, Any] | str | bytes,
+    t: float,
+) -> dict[str, Any]:
+    """Smoothly interpolate between two laid-out ELK JSON graphs at ``t`` in ``[0.0, 1.0]``."""
+    return json.loads(_native.lerp(_encode(from_graph), _encode(to_graph), t))
+
+
+def edge_sample(
+    graph: Mapping[str, Any] | str | bytes,
+    edge_id: str,
+    u: float,
+) -> dict[str, Any] | None:
+    """Sample a point, unit tangent and total length along ``edge_id`` at ``u`` in ``[0.0, 1.0]``.
+
+    Returns ``{"point": {"x": ..., "y": ...}, "tangent": {"x": ..., "y": ...}, "length": ...}``,
+    or ``None`` if the edge has no routed points.
+    """
+    return json.loads(_native.edge_sample(_encode(graph), edge_id.encode(), u))
 
 
 def _encode(graph: Mapping[str, Any] | str | bytes) -> bytes:

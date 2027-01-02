@@ -158,3 +158,25 @@ def test_layout_trace():
     assert all("x" in n and "y" in n for n in frames[-1]["children"])
     assert frames[-1] == elk_blood.layout(force_graph)
     assert len(elk_blood.layout_trace(GRAPH, max_frames=6)) == 1
+
+
+def test_lerp_and_edge_sample():
+    right = elk_blood.layout(GRAPH)
+    down_graph = copy.deepcopy(GRAPH)
+    down_graph["layoutOptions"] = {"elk.direction": "DOWN", "elk.edgeRouting": "SPLINES"}
+    down = elk_blood.layout(down_graph)
+
+    mid = elk_blood.lerp(right, down, 0.5)
+    rb, db, mb = right["children"][1], down["children"][1], mid["children"][1]
+    assert math.isclose(mb["x"], (rb["x"] + db["x"]) / 2, abs_tol=1e-3)
+    assert math.isclose(mb["y"], (rb["y"] + db["y"]) / 2, abs_tol=1e-3)
+    assert len(mid["edges"][0]["sections"][0].get("bendPoints", [])) == 23
+
+    sample = elk_blood.edge_sample(down, "a-b", 0.5)
+    assert sample is not None
+    assert sample["length"] > 10.0
+    tx, ty = sample["tangent"]["x"], sample["tangent"]["y"]
+    assert math.isclose(math.hypot(tx, ty), 1.0, abs_tol=1e-3)
+
+    with pytest.raises(elk_blood.InvalidGraphError):
+        elk_blood.edge_sample(down, "missing", 0.5)
