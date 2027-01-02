@@ -7,11 +7,19 @@ namespace elk.python
 
 /// Lays out the JSON graph in `input`.
 @export("elk_python_layout")
-pub fn layout(input: [u8], mut out: [u8]) -> u64 { write(lay_out(input, false), mut out) }
+pub fn layout(input: [u8], mut out: [u8]) -> u64 { write(lay_out(input, 0, 0), mut out) }
 
 /// Lays out the JSON graph in `input` and draws it as an SVG document.
 @export("elk_python_layout_svg")
-pub fn layout_svg(input: [u8], mut out: [u8]) -> u64 { write(lay_out(input, true), mut out) }
+pub fn layout_svg(input: [u8], mut out: [u8]) -> u64 { write(lay_out(input, 1, 0), mut out) }
+
+/// Lays out the JSON graph in `input` and draws it as an SVG document with animated edge flow.
+@export("elk_python_layout_svg_animated")
+pub fn layout_svg_animated(input: [u8], mut out: [u8]) -> u64 { write(lay_out(input, 2, 0), mut out) }
+
+/// Lays out the JSON graph in `input` and returns a JSON array of up to `max_frames` convergence frames.
+@export("elk_python_layout_trace")
+pub fn layout_trace(input: [u8], max_frames: u64, mut out: [u8]) -> u64 { write(lay_out(input, 3, max_frames), mut out) }
 
 priv struct Outcome {
     code: u8
@@ -28,10 +36,18 @@ priv fn write(outcome: Outcome, mut out: [u8]) -> u64 {
     length
 }
 
-priv fn lay_out(input: [u8], svg: bool) -> Outcome {
+priv fn lay_out(input: [u8], mode: u8, max_frames: u64) -> Outcome {
     let text = input.to_str() catch { std.Malformed { .. } => return Outcome { code: 1, text: "The input is not UTF-8" } }
     try {
-        let result = if svg { elk.layout_svg(text)? } else { elk.layout_json(text)? }
+        let result = if mode == 1 {
+            elk.layout_svg(text)?
+        } else if mode == 2 {
+            elk.layout_svg_animated(text)?
+        } else if mode == 3 {
+            elk.layout_trace_json(text, max_frames)?
+        } else {
+            elk.layout_json(text)?
+        }
         Outcome { code: 0, text: result }
     } catch {
         elk.Error.InvalidJson { message } => Outcome { code: 1, text: message }

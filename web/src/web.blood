@@ -11,7 +11,19 @@ pub fn layout(input: [u8], mut out: [u8]) -> u64 {
 /// Lays out the JSON graph in `input` and writes a standalone SVG, or `{"error": ".."}`, to `out`.
 @export("elk_layout_svg")
 pub fn layout_svg(input: [u8], mut out: [u8]) -> u64 {
-    write_result(lay_out_svg(input), mut out)
+    write_result(lay_out_svg(input, false), mut out)
+}
+
+/// Lays out the JSON graph in `input` and writes a standalone SVG with animated edge flow.
+@export("elk_layout_svg_animated")
+pub fn layout_svg_animated(input: [u8], mut out: [u8]) -> u64 {
+    write_result(lay_out_svg(input, true), mut out)
+}
+
+/// Lays out the JSON graph in `input` and writes a JSON array of up to `max_frames` convergence frames.
+@export("elk_layout_trace")
+pub fn layout_trace(input: [u8], max_frames: u64, mut out: [u8]) -> u64 {
+    write_result(lay_out_trace(input, max_frames), mut out)
 }
 
 priv fn write_result(result: str, mut out: [u8]) -> u64 {
@@ -30,9 +42,21 @@ priv fn lay_out(input: [u8]) -> str {
     }
 }
 
-priv fn lay_out_svg(input: [u8]) -> str {
+priv fn lay_out_svg(input: [u8], animated: bool) -> str {
     let text = input.to_str() catch { std.Malformed { .. } => return failure("The input is not UTF-8") }
-    elk.layout_svg(text) catch {
+    try {
+        if animated { elk.layout_svg_animated(text)? } else { elk.layout_svg(text)? }
+    } catch {
+        elk.Error.InvalidJson { message } => failure("Invalid JSON: $message")
+        elk.Error.InvalidGraph { message } => failure(message)
+        elk.Error.InvalidOption { message, .. } => failure(message)
+        elk.Error.Unsupported { message } => failure(message)
+    }
+}
+
+priv fn lay_out_trace(input: [u8], max_frames: u64) -> str {
+    let text = input.to_str() catch { std.Malformed { .. } => return failure("The input is not UTF-8") }
+    elk.layout_trace_json(text, max_frames) catch {
         elk.Error.InvalidJson { message } => failure("Invalid JSON: $message")
         elk.Error.InvalidGraph { message } => failure(message)
         elk.Error.InvalidOption { message, .. } => failure(message)

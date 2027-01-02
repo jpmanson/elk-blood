@@ -1,0 +1,272 @@
+/// Convergence frame tracing for `org.eclipse.elk.force` and `org.eclipse.elk.stress`.
+namespace elk.force
+
+/// Records node positions for a single component.
+priv fn snapshot_component(a: FArena, comp: FGraph) -> Vec<elk.graph.Point> {
+    [a.nodes[nid.i].pos for nid in comp.nodes]
+}
+
+/// Downsamples a list of iteration snapshots to at most `max_frames`, always preserving first and last.
+priv fn downsample_snaps(snaps: Vec<Vec<elk.graph.Point>>, max_frames: u64) -> Vec<Vec<elk.graph.Point>> {
+    let cap = if max_frames < 1 { 1 } else { max_frames }
+    let total = snaps.len()
+    if total <= cap { return snaps.clone() }
+    if cap == 1 { return [snaps[total - 1].clone()] }
+    let out: Vec<Vec<elk.graph.Point>> = []
+    for k in 0..cap {
+        let idx = (k * (total - 1)) / (cap - 1)
+        out.push(snaps[idx].clone())
+    }
+    out
+}
+
+/// Builds a sequence of complete laid-out `elk.graph.Graph` frames from per-component position traces.
+priv fn assemble_trace_frames(
+    base_g: elk.graph.Graph,
+    parent: elk.graph.NodeId,
+    base_arena: FArena,
+    base_components: Vec<FGraph>,
+    comp_traces: Vec<Vec<Vec<elk.graph.Point>>>,
+    settings: ForceSettings,
+    max_frames: u64,
+) -> Vec<elk.graph.Graph> {
+    let frame_count = 1u64
+    for tr in comp_traces {
+        if tr.len() > frame_count { frame_count = tr.len() }
+    }
+    let cap = if max_frames < 1 { 1 } else { max_frames }
+    let count = if frame_count < cap { frame_count } else { cap }
+    let frames: Vec<elk.graph.Graph> = []
+    for f in 0..count {
+        let a = base_arena.clone()
+        let comps = base_components.clone()
+        for c in 0..comps.len() {
+            let tr = comp_traces[c]
+            if tr.is_empty() { continue }
+            let idx = if count <= 1 || tr.len() <= 1 {
+                tr.len() - 1
+            } else {
+                (f * (tr.len() - 1)) / (count - 1)
+            }
+            let pts = tr[idx]
+            for ni in 0..comps[c].nodes.len() {
+                a.nodes[comps[c].nodes[ni].i].pos = pts[ni]
+            }
+            for lid in comps[c].labels { refresh_label(mut a, lid) }
+        }
+        let g = base_g.clone()
+        let packed = recombine_components(mut a, mut comps, settings)
+        apply_layout(a, packed, mut g, parent, settings)
+        frames.push(move g)
+    }
+    frames
+}
+
+/// Like `layout_component_force`, returning snapshots of node positions across iterations.
+priv fn layout_component_force_trace(
+    mut a: FArena,
+    mut comp: FGraph,
+    settings: ForceSettings,
+    mut rng: elk.util.Random,
+    max_frames: u64,
+) -> Vec<Vec<elk.graph.Point>> {
+    let n = comp.nodes.len()
+    let adj = Vec.filled(n * n, 0i64)
+    for eid in comp.edges {
+        let s = a.nodes[a.edges[eid.i].source.i].id
+        let t = a.nodes[a.edges[eid.i].target.i].id
+        adj[s * n + t] = adj[s * n + t] + a.edges[eid.i].priority
+    }
+    let disp_bound = elk.util.java_max((n * 16 + comp.edges.len()).to_f64(), 256.0)
+    if !settings.interactive {
+        let pos_scale = n.to_f64()
+        for nid in comp.nodes {
+            a.nodes[nid.i].pos.x = rng.next_double() * pos_scale
+            a.nodes[nid.i].pos.y = rng.next_double() * pos_scale
+        }
+    }
+    for eid in comp.edges {
+        let count = a.edges[eid.i].repulsive_power
+        if count > 0 {
+            for _ in 0..count {
+                let bid = FBendId { i: a.bendpoints.len() }
+                a.bendpoints.push(FBend {
+                    edge: eid, pos: elk.graph.Point {}, size: elk.graph.Point {}, disp: elk.graph.Point {}, priority: 1
+                })
+                a.edges[eid.i].bendpoints.push(bid)
+                comp.bendpoints.push(bid)
+            }
+            distribute_bendpoints(mut a, eid)
+        }
+    }
+    let particles: Vec<Particle> = []
+    for nid in comp.nodes { particles.push(.Node(nid)) }
+    for lid in comp.labels { particles.push(.Label(lid)) }
+    for bid in comp.bendpoints { particles.push(.Bend(bid)) }
+
+    let is_eades = settings.model == MODEL_EADES
+    let max_iterations = settings.iterations
+    let spring_length = settings.spacing_node_node
+    let repulsion_factor = settings.repulsion
+    let temperature = settings.temperature
+    let threshold = temperature / max_iterations.to_f64()
+    let fr_k = 0.0
+    if !is_eades {
+        let total_w = 0.0
+        let total_h = 0.0
+        for nid in comp.nodes {
+            total_w += a.nodes[nid.i].size.x
+            total_h += a.nodes[nid.i].size.y
+        }
+        let area = total_w * total_h
+        let c = settings.spacing_node_node * 0.01
+        fr_k = (area / (2.0 * n.to_f64())).sqrt() * c
+    }
+
+    let snaps: Vec<Vec<elk.graph.Point>> = [snapshot_component(a, comp)]
+    let iterations = 0i64
+    loop {
+        let more = if is_eades { iterations < max_iterations } else { temperature > 0.0 }
+        if !more { break }
+        for eid in comp.edges {
+            for lid in a.edges[eid.i].labels.clone() { refresh_label(mut a, lid) }
+            distribute_bendpoints(mut a, eid)
+        }
+        if !is_eades { temperature -= threshold }
+        for vi in 0..particles.len() {
+            let v = particles[vi]
+            for ui in 0..particles.len() {
+                let u = particles[ui]
+                if u == v { continue }
+                avoid_same_position(mut a, mut rng, u, v)
+                let pu = particle_pos(a, u)
+                let pv = particle_pos(a, v)
+                let dx = pv.x - pu.x
+                let dy = pv.y - pu.y
+                let length = (dx * dx + dy * dy).sqrt()
+                let su = particle_size(a, u)
+                let sv = particle_size(a, v)
+                let d = elk.util.java_max(0.0, length - vec_len(su) / 2.0 - vec_len(sv) / 2.0)
+                let conn = get_connection(a, adj, n, u, v)
+                let scale = 0.0
+                if is_eades {
+                    let force = if conn > 0 {
+                        let attr = if d > 0.0 { (d / spring_length).ln() } else { -100.0 }
+                        -attr * conn.to_f64()
+                    } else {
+                        let rep = if d > 0.0 { repulsion_factor / (d * d) } else { repulsion_factor * 100.0 }
+                        rep * particle_priority(a, u).to_f64()
+                    }
+                    scale = force / length
+                } else {
+                    let rep = if d > 0.0 { fr_k * fr_k / d } else { fr_k * fr_k * 100.0 }
+                    let force = rep * particle_priority(a, u).to_f64()
+                    if conn > 0 {
+                        let attr = d * d / fr_k
+                        force -= attr * conn.to_f64()
+                    }
+                    scale = force * temperature / length
+                }
+                add_particle_disp(mut a, v, elk.graph.Point { x: dx * scale, y: dy * scale })
+            }
+        }
+        for p in particles { apply_and_clear_disp(mut a, p, disp_bound) }
+        iterations += 1
+        snaps.push(snapshot_component(a, comp))
+    }
+    downsample_snaps(snaps, max_frames)
+}
+
+/// Like `layout_component_stress`, returning snapshots of node positions across majorization steps.
+priv fn layout_component_stress_trace(
+    mut a: FArena,
+    comp: FGraph,
+    settings: StressSettings,
+    max_frames: u64,
+) -> Vec<Vec<elk.graph.Point>> {
+    let n = comp.nodes.len()
+    let snaps: Vec<Vec<elk.graph.Point>> = [snapshot_component(a, comp)]
+    if n <= 1 { return snaps }
+    let connected_edges: Vec<Vec<FEdgeId>> = []
+    for _ in 0..n { connected_edges.push([]) }
+    for eid in comp.edges {
+        let si = a.nodes[a.edges[eid.i].source.i].id
+        let ti = a.nodes[a.edges[eid.i].target.i].id
+        connected_edges[si].push(eid)
+        connected_edges[ti].push(eid)
+    }
+    let node_by_id = Vec.filled(n, comp.nodes[0])
+    for nid in comp.nodes { node_by_id[a.nodes[nid.i].id] = nid }
+    let apsp = Vec.filled(n * n, 0.0f64)
+    for idx in 0..n {
+        let ui = a.nodes[comp.nodes[idx].i].id
+        let d = dijkstra(a, node_by_id, connected_edges, ui, settings.desired_edge_length)
+        for j in 0..n { apsp[ui * n + j] = d[j] }
+    }
+    let w = Vec.filled(n * n, 0.0f64)
+    for i in 0..n {
+        for j in 0..n {
+            let dij = apsp[i * n + j]
+            w[i * n + j] = 1.0 / (dij * dij)
+        }
+    }
+    let count = 0i64
+    let prev_stress = compute_stress(a, comp, apsp, w, n)
+    let cur_stress = std.f64.INFINITY
+    loop {
+        if count > 0 { prev_stress = cur_stress }
+        for u in comp.nodes {
+            if a.nodes[u.i].stress_fixed { continue }
+            let np = compute_new_position(a, comp, u, apsp, w, n, settings.dimension)
+            a.nodes[u.i].pos = np
+        }
+        cur_stress = compute_stress(a, comp, apsp, w, n)
+        snaps.push(snapshot_component(a, comp))
+        let done = prev_stress == 0.0 || (prev_stress - cur_stress) / prev_stress < settings.epsilon || count >= settings.iteration_limit
+        count += 1
+        if done { break }
+    }
+    for lid in comp.labels { refresh_label(mut a, lid) }
+    downsample_snaps(snaps, max_frames)
+}
+
+/// Runs ELK Force and returns up to `max_frames` convergence frames (from initial state to final layout).
+pub fn layout_force_trace(mut g: elk.graph.Graph, parent: elk.graph.NodeId, max_frames: u64) -> Vec<elk.graph.Graph> fails { elk.Error } {
+    let settings = read_force_settings(g.nodes[parent.i].props)
+    if !settings.omit_micro_layout {
+        elk.core.node_micro_layout(mut g, parent)?
+    }
+    let arena = new_farena()
+    let fg = import_graph(mut arena, g, parent)?
+    let rng = elk.util.Random.new(settings.random_seed)
+    let components = split_components(mut arena, move fg, settings)
+    let base_arena = arena.clone()
+    let base_components = components.clone()
+    let traces: Vec<Vec<Vec<elk.graph.Point>>> = []
+    for k in 0..components.len() {
+        traces.push(layout_component_force_trace(mut arena, mut components[k], settings, mut rng, max_frames))
+    }
+    assemble_trace_frames(g, parent, base_arena, base_components, traces, settings, max_frames)
+}
+
+/// Runs ELK Stress Majorization and returns up to `max_frames` convergence frames.
+pub fn layout_stress_trace(mut g: elk.graph.Graph, parent: elk.graph.NodeId, max_frames: u64) -> Vec<elk.graph.Graph> fails { elk.Error } {
+    let settings = read_stress_settings(g.nodes[parent.i].props)
+    if settings.interactive {
+        if !settings.omit_micro_layout {
+            elk.core.node_micro_layout(mut g, parent)?
+        }
+    } else {
+        layout_force(mut g, parent)?
+    }
+    let arena = new_farena()
+    let fg = import_graph(mut arena, g, parent)?
+    let components = split_components(mut arena, move fg, settings.force)
+    let base_arena = arena.clone()
+    let base_components = components.clone()
+    let traces: Vec<Vec<Vec<elk.graph.Point>>> = []
+    for k in 0..components.len() {
+        traces.push(layout_component_stress_trace(mut arena, components[k], settings, max_frames))
+    }
+    assemble_trace_frames(g, parent, base_arena, base_components, traces, settings.force, max_frames)
+}

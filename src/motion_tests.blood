@@ -1,0 +1,114 @@
+namespace elk
+
+test "Layout.edge_length, edge_sample and edge_polyline work on orthogonal and spline routes" {
+    let g = Graph.new()
+    g.set_option(.Graph, "elk.direction", "RIGHT")?
+    let a = g.add_node("a", 60.0, 30.0)
+    let b = g.add_node("b", 60.0, 30.0)
+    let e = g.add_edge("ab", .Node(a), .Node(b))
+
+    let laid = g.layout()?
+    let len = laid.edge_length(e)
+    assert len > 10.0
+
+    let p0 = match laid.edge_sample(e, 0.0) { .Some(v) => v, .None => { assert false; EdgeSample { point: Point {}, tangent: Point {} } } }
+    let p5 = match laid.edge_sample(e, 0.5) { .Some(v) => v, .None => { assert false; EdgeSample { point: Point {}, tangent: Point {} } } }
+    let p1 = match laid.edge_sample(e, 1.0) { .Some(v) => v, .None => { assert false; EdgeSample { point: Point {}, tangent: Point {} } } }
+    assert p0.point.x < p5.point.x && p5.point.x < p1.point.x
+    // Unit tangent check
+    let tlen = (p5.tangent.x * p5.tangent.x + p5.tangent.y * p5.tangent.y).sqrt()
+    assert (tlen - 1.0).abs() < 0.001
+
+    let poly = laid.edge_polyline(e, 16)
+    assert poly.len() == 17
+
+    // Same graph with SPLINES
+    g.set_option(.Graph, "elk.edgeRouting", "SPLINES")?
+    let spl = g.layout()?
+    assert spl.edge_length(e) > 10.0
+    assert spl.edge_polyline(e, 24).len() == 25
+}
+
+test "Layout.lerp interpolates nodes, edges and renders valid intermediate SVG across algorithms" {
+    let g = Graph.new()
+    g.set_option(.Graph, "elk.direction", "RIGHT")?
+    let a = g.add_node("a", 80.0, 40.0)
+    let b = g.add_node("b", 80.0, 40.0)
+    let c = g.add_node("c", 80.0, 40.0)
+    let e1 = g.add_edge("ab", .Node(a), .Node(b))
+    let _ = g.add_edge("ac", .Node(a), .Node(c))
+
+    let left_to_right = g.layout()?
+    g.set_option(.Graph, "elk.direction", "DOWN")?
+    g.set_option(.Graph, "elk.edgeRouting", "SPLINES")?
+    let top_to_bottom = g.layout()?
+
+    let mid = left_to_right.lerp(top_to_bottom, 0.5)
+    let ra = left_to_right.node_rect(b)
+    let rb = top_to_bottom.node_rect(b)
+    let rm = mid.node_rect(b)
+    assert (rm.x - (ra.x + rb.x) / 2.0).abs() < 0.001
+    assert (rm.y - (ra.y + rb.y) / 2.0).abs() < 0.001
+
+    // Resampled edge has 25 points (24 segments) and renders cleanly to SVG
+    assert mid.edge_points(e1).len() == 25
+    let svg = mid.to_svg_with(SvgStyle { animate_flow: true })
+    assert svg.contains("@keyframes elk-flow")
+    assert svg.contains("prefers-reduced-motion")
+    assert svg.ends_with("</svg>\n")
+}
+
+test "Graph.seed_from copies previous layout positions into a new graph" {
+    let g1 = Graph.new()
+    g1.set_option(.Graph, "elk.direction", "RIGHT")?
+    let a1 = g1.add_node("a", 60.0, 30.0)
+    let b1 = g1.add_node("b", 60.0, 30.0)
+    let _ = g1.add_edge("ab", .Node(a1), .Node(b1))
+    let prev = g1.layout()?
+
+    let g2 = Graph.new()
+    g2.set_option(.Graph, "algorithm", "fixed")?
+    let a2 = g2.add_node("a", 60.0, 30.0)
+    let b2 = g2.add_node("b", 60.0, 30.0)
+    g2.seed_from(prev)
+    let next = g2.layout()?
+
+    let pb = prev.node_rect(b1)
+    let nb = next.node_rect(b2)
+    assert (pb.x - nb.x).abs() < 1.0 && (pb.y - nb.y).abs() < 1.0
+}
+
+test "Graph.layout_trace captures convergence frames for force and stress" {
+    let g = Graph.new()
+    g.set_option(.Graph, "algorithm", "force")?
+    let a = g.add_node("a", 40.0, 30.0)
+    let b = g.add_node("b", 40.0, 30.0)
+    let c = g.add_node("c", 40.0, 30.0)
+    let d = g.add_node("d", 40.0, 30.0)
+    let _ = g.add_edge("ab", .Node(a), .Node(b))
+    let _ = g.add_edge("bc", .Node(b), .Node(c))
+    let _ = g.add_edge("cd", .Node(c), .Node(d))
+    let _ = g.add_edge("da", .Node(d), .Node(a))
+
+    let force_frames = g.layout_trace(8)?
+    assert force_frames.len() >= 2 && force_frames.len() <= 8
+    // First and last frame should show movement as forces relax
+    let f0 = force_frames[0].node_rect(a)
+    let fl = force_frames[force_frames.len() - 1].node_rect(a)
+    assert (f0.x - fl.x).abs() > 0.01 || (f0.y - fl.y).abs() > 0.01
+
+    g.set_option(.Graph, "algorithm", "stress")?
+    let stress_frames = g.layout_trace(6)?
+    assert stress_frames.len() >= 2 && stress_frames.len() <= 6
+
+    // Non-iterative algorithm returns 1 frame
+    g.set_option(.Graph, "algorithm", "layered")?
+    let layered_frames = g.layout_trace(8)?
+    assert layered_frames.len() == 1
+
+    // JSON helpers
+    let trace_json = layout_trace_json(r#"{"id":"root","layoutOptions":{"algorithm":"force"},"children":[{"id":"a","width":40,"height":30},{"id":"b","width":40,"height":30},{"id":"c","width":40,"height":30}],"edges":[{"id":"e1","sources":["a"],"targets":["b"]},{"id":"e2","sources":["b"],"targets":["c"]}]}"#, 5)?
+    assert trace_json.starts_with("[") && trace_json.ends_with("]")
+    let anim_svg = layout_svg_animated(r#"{"id":"root","children":[{"id":"a","width":40,"height":30},{"id":"b","width":40,"height":30}],"edges":[{"id":"e1","sources":["a"],"targets":["b"]}]}"#)?
+    assert anim_svg.contains("@keyframes elk-flow")
+}

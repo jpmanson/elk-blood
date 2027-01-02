@@ -1,0 +1,324 @@
+/// Pure geometry helpers for animating and evolving layouts: parametric edge sampling,
+/// layout interpolation (`Layout.lerp`), and warm-starting incremental layouts (`Graph.seed_from`).
+namespace elk
+
+/// A point along a routed edge together with its unit direction vector (from source toward target).
+@derive(Copy, Eq, Show) pub struct EdgeSample {
+    pub point: Point
+    pub tangent: Point
+}
+
+/// The total arc length of an edge's primary section, or `0.0` if the edge has no routed points.
+pub fn Layout.edge_length(l: Layout, edge: EdgeId) -> f64 {
+    let dense = l.dense_edge_points(edge)
+    if dense.len() < 2 { return 0.0 }
+    let total = 0.0
+    for i in 1..dense.len() {
+        total += dist(dense[i - 1], dense[i])
+    }
+    total
+}
+
+/// Samples a point and unit tangent along an edge at normalized arc length `u` in `[0.0, 1.0]`.
+/// Works identically for orthogonal, polyline and C1-smooth spline edges. Returns `.None` if unrouted.
+pub fn Layout.edge_sample(l: Layout, edge: EdgeId, u: f64) -> Option<EdgeSample> {
+    let dense = l.dense_edge_points(edge)
+    if dense.len() < 2 { return .None }
+    let cum = cumulative_lengths(dense)
+    let total = cum[cum.len() - 1]
+    if total <= 0.0 {
+        return .Some(EdgeSample { point: dense[0], tangent: Point { x: 1.0, y: 0.0 } })
+    }
+    let target = clamp01(u) * total
+    let seg = find_segment(cum, target)
+    let a = dense[seg]
+    let b = dense[seg + 1]
+    let span = cum[seg + 1] - cum[seg]
+    let frac = if span > 0.0 { (target - cum[seg]) / span } else { 0.0 }
+    let point = lerp_point(a, b, frac)
+    let tangent = unit_dir(a, b)
+    .Some(EdgeSample { point, tangent })
+}
+
+/// Resamples an edge's primary section into `steps + 1` points evenly spaced by arc length.
+/// Returns an empty vector if the edge has no routed points or `steps == 0`.
+pub fn Layout.edge_polyline(l: Layout, edge: EdgeId, steps: u64) -> Vec<Point> {
+    if steps == 0 { return [] }
+    let dense = l.dense_edge_points(edge)
+    if dense.len() < 2 { return [] }
+    resample_dense(dense, steps)
+}
+
+/// Smoothly interpolates between two layouts of the same (or overlapping) graph at `t` in `[0.0, 1.0]`.
+/// Nodes, ports and edges are matched by their `id`, so `from` and `to` can come from different algorithms
+/// (for example `layered` to `stress`, or `ORTHOGONAL` to `SPLINES`). The returned `Layout` can be
+/// queried normally or rendered directly with `to_svg()`.
+pub fn Layout.lerp(from: Layout, to: Layout, t: f64) -> Layout {
+    let u = clamp01(t)
+    let out = to.inner.clone()
+    let from_sz = from.size()
+    let to_sz = to.size()
+    out.nodes[0].rect.width = mix_f64(from_sz.x, to_sz.x, u)
+    out.nodes[0].rect.height = mix_f64(from_sz.y, to_sz.y, u)
+
+    // Index `from` elements by id for O(1) lookup across different algorithms or flattened graphs.
+    let from_nodes: Map<str, u64> = Map.new()
+    for i in 1..from.inner.nodes.len() {
+        from_nodes.insert(from.inner.nodes[i].id.clone(), i)
+    }
+    let from_ports: Map<str, u64> = Map.new()
+    for i in 0..from.inner.ports.len() {
+        from_ports.insert(from.inner.ports[i].id.clone(), i)
+    }
+    let from_edges: Map<str, u64> = Map.new()
+    for i in 0..from.inner.edges.len() {
+        from_edges.insert(from.inner.edges[i].id.clone(), i)
+    }
+
+    // Interpolate nodes in pre-order (parents always precede children).
+    let out_at: Vec<Point> = [Point {}]
+    for i in 1..out.nodes.len() {
+        let to_rect = to.node_rect(NodeId { i })
+        let abs_rect = match lookup(from_nodes, out.nodes[i].id) {
+            .Some(fi) => lerp_rect(from.node_rect(NodeId { i: fi }), to_rect, u)
+            .None => to_rect
+        }
+        out_at.push(Point { x: abs_rect.x, y: abs_rect.y })
+        let parent_at = match out.nodes[i].parent {
+            .Some(up) => out_at[up.i]
+            .None => Point {}
+        }
+        out.nodes[i].rect = elk.graph.Rect {
+            x: abs_rect.x - parent_at.x,
+            y: abs_rect.y - parent_at.y,
+            width: abs_rect.width,
+            height: abs_rect.height,
+        }
+    }
+
+    // Interpolate ports.
+    for i in 0..out.ports.len() {
+        if lookup(from_ports, out.ports[i].id) is .Some(fi) {
+            let a = from.inner.ports[fi].rect
+            let b = to.inner.ports[i].rect
+            out.ports[i].rect = elk.graph.Rect {
+                x: mix_f64(a.x, b.x, u),
+                y: mix_f64(a.y, b.y, u),
+                width: mix_f64(a.width, b.width, u),
+                height: mix_f64(a.height, b.height, u),
+            }
+        }
+    }
+
+    // Interpolate edges by resampling both routes to equal arc-length polylines.
+    let resampled_any = false
+    for i in 0..out.edges.len() {
+        if u <= 0.0 || u >= 1.0 { continue }
+        let to_dense = to.dense_edge_points(EdgeId { i })
+        if to_dense.len() < 2 { continue }
+        let pts_b = resample_dense(to_dense, 24)
+        let blended = match lookup(from_edges, out.edges[i].id) {
+            .Some(fi) => {
+                let from_dense = from.dense_edge_points(EdgeId { i: fi })
+                if from_dense.len() >= 2 {
+                    let pts_a = resample_dense(from_dense, 24)
+                    [lerp_point(pts_a[k], pts_b[k], u) for k in 0..pts_b.len()]
+                } else {
+                    pts_b
+                }
+            }
+            .None => pts_b
+        }
+        let origin = out_at[out.edges[i].container.i]
+        let sec = elk.graph.Section.new()
+        sec.start = elk.graph.Point { x: blended[0].x - origin.x, y: blended[0].y - origin.y }
+        let bends: Vec<elk.graph.Point> = []
+        for k in 1..(blended.len() - 1) {
+            bends.push(elk.graph.Point { x: blended[k].x - origin.x, y: blended[k].y - origin.y })
+        }
+        sec.bends = move bends
+        let last = blended[blended.len() - 1]
+        sec.end = elk.graph.Point { x: last.x - origin.x, y: last.y - origin.y }
+        out.edges[i].sections = [move sec]
+        resampled_any = true
+    }
+
+    // Intermediate resampled edges are polylines, not raw cubic Bézier control triples.
+    if resampled_any {
+        out.nodes[0].props.unset(elk.options.EDGE_ROUTING)
+        for i in 1..out.nodes.len() {
+            if out.nodes[i].props.ordinal(elk.options.EDGE_ROUTING) == elk.options.EDGE_ROUTING_SPLINES {
+                out.nodes[i].props.unset(elk.options.EDGE_ROUTING)
+            }
+        }
+    }
+
+    Layout { inner: move out, node_at: move out_at }
+}
+
+/// Seeds a graph's starting node positions from a previous `Layout` (matching nodes by `id`).
+/// Useful for warm-starting `force`, `stress`, `sporeOverlap`, `sporeCompaction` or `layered`
+/// interactive mode so incremental edits preserve the viewer's mental map.
+pub fn Graph.seed_from(mut g: Graph, prev: Layout) {
+    let prev_nodes: Map<str, u64> = Map.new()
+    for i in 1..prev.inner.nodes.len() {
+        prev_nodes.insert(prev.inner.nodes[i].id.clone(), i)
+    }
+    for i in 1..g.inner.nodes.len() {
+        if lookup(prev_nodes, g.inner.nodes[i].id) is .Some(pi) {
+            let abs = prev.node_at[pi]
+            let parent_abs = match g.inner.nodes[i].parent {
+                .Some(up) => {
+                    if up.i > 0 {
+                        match lookup(prev_nodes, g.inner.nodes[up.i].id) {
+                            .Some(pu) => prev.node_at[pu]
+                            .None => Point {}
+                        }
+                    } else {
+                        Point {}
+                    }
+                }
+                .None => Point {}
+            }
+            g.inner.nodes[i].rect.x = abs.x - parent_abs.x
+            g.inner.nodes[i].rect.y = abs.y - parent_abs.y
+        }
+    }
+}
+
+priv fn lookup(m: Map<str, u64>, k: str) -> Option<u64> {
+    .Some(m.get_str(k) catch { std.NotFound { .. } => return .None })
+}
+
+/// Runs the layout and returns up to `max_frames` convergence frames.
+/// For iterative algorithms (`force` and `stress`), captures real intermediate states from initial
+/// placement to final convergence. For other algorithms, returns a single-element vector with the
+/// final layout.
+pub fn Graph.layout_trace(g: Graph, max_frames: u64) -> Vec<Layout> fails { Error } {
+    if g.mistake is .Some(message) { fail Error.InvalidGraph(message.clone()) }
+    check_ids(g.inner)?
+    check_numbers(g.inner)?
+    let inner = g.inner.clone()
+    let frames = trace_inner(mut inner, g.registry, ROOT, max_frames)?
+    let out: Vec<Layout> = []
+    for frame in frames {
+        let node_at = corners(frame)
+        out.push(Layout { inner: frame.clone(), node_at: move node_at })
+    }
+    out
+}
+
+priv fn trace_inner(mut inner: elk.graph.Graph, registry: elk.options.Registry, root: elk.graph.NodeId, max_frames: u64) -> Vec<elk.graph.Graph> fails { Error } {
+    let cap = if max_frames < 1 { 1 } else { max_frames }
+    let name = inner.nodes[root.i].props.text(elk.options.ALGORITHM)
+    let wanted = if name.trim().is_empty() { "org.eclipse.elk.layered" } else { name }
+    if registry.algorithm(wanted) is .Some(id) {
+        if id == "org.eclipse.elk.force" {
+            return elk.force.layout_force_trace(mut inner, root, cap)?
+        }
+        if id == "org.eclipse.elk.stress" {
+            return elk.force.layout_stress_trace(mut inner, root, cap)?
+        }
+    }
+    elk.core.layout(mut inner, registry, root)?
+    [inner.clone()]
+}
+
+// --- Geometry helpers ---
+
+priv fn Layout.dense_edge_points(l: Layout, edge: EdgeId) -> Vec<Point> {
+    let pts = l.edge_points(edge)
+    if pts.len() < 2 { return [] }
+    let root_splines = l.inner.nodes[0].props.ordinal(elk.options.EDGE_ROUTING) == elk.options.EDGE_ROUTING_SPLINES
+    let container = l.inner.edges[edge.i].container
+    let is_spline = root_splines || l.inner.nodes[container.i].props.ordinal(elk.options.EDGE_ROUTING) == elk.options.EDGE_ROUTING_SPLINES
+    if !is_spline || pts.len() < 4 {
+        return pts
+    }
+    let curve = smooth_spline_points(pts)
+    let dense: Vec<Point> = [curve[0]]
+    let i = 1u64
+    while i + 2 < curve.len() {
+        let p0 = curve[i - 1]
+        let p1 = curve[i]
+        let p2 = curve[i + 1]
+        let p3 = curve[i + 2]
+        for s in 1..13u64 {
+            let t = s.to_f64() / 12.0
+            let mt = 1.0 - t
+            let mt2 = mt * mt
+            let t2 = t * t
+            dense.push(Point {
+                x: mt2 * mt * p0.x + 3.0 * mt2 * t * p1.x + 3.0 * mt * t2 * p2.x + t2 * t * p3.x,
+                y: mt2 * mt * p0.y + 3.0 * mt2 * t * p1.y + 3.0 * mt * t2 * p2.y + t2 * t * p3.y,
+            })
+        }
+        i += 3
+    }
+    if i < curve.len() { dense.push(curve[curve.len() - 1]) }
+    dense
+}
+
+priv fn cumulative_lengths(pts: Vec<Point>) -> Vec<f64> {
+    let cum: Vec<f64> = [0.0]
+    for i in 1..pts.len() {
+        cum.push(cum[i - 1] + dist(pts[i - 1], pts[i]))
+    }
+    cum
+}
+
+priv fn find_segment(cum: Vec<f64>, target: f64) -> u64 {
+    let seg = 0u64
+    while seg + 2 < cum.len() && cum[seg + 1] < target {
+        seg += 1
+    }
+    seg
+}
+
+priv fn resample_dense(dense: Vec<Point>, steps: u64) -> Vec<Point> {
+    let cum = cumulative_lengths(dense)
+    let total = cum[cum.len() - 1]
+    let out: Vec<Point> = []
+    let seg = 0u64
+    for k in 0..(steps + 1) {
+        let target = if total > 0.0 { total * k.to_f64() / steps.to_f64() } else { 0.0 }
+        while seg + 2 < cum.len() && cum[seg + 1] < target { seg += 1 }
+        let span = cum[seg + 1] - cum[seg]
+        let f = if span > 0.0 { clamp01((target - cum[seg]) / span) } else { 0.0 }
+        out.push(lerp_point(dense[seg], dense[seg + 1], f))
+    }
+    out
+}
+
+priv fn dist(a: Point, b: Point) -> f64 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    (dx * dx + dy * dy).sqrt()
+}
+
+priv fn unit_dir(a: Point, b: Point) -> Point {
+    let len = dist(a, b)
+    if len <= 0.0 || !len.is_finite() { return Point { x: 1.0, y: 0.0 } }
+    Point { x: (b.x - a.x) / len, y: (b.y - a.y) / len }
+}
+
+priv fn clamp01(t: f64) -> f64 {
+    if !t.is_finite() || t <= 0.0 { 0.0 }
+    else if t >= 1.0 { 1.0 }
+    else { t }
+}
+
+priv fn mix_f64(a: f64, b: f64, t: f64) -> f64 { a + (b - a) * t }
+
+priv fn lerp_point(a: Point, b: Point, t: f64) -> Point {
+    Point { x: mix_f64(a.x, b.x, t), y: mix_f64(a.y, b.y, t) }
+}
+
+priv fn lerp_rect(a: Rect, b: Rect, t: f64) -> Rect {
+    Rect {
+        x: mix_f64(a.x, b.x, t),
+        y: mix_f64(a.y, b.y, t),
+        width: mix_f64(a.width, b.width, t),
+        height: mix_f64(a.height, b.height, t),
+    }
+}

@@ -11,6 +11,11 @@ pub fn layout_json(text: str) -> str fails { Error } {
 /// Lays out a graph in ELK JSON and renders it as a standalone SVG document.
 pub fn layout_svg(text: str) -> str fails { Error } { layout_svg_with(text, SvgStyle {})? }
 
+/// Lays out a graph in ELK JSON and renders it as a standalone SVG document with animated edge flow.
+pub fn layout_svg_animated(text: str) -> str fails { Error } {
+    layout_svg_with(text, SvgStyle { animate_flow: true })?
+}
+
 /// Lays out a graph in ELK JSON and renders it as a standalone SVG document with custom styling.
 pub fn layout_svg_with(text: str, style: SvgStyle) -> str fails { Error } {
     let json = std.json.Value.parse(text) catch { e => fail Error.InvalidJson("$e") }
@@ -19,4 +24,21 @@ pub fn layout_svg_with(text: str, style: SvgStyle) -> str fails { Error } {
     let node_at = corners(state.graph)
     let laid = Layout { inner: move state.graph, node_at: move node_at }
     laid.to_svg_with(style)
+}
+
+/// Lays out a graph in ELK JSON and returns a JSON array of up to `max_frames` convergence frames.
+/// For `force` and `stress`, captures real intermediate iterations; for other algorithms, returns a
+/// single-element array with the final laid-out graph.
+pub fn layout_trace_json(text: str, max_frames: u64) -> str fails { Error } {
+    let json = std.json.Value.parse(text) catch { e => fail Error.InvalidJson("$e") }
+    let state = elk.json.import(json)?
+    let frames = trace_inner(mut state.graph, state.registry, state.root, max_frames)?
+    let out = "["
+    for i in 0..frames.len() {
+        if i > 0 { out.push(",") }
+        state.graph = frames[i].clone()
+        out.push(elk.json.export(json.clone(), state))
+    }
+    out.push("]")
+    out
 }

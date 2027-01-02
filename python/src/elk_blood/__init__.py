@@ -20,6 +20,7 @@ __all__ = [
     "layout",
     "layout_json",
     "layout_svg",
+    "layout_trace",
 ]
 
 
@@ -37,9 +38,21 @@ def layout_json(text: str | bytes) -> str:
     return _native.layout(_encode(text)).decode()
 
 
-def layout_svg(graph: Mapping[str, Any] | str | bytes) -> str:
-    """Lay out a graph, as a dictionary or as ELK JSON text, and draw it as an SVG."""
-    return _native.layout_svg(_encode(graph)).decode()
+def layout_svg(graph: Mapping[str, Any] | str | bytes, *, animate: bool = False) -> str:
+    """Lay out a graph, as a dictionary or as ELK JSON text, and draw it as an SVG.
+
+    Pass ``animate=True`` to include a lightweight CSS edge-flow animation.
+    """
+    return _native.layout_svg(_encode(graph), animate=animate).decode()
+
+
+def layout_trace(graph: Mapping[str, Any] | str | bytes, *, max_frames: int = 24) -> list[dict[str, Any]]:
+    """Lay out a graph and return up to ``max_frames`` convergence frames as ELK JSON dicts.
+
+    For ``force`` and ``stress``, returns real intermediate iterations from initial state to
+    final convergence. For non-iterative algorithms, returns a single-element list.
+    """
+    return json.loads(_native.layout_trace(_encode(graph), max_frames=max_frames))
 
 
 def _encode(graph: Mapping[str, Any] | str | bytes) -> bytes:

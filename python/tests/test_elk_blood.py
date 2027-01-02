@@ -131,3 +131,29 @@ def test_examples(path):
         with path.open() as file:
             output = subprocess.run([ELK], stdin=file, capture_output=True, check=True)
         assert_same(result, json.loads(output.stdout))
+
+
+def test_layout_svg_animated():
+    svg = elk_blood.layout_svg(GRAPH, animate=True)
+    assert ElementTree.fromstring(svg).tag == "{http://www.w3.org/2000/svg}svg"
+    assert "@keyframes elk-flow" in svg
+
+
+def test_layout_trace():
+    force_graph = {
+        "id": "root",
+        "layoutOptions": {"algorithm": "force"},
+        "children": [
+            {"id": "a", "width": 40, "height": 30},
+            {"id": "b", "width": 40, "height": 30},
+            {"id": "c", "width": 40, "height": 30},
+        ],
+        "edges": [
+            {"id": "ab", "sources": ["a"], "targets": ["b"]},
+            {"id": "bc", "sources": ["b"], "targets": ["c"]},
+        ],
+    }
+    frames = elk_blood.layout_trace(force_graph, max_frames=6)
+    assert 2 <= len(frames) <= 6
+    assert all("x" in n and "y" in n for n in frames[-1]["children"])
+    assert len(elk_blood.layout_trace(GRAPH, max_frames=6)) == 1

@@ -24,6 +24,8 @@ pub struct SvgStyle {
     pub arrows: bool = true
     /// Replaces ELK's piecewise spline kinks with a C1-smooth monotone cubic curve.
     pub smooth_splines: bool = true
+    /// Adds a lightweight CSS flow animation along routed edges (honors prefers-reduced-motion).
+    pub animate_flow: bool = false
 }
 
 /// Renders the layout as a standalone SVG document using the default style.
@@ -40,6 +42,9 @@ pub fn Layout.to_svg_with(l: Layout, style: SvgStyle) -> str {
 
     let out = ""
     out.push("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${n(vw)}\" height=\"${n(vh)}\" viewBox=\"${n(vx)} ${n(vy)} ${n(vw)} ${n(vh)}\">\n")
+    if style.animate_flow {
+        out.push("<style>.elk-edges path{stroke-dasharray:6 5;animation:elk-flow 1.1s linear infinite}@keyframes elk-flow{to{stroke-dashoffset:-22}}@media(prefers-reduced-motion:reduce){.elk-edges path{stroke-dasharray:none;animation:none}}</style>\n")
+    }
     if style.arrows {
         out.push("<defs><marker id=\"elk-arrow\" viewBox=\"0 0 8 8\" refX=\"7\" refY=\"4\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto\"><path d=\"M0 0L8 4L0 8Z\" fill=\"${esc(style.edge_stroke)}\"/></marker></defs>\n")
     }
