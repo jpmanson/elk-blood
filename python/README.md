@@ -45,7 +45,8 @@ b 92.0 12.0
 |---|---|---|
 | `layout(graph)` | a dictionary | a new dictionary, with the coordinates |
 | `layout_json(text)` | JSON text | JSON text, with the coordinates |
-| `layout_svg(graph)` | a dictionary or JSON text | an SVG document |
+| `layout_svg(graph, animate=False)` | a dictionary or JSON text | an SVG document. With `animate=True`, its edges flow |
+| `layout_trace(graph, max_frames=24)` | a dictionary or JSON text | a list with the steps of `force` or `stress`. The last one is the final layout |
 
 As in ELK, coordinates are relative: those of a node to its parent, and those of an edge to its `container`.
 

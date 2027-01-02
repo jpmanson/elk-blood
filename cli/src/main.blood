@@ -20,9 +20,13 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             else if arg == "--svg" { svg = true }
             else if arg == "--animate" { animate = true; svg = true }
             else if arg == "--trace" { trace = true }
-            else if arg == "--frames" && i + 1 < args.len() {
+            else if arg == "--frames" {
                 i += 1
-                max_frames = args[i].parse_u64() catch { _ => 24 }
+                let value = if i < args.len() { args[i] } else { "" }
+                max_frames = value.parse_u64() catch {
+                    std.Malformed { .. } => { std.sys.Stdio.eprintln("elk: --frames needs a whole number"); return 1 }
+                    std.Overflow { .. } => { std.sys.Stdio.eprintln("elk: --frames is too large"); return 1 }
+                }
             }
             i += 1
         }

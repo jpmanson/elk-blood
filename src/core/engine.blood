@@ -41,14 +41,41 @@ pub fn run_algorithm_by_name(mut g: elk.graph.Graph, registry: elk.options.Regis
 
 /// Lays out the whole graph in place.
 pub fn layout(mut g: elk.graph.Graph, registry: elk.options.Registry, root: elk.graph.NodeId) fails { elk.Error } {
-    // ELK resolves every algorithm before it moves anything.
+    check_algorithms(g, registry)?
+    let _ = layout_node(mut g, registry, root)?
+}
+
+/// Like `layout`, but returns at most `max_frames` layouts that show how `force` or `stress` places the children of `root`.
+/// What is inside those children is already laid out in all of them. Other algorithms, and top-down layouts, give one.
+pub fn layout_trace(mut g: elk.graph.Graph, registry: elk.options.Registry, root: elk.graph.NodeId, max_frames: u64) -> Vec<elk.graph.Graph> fails { elk.Error } {
+    check_algorithms(g, registry)?
+    let props = g.nodes[root.i].props
+    let iterative = !g.nodes[root.i].children.is_empty() && !props.flag(elk.options.NO_LAYOUT) && !props.flag(elk.options.TOPDOWN_LAYOUT)
+    let algorithm = if iterative { algorithm_of(registry, g.nodes[root.i])? } else { Algorithm.Fixed }
+    if algorithm != .Force && algorithm != .Stress {
+        let _ = layout_node(mut g, registry, root)?
+        return [g.clone()]
+    }
+    settle_handling(mut g, root)
+    let child_loops = layout_children(mut g, registry, root)?
+    for e in child_loops { g.edges[e.i].props.set(elk.options.NO_LAYOUT, elk.options.Value.Bool(true)) }
+    let frames = if algorithm == .Force {
+        elk.force.layout_force_trace(mut g, root, max_frames)?
+    } else {
+        elk.force.layout_stress_trace(mut g, root, max_frames)?
+    }
+    for i in 0..frames.len() { post_process_inside_self_loops(mut frames[i], child_loops) }
+    frames
+}
+
+/// ELK resolves every algorithm before it moves anything.
+priv fn check_algorithms(g: elk.graph.Graph, registry: elk.options.Registry) fails { elk.Error } {
     for i in 0..g.nodes.len() {
         let id = elk.graph.NodeId { i }
         if (!g.nodes[i].children.is_empty() || !gather_inside_self_loops(g, id).is_empty()) && !g.nodes[i].props.flag(elk.options.NO_LAYOUT) {
             let _ = algorithm_of(registry, g.nodes[i])?
         }
     }
-    let _ = layout_node(mut g, registry, root)?
 }
 
 /// `gatherInsideSelfLoops`: self loops of `node` that should be routed inside it.
@@ -268,6 +295,17 @@ priv fn settle_handling(mut g: elk.graph.Graph, node: elk.graph.NodeId) {
     g.nodes[node.i].props.set(HIERARCHY_HANDLING, elk.options.Value.Enum(handling))
 }
 
+/// Lays out what is inside each child of `node`. Returns the self loops that were routed inside them.
+priv fn layout_children(mut g: elk.graph.Graph, registry: elk.options.Registry, node: elk.graph.NodeId) -> Vec<elk.graph.EdgeId> fails { elk.Error } {
+    let loops: Vec<elk.graph.EdgeId> = []
+    for k in 0..g.nodes[node.i].children.len() {
+        let child = g.nodes[node.i].children[k]
+        for e in layout_node(mut g, registry, child)? { loops.push(e) }
+        apply_scale_factor(mut g, child)
+    }
+    loops
+}
+
 priv fn layout_node(mut g: elk.graph.Graph, registry: elk.options.Registry, node: elk.graph.NodeId) -> Vec<elk.graph.EdgeId> fails { elk.Error } {
     if g.nodes[node.i].props.flag(elk.options.NO_LAYOUT) { return [] }
     let has_children = !g.nodes[node.i].children.is_empty()
@@ -305,11 +343,7 @@ priv fn layout_node(mut g: elk.graph.Graph, registry: elk.options.Registry, node
         }
     } else {
         if is_topdown { layout_topdown(mut g, registry, algorithm, node)? }
-        for k in 0..g.nodes[node.i].children.len() {
-            let child = g.nodes[node.i].children[k]
-            for e in layout_node(mut g, registry, child)? { child_loops.push(e) }
-            apply_scale_factor(mut g, child)
-        }
+        child_loops = layout_children(mut g, registry, node)?
     }
     for e in child_loops { g.edges[e.i].props.set(elk.options.NO_LAYOUT, elk.options.Value.Bool(true)) }
     if !is_topdown { execute_algorithm(mut g, registry, algorithm, node)? }

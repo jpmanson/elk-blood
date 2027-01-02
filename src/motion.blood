@@ -52,9 +52,13 @@ pub fn Layout.edge_polyline(l: Layout, edge: EdgeId, steps: u64) -> Vec<Point> {
 /// Smoothly interpolates between two layouts of the same (or overlapping) graph at `t` in `[0.0, 1.0]`.
 /// Nodes, ports and edges are matched by their `id`, so `from` and `to` can come from different algorithms
 /// (for example `layered` to `stress`, or `ORTHOGONAL` to `SPLINES`). The returned `Layout` can be
-/// queried normally or rendered directly with `to_svg()`.
+/// queried normally, with the ids of `to`, or rendered directly with `to_svg()`.
+///
+/// At `1.0` it is exactly `to`. Below that, each section of an edge is a polyline of 25 points, and what only `to` has is
+/// already in its final place.
 pub fn Layout.lerp(from: Layout, to: Layout, t: f64) -> Layout {
     let u = clamp01(t)
+    if u >= 1.0 { return Layout { inner: to.inner.clone(), node_at: to.node_at.clone() } }
     let out = to.inner.clone()
     let from_sz = from.size()
     let to_sz = to.size()
@@ -96,60 +100,53 @@ pub fn Layout.lerp(from: Layout, to: Layout, t: f64) -> Layout {
         }
     }
 
-    // Interpolate ports.
     for i in 0..out.ports.len() {
         if lookup(from_ports, out.ports[i].id) is .Some(fi) {
-            let a = from.inner.ports[fi].rect
-            let b = to.inner.ports[i].rect
-            out.ports[i].rect = elk.graph.Rect {
-                x: mix_f64(a.x, b.x, u),
-                y: mix_f64(a.y, b.y, u),
-                width: mix_f64(a.width, b.width, u),
-                height: mix_f64(a.height, b.height, u),
-            }
+            out.ports[i].rect = lerp_inner_rect(from.inner.ports[fi].rect, out.ports[i].rect, u)
+            lerp_labels(mut out, from.inner, out.ports[i].labels.clone(), from.inner.ports[fi].labels, Point {}, u)
+        }
+    }
+    for i in 0..out.nodes.len() {
+        let matched = if i == 0 { Option.Some(0u64) } else { lookup(from_nodes, out.nodes[i].id) }
+        if matched is .Some(fi) {
+            lerp_labels(mut out, from.inner, out.nodes[i].labels.clone(), from.inner.nodes[fi].labels, Point {}, u)
         }
     }
 
-    // Interpolate edges by resampling both routes to equal arc-length polylines.
-    let resampled_any = false
     for i in 0..out.edges.len() {
-        if u <= 0.0 || u >= 1.0 { continue }
-        let to_dense = to.dense_edge_points(EdgeId { i })
-        if to_dense.len() < 2 { continue }
-        let pts_b = resample_dense(to_dense, 24)
-        let blended = match lookup(from_edges, out.edges[i].id) {
-            .Some(fi) => {
-                let from_dense = from.dense_edge_points(EdgeId { i: fi })
-                if from_dense.len() >= 2 {
-                    let pts_a = resample_dense(from_dense, 24)
-                    [lerp_point(pts_a[k], pts_b[k], u) for k in 0..pts_b.len()]
-                } else {
-                    pts_b
+        let id = EdgeId { i }
+        let container = out.edges[i].container.i
+        let origin = out_at[container]
+        // An edge that only `to` has keeps its place on the page.
+        let old = match lookup(from_edges, out.edges[i].id) {
+            .Some(fi) => EdgeId { i: fi }
+            .None => {
+                let shift = Point { x: to.node_at[container].x - origin.x, y: to.node_at[container].y - origin.y }
+                out.edges[i].sections = lerp_sections(out.edges[i].sections, to.dense_sections(id), to.dense_sections(id), origin, u)
+                for label in out.edges[i].labels.clone() {
+                    out.labels[label.i].rect.x = out.labels[label.i].rect.x + shift.x
+                    out.labels[label.i].rect.y = out.labels[label.i].rect.y + shift.y
                 }
+                set_junctions(mut out.edges[i], to.edge_junction_points(id), to.edge_junction_points(id), origin, u)
+                continue
             }
-            .None => pts_b
         }
-        let origin = out_at[out.edges[i].container.i]
-        let sec = elk.graph.Section.new()
-        sec.start = elk.graph.Point { x: blended[0].x - origin.x, y: blended[0].y - origin.y }
-        let bends: Vec<elk.graph.Point> = []
-        for k in 1..(blended.len() - 1) {
-            bends.push(elk.graph.Point { x: blended[k].x - origin.x, y: blended[k].y - origin.y })
+        out.edges[i].sections = lerp_sections(out.edges[i].sections, from.dense_sections(old), to.dense_sections(id), origin, u)
+        set_junctions(mut out.edges[i], from.edge_junction_points(old), to.edge_junction_points(id), origin, u)
+        // Edge labels are measured from the container, which can be another one in `from`.
+        let old_base = from.node_at[from.inner.edges[old.i].container.i]
+        let new_base = to.node_at[container]
+        let shift = Point {
+            x: mix_f64(old_base.x, new_base.x, u) - origin.x
+            y: mix_f64(old_base.y, new_base.y, u) - origin.y
         }
-        sec.bends = move bends
-        let last = blended[blended.len() - 1]
-        sec.end = elk.graph.Point { x: last.x - origin.x, y: last.y - origin.y }
-        out.edges[i].sections = [move sec]
-        resampled_any = true
+        lerp_labels(mut out, from.inner, out.edges[i].labels.clone(), from.inner.edges[old.i].labels, shift, u)
     }
 
-    // Intermediate resampled edges are polylines, not raw cubic Bézier control triples.
-    if resampled_any {
-        out.nodes[0].props.unset(elk.options.EDGE_ROUTING)
-        for i in 1..out.nodes.len() {
-            if out.nodes[i].props.ordinal(elk.options.EDGE_ROUTING) == elk.options.EDGE_ROUTING_SPLINES {
-                out.nodes[i].props.unset(elk.options.EDGE_ROUTING)
-            }
+    // The edges are polylines now, not the control points of curves.
+    for i in 0..out.nodes.len() {
+        if out.nodes[i].props.ordinal(elk.options.EDGE_ROUTING) == elk.options.EDGE_ROUTING_SPLINES {
+            out.nodes[i].props.unset(elk.options.EDGE_ROUTING)
         }
     }
 
@@ -191,15 +188,16 @@ priv fn lookup(m: Map<str, u64>, k: str) -> Option<u64> {
 }
 
 /// Runs the layout and returns up to `max_frames` convergence frames.
-/// For iterative algorithms (`force` and `stress`), captures real intermediate states from initial
-/// placement to final convergence. For other algorithms, returns a single-element vector with the
-/// final layout.
+/// For iterative algorithms (`force` and `stress`), captures real intermediate states of the top level,
+/// from initial placement to final convergence: the last frame is what `layout` gives. What is inside
+/// its nodes is laid out from the first frame on. For other algorithms, returns a single-element
+/// vector with the final layout.
 pub fn Graph.layout_trace(g: Graph, max_frames: u64) -> Vec<Layout> fails { Error } {
     if g.mistake is .Some(message) { fail Error.InvalidGraph(message.clone()) }
     check_ids(g.inner)?
     check_numbers(g.inner)?
     let inner = g.inner.clone()
-    let frames = trace_inner(mut inner, g.registry, ROOT, max_frames)?
+    let frames = elk.core.layout_trace(mut inner, g.registry, ROOT, max_frames)?
     let out: Vec<Layout> = []
     for frame in frames {
         let node_at = corners(frame)
@@ -208,32 +206,84 @@ pub fn Graph.layout_trace(g: Graph, max_frames: u64) -> Vec<Layout> fails { Erro
     out
 }
 
-priv fn trace_inner(mut inner: elk.graph.Graph, registry: elk.options.Registry, root: elk.graph.NodeId, max_frames: u64) -> Vec<elk.graph.Graph> fails { Error } {
-    let cap = if max_frames < 1 { 1 } else { max_frames }
-    let name = inner.nodes[root.i].props.text(elk.options.ALGORITHM)
-    let wanted = if name.trim().is_empty() { "org.eclipse.elk.layered" } else { name }
-    if registry.algorithm(wanted) is .Some(id) {
-        if id == "org.eclipse.elk.force" {
-            return elk.force.layout_force_trace(mut inner, root, cap)?
+/// Blends two routes of an edge, section by section. If one has fewer, its last one pairs with all that are left over in the
+/// other, so they come out of it or end up on it.
+priv fn lerp_sections(shapes: Vec<elk.graph.Section>, a: Vec<Vec<Point>>, b: Vec<Vec<Point>>, origin: Point, u: f64) -> Vec<elk.graph.Section> {
+    if b.is_empty() { return [] }
+    let count = if a.len() > b.len() { a.len() } else { b.len() }
+    let out: Vec<elk.graph.Section> = []
+    for k in 0..count {
+        let kb = capped(k, b.len())
+        if b[kb].len() < 2 { continue }
+        let end = resample_dense(b[kb], 24)
+        let start = if a.is_empty() || a[capped(k, a.len())].len() < 2 { end.clone() } else { resample_dense(a[capped(k, a.len())], 24) }
+        let points: Vec<elk.graph.Point> = []
+        for i in 0..end.len() {
+            let p = lerp_point(start[i], end[i], u)
+            points.push(elk.graph.Point { x: p.x - origin.x, y: p.y - origin.y })
         }
-        if id == "org.eclipse.elk.stress" {
-            return elk.force.layout_stress_trace(mut inner, root, cap)?
-        }
+        let section = shapes[kb].clone()
+        section.start = points[0]
+        section.end = points[points.len() - 1]
+        section.bends = [points[i] for i in 1..(points.len() - 1)]
+        out.push(move section)
     }
-    elk.core.layout(mut inner, registry, root)?
-    [inner.clone()]
+    out
 }
+
+/// Blends the dots where an edge splits, paired like its sections. Without dots on both sides there are none on the way.
+priv fn set_junctions(mut edge: elk.graph.Edge, a: Vec<Point>, b: Vec<Point>, origin: Point, u: f64) {
+    if a.is_empty() || b.is_empty() {
+        edge.props.unset(elk.options.JUNCTION_POINTS)
+        return
+    }
+    let count = if a.len() > b.len() { a.len() } else { b.len() }
+    let points: Vec<elk.graph.Point> = []
+    for k in 0..count {
+        let p = lerp_point(a[capped(k, a.len())], b[capped(k, b.len())], u)
+        points.push(elk.graph.Point { x: p.x - origin.x, y: p.y - origin.y })
+    }
+    edge.props.set(elk.options.JUNCTION_POINTS, elk.options.Value.Chain(move points))
+}
+
+/// Blends the labels that two versions of an element have in common, and then moves them by `shift`.
+priv fn lerp_labels(mut out: elk.graph.Graph, from: elk.graph.Graph, labels: Vec<elk.graph.LabelId>, old: Vec<elk.graph.LabelId>, shift: Point, u: f64) {
+    for k in 0..labels.len() {
+        let id = labels[k].i
+        let r = if k < old.len() { lerp_inner_rect(from.labels[old[k].i].rect, out.labels[id].rect, u) } else { out.labels[id].rect }
+        out.labels[id].rect = elk.graph.Rect { x: r.x + shift.x, y: r.y + shift.y, width: r.width, height: r.height }
+    }
+}
+
+priv fn lerp_inner_rect(a: elk.graph.Rect, b: elk.graph.Rect, t: f64) -> elk.graph.Rect {
+    elk.graph.Rect {
+        x: mix_f64(a.x, b.x, t),
+        y: mix_f64(a.y, b.y, t),
+        width: mix_f64(a.width, b.width, t),
+        height: mix_f64(a.height, b.height, t),
+    }
+}
+
+priv fn capped(k: u64, len: u64) -> u64 { if k < len { k } else { len - 1 } }
 
 // --- Geometry helpers ---
 
 priv fn Layout.dense_edge_points(l: Layout, edge: EdgeId) -> Vec<Point> {
-    let pts = l.edge_points(edge)
+    l.dense_points(edge, l.edge_points(edge))
+}
+
+priv fn Layout.dense_sections(l: Layout, edge: EdgeId) -> Vec<Vec<Point>> {
+    [l.dense_points(edge, points) for points in l.edge_sections(edge)]
+}
+
+/// `points`, which are part of `edge`, with its curves turned into short straight lines.
+priv fn Layout.dense_points(l: Layout, edge: EdgeId, pts: Vec<Point>) -> Vec<Point> {
     if pts.len() < 2 { return [] }
     let root_splines = l.inner.nodes[0].props.ordinal(elk.options.EDGE_ROUTING) == elk.options.EDGE_ROUTING_SPLINES
     let container = l.inner.edges[edge.i].container
     let is_spline = root_splines || l.inner.nodes[container.i].props.ordinal(elk.options.EDGE_ROUTING) == elk.options.EDGE_ROUTING_SPLINES
     if !is_spline || pts.len() < 4 {
-        return pts
+        return pts.clone()
     }
     let curve = smooth_spline_points(pts)
     let dense: Vec<Point> = [curve[0]]

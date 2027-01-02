@@ -128,7 +128,7 @@ priv fn get_connection(a: FArena, adj: Vec<i64>, n: u64, p1: Particle, p2: Parti
 }
 
 /// Runs `EadesModel` or `FruchtermanReingoldModel` on a single component `comp`.
-priv fn layout_component_force(mut a: FArena, mut comp: FGraph, settings: ForceSettings, mut rng: elk.util.Random) {
+priv fn layout_component_force(mut a: FArena, mut comp: FGraph, settings: ForceSettings, mut rng: elk.util.Random, mut trace: Trace) {
     let n = comp.nodes.len()
     let adj = Vec.filled(n * n, 0i64)
     for eid in comp.edges {
@@ -183,6 +183,12 @@ priv fn layout_component_force(mut a: FArena, mut comp: FGraph, settings: ForceS
         fr_k = (area / (2.0 * n.to_f64())).sqrt() * c
     }
 
+    start_component(mut trace)
+    if trace.on {
+        // The first iteration does this too, so it does not change the result.
+        for lid in comp.labels { refresh_label(mut a, lid) }
+        record(mut trace, a, comp)
+    }
     let iterations = 0i64
     loop {
         let more = if is_eades { iterations < max_iterations } else { temperature > 0.0 }
@@ -232,5 +238,6 @@ priv fn layout_component_force(mut a: FArena, mut comp: FGraph, settings: ForceS
         }
         for p in particles { apply_and_clear_disp(mut a, p, disp_bound) }
         iterations += 1
+        record(mut trace, a, comp)
     }
 }

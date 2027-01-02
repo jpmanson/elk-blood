@@ -46,13 +46,15 @@ def layout_svg(graph: Mapping[str, Any] | str | bytes, *, animate: bool = False)
     return _native.layout_svg(_encode(graph), animate=animate).decode()
 
 
-def layout_trace(graph: Mapping[str, Any] | str | bytes, *, max_frames: int = 24) -> list[dict[str, Any]]:
-    """Lay out a graph and return up to ``max_frames`` convergence frames as ELK JSON dicts.
+def layout_trace(
+    graph: Mapping[str, Any] | str | bytes, *, max_frames: int = 24
+) -> list[dict[str, Any]]:
+    """Lay out a graph and return how it got there, as at most ``max_frames`` layouts.
 
-    For ``force`` and ``stress``, returns real intermediate iterations from initial state to
-    final convergence. For non-iterative algorithms, returns a single-element list.
+    With ``force`` and ``stress``, they go from the starting positions to the final
+    layout, which is the last one. Other algorithms give only the final layout.
     """
-    return json.loads(_native.layout_trace(_encode(graph), max_frames=max_frames))
+    return json.loads(_native.layout_trace(_encode(graph), max_frames))
 
 
 def _encode(graph: Mapping[str, Any] | str | bytes) -> bytes:

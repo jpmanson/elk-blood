@@ -32,12 +32,12 @@ pub fn layout_svg_with(text: str, style: SvgStyle) -> str fails { Error } {
 pub fn layout_trace_json(text: str, max_frames: u64) -> str fails { Error } {
     let json = std.json.Value.parse(text) catch { e => fail Error.InvalidJson("$e") }
     let state = elk.json.import(json)?
-    let frames = trace_inner(mut state.graph, state.registry, state.root, max_frames)?
+    let frames = elk.core.layout_trace(mut state.graph, state.registry, state.root, max_frames)?
     let out = "["
     for i in 0..frames.len() {
         if i > 0 { out.push(",") }
         state.graph = frames[i].clone()
-        out.push(elk.json.export(json.clone(), state))
+        out.push(elk.json.export(json, state))
     }
     out.push("]")
     out

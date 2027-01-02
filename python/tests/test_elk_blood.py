@@ -156,4 +156,5 @@ def test_layout_trace():
     frames = elk_blood.layout_trace(force_graph, max_frames=6)
     assert 2 <= len(frames) <= 6
     assert all("x" in n and "y" in n for n in frames[-1]["children"])
+    assert frames[-1] == elk_blood.layout(force_graph)
     assert len(elk_blood.layout_trace(GRAPH, max_frames=6)) == 1

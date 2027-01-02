@@ -68,7 +68,7 @@ test "Graph.seed_from copies previous layout positions into a new graph" {
 
     let g2 = Graph.new()
     g2.set_option(.Graph, "algorithm", "fixed")?
-    let a2 = g2.add_node("a", 60.0, 30.0)
+    let _ = g2.add_node("a", 60.0, 30.0)
     let b2 = g2.add_node("b", 60.0, 30.0)
     g2.seed_from(prev)
     let next = g2.layout()?
@@ -111,4 +111,52 @@ test "Graph.layout_trace captures convergence frames for force and stress" {
     assert trace_json.starts_with("[") && trace_json.ends_with("]")
     let anim_svg = layout_svg_animated(r#"{"id":"root","children":[{"id":"a","width":40,"height":30},{"id":"b","width":40,"height":30}],"edges":[{"id":"e1","sources":["a"],"targets":["b"]}]}"#)?
     assert anim_svg.contains("@keyframes elk-flow")
+}
+
+/// Two nodes joined by an edge with a label, named `ab`.
+priv fn labeled_pair(direction: str) -> Layout fails { Error } {
+    let g = Graph.new()
+    g.set_option(.Graph, "elk.direction", direction)?
+    let a = g.add_node("a", 80.0, 40.0)
+    let b = g.add_node("b", 80.0, 40.0)
+    let e = g.add_edge("ab", .Node(a), .Node(b))
+    let _ = g.add_label(.Edge(e), "label", 30.0, 12.0)
+    g.layout()?
+}
+
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.001 }
+
+priv fn same_pair(a: Layout, b: Layout) -> bool {
+    let p = a.edge_points(EdgeId { i: 0 })
+    let q = b.edge_points(EdgeId { i: 0 })
+    let la = a.label_rect(LabelId { i: 0 })
+    let lb = b.label_rect(LabelId { i: 0 })
+    near(p[0].x, q[0].x) && near(p[0].y, q[0].y) && near(la.x, lb.x) && near(la.y, lb.y)
+        && near(p[p.len() - 1].x, q[q.len() - 1].x) && near(p[p.len() - 1].y, q[q.len() - 1].y)
+}
+
+test "Layout.lerp starts at the first layout and ends at the second, edges and labels included" {
+    let from = labeled_pair("RIGHT")?
+    let to = labeled_pair("DOWN")?
+    let label = LabelId { i: 0 }
+    assert same_pair(from.lerp(to, 0.0), from)
+    assert same_pair(from.lerp(to, 1.0), to)
+    let half = from.lerp(to, 0.5).label_rect(label)
+    assert near(half.x, (from.label_rect(label).x + to.label_rect(label).x) / 2.0)
+    assert near(half.y, (from.label_rect(label).y + to.label_rect(label).y) / 2.0)
+}
+
+/// The last frame of a trace has to be the normal layout.
+priv fn check_last_frame(text: str) fails { Error } {
+    let one = layout_trace_json(text, 1)?
+    assert one == "[${layout_json(text)?}]"
+    let all = layout_trace_json(text, 5)?
+    assert all.ends_with(",${layout_json(text)?}]")
+}
+
+test "Graph.layout_trace ends at the normal layout with groups, edge labels and repulsive power" {
+    for algorithm in ["force", "stress"] {
+        check_last_frame(r#"{"id":"root","layoutOptions":{"algorithm":"ALG"},"children":[{"id":"g","children":[{"id":"x","width":30,"height":30},{"id":"y","width":30,"height":30}],"edges":[{"id":"xy","sources":["x"],"targets":["y"]}]},{"id":"b","width":40,"height":30}],"edges":[{"id":"gb","sources":["g"],"targets":["b"]}]}"#.replace("ALG", algorithm))?
+        check_last_frame(r#"{"id":"root","layoutOptions":{"algorithm":"ALG"},"children":[{"id":"a","width":40,"height":30},{"id":"b","width":40,"height":30},{"id":"c","width":40,"height":30}],"edges":[{"id":"ab","sources":["a"],"targets":["b"],"layoutOptions":{"elk.force.repulsivePower":"2"},"labels":[{"text":"l","width":20,"height":10}]}]}"#.replace("ALG", algorithm))?
+    }
 }

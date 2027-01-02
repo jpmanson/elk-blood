@@ -46,34 +46,20 @@ def layout(graph: bytes) -> bytes:
 
 
 def layout_svg(graph: bytes, *, animate: bool = False) -> bytes:
-    fn = _library.elk_python_layout_svg_animated if animate else _library.elk_python_layout_svg
-    return _call(fn, graph)
+    if animate:
+        return _call(_library.elk_python_layout_svg_animated, graph)
+    return _call(_library.elk_python_layout_svg, graph)
 
 
-def layout_trace(graph: bytes, max_frames: int = 24) -> bytes:
-    cap = max(1, int(max_frames))
-    size = _first_size(graph) * min(cap, 8)
-    while True:
-        out = ctypes.create_string_buffer(size)
-        length = _library.elk_python_layout_trace(graph, len(graph), cap, out, size)
-        if length == 0:
-            message = _library.blood_last_trap_msg() or b"unknown"
-            raise ElkError(f"Internal error: {message.decode(errors='replace')}")
-        if length <= size:
-            break
-        size = length
-    result = ctypes.string_at(ctypes.addressof(out) + 1, length - 1)
-    code = out[0][0]
-    if code:
-        raise _ERRORS[code](result.decode())
-    return result
+def layout_trace(graph: bytes, max_frames: int) -> bytes:
+    return _call(_library.elk_python_layout_trace, graph, max(1, max_frames))
 
 
-def _call(function: Any, graph: bytes) -> bytes:
+def _call(function: Any, graph: bytes, *extra: int) -> bytes:
     size = _first_size(graph)
     while True:
         out = ctypes.create_string_buffer(size)
-        length = function(graph, len(graph), out, size)
+        length = function(graph, len(graph), *extra, out, size)
         if length == 0:
             message = _library.blood_last_trap_msg() or b"unknown"
             raise ElkError(f"Internal error: {message.decode(errors='replace')}")

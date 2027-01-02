@@ -91,6 +91,20 @@ charge: [Point { x: 64.0, y: 124.0 }, Point { x: 64.0, y: 161.0 }]
 There are also ports (`add_port`), labels (`add_label`), starting positions (`set_pos`), and SVG export (`layout.to_svg()` or `layout.to_svg_with(elk.SvgStyle { .. })`). To see everything, run
 `blood map src/graph.blood --docs` or `blood map src/svg.blood --docs` in this repository.
 
+### Animation
+
+These work on layouts that are already computed, so you can draw the frames with whatever you like:
+
+| Function | What it gives |
+|---|---|
+| `from.lerp(to, t)` | The layout in between two others, with `t` from 0 to 1. They can come from different algorithms |
+| `layout.edge_sample(edge, u)` | The point and direction at a fraction `u` of an edge, for example to move a dot along it |
+| `graph.seed_from(layout)` | Starting positions taken from an earlier layout. `force` and `stress` use them with `elk.interactive` |
+| `graph.layout_trace(max_frames)` | The steps of `force` or `stress` until the final layout. Other algorithms give only that one |
+| `elk.layout_svg_animated(text)` | An SVG whose edges flow, with no script |
+
+`blood map src/motion.blood --docs` shows the rest.
+
 ### With JSON
 
 If you already have a graph for elkjs, `elk.layout_json` takes its text and returns the same document with the coordinates
@@ -130,6 +144,8 @@ blood build elk.cli.main -o build/elk
 
 build/elk < examples/tree.json                                      # JSON with coordinates
 build/elk --svg < examples/tree.json > tree.svg                     # standalone SVG directly
+build/elk --animate < examples/tree.json > tree.svg                 # the same, with edges that flow
+build/elk --trace --frames 24 < graph.json                          # steps of force or stress, as a JSON array
 build/elk --lines < graphs.jsonl                                    # one graph per line
 ```
 
@@ -145,7 +161,7 @@ pip install elk-blood
 import elk_blood
 
 result = elk_blood.layout(graph)   # a dictionary in the format of elkjs
-svg = elk_blood.layout_svg(graph)
+svg = elk_blood.layout_svg(graph)  # animate=True makes the edges flow
 ```
 
 It needs neither Blood nor Node.js. There are wheels for Linux (x86-64 and ARM) and macOS 15 or later (Apple silicon). See

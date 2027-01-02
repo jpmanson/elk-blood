@@ -4,6 +4,20 @@ Versions follow [Semantic Versioning](https://semver.org). Before `1.0.0`, a new
 public API, and a patch version, such as `0.1.1`, cannot. Each version says which ELK it follows, because a newer ELK can lay out
 the same graph differently.
 
+## Unreleased
+
+It still follows ELK 0.12.2 and needs Blood 0.0.28. The layouts are the same, and nothing in the public API was removed.
+
+- **Animation:** `from.lerp(to, t)` blends two layouts of a graph, `edge_sample`, `edge_polyline` and `edge_length` follow an
+  edge, and `graph.seed_from(layout)` starts from the positions of an earlier layout.
+- **Convergence:** `graph.layout_trace(max_frames)` and `elk.layout_trace_json` return the steps of `force` and `stress`. The
+  last one is the normal layout.
+- **Animated SVG:** `elk.layout_svg_animated`, or `animate_flow` in `elk.SvgStyle`, makes the edges flow. It stays still for
+  readers who ask for reduced motion.
+- **Command line:** `--animate`, and `--trace` with `--frames N`.
+- **Python:** `layout_svg(graph, animate=True)` and `layout_trace(graph, max_frames=24)`.
+- **Demo:** a showcase that plays the algorithms one after another.
+
 ## 0.2.0 - 2027-01-01
 
 It still follows ELK 0.12.2 and needs Blood 0.0.28. The layouts are the same, and nothing in the public API was removed.

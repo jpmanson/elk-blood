@@ -273,6 +273,7 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
   let holdDuration = 2200;
   let burstGraph = null;
   let traceCache = null;
+  let traceSpec = 0;
 
   let shown = { nodes: new Map(), edges: new Map(), view: null, drawing: null };
   let pulseSpecs = [];
@@ -282,9 +283,10 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
   let onKeyDown = null;
   let onResize = null;
   let openerEl = null;
+  let behind = [];
 
   function buildOverlay() {
-    overlay = el('div', { class: 'showcase-overlay', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'elk-blood Cinema Showcase' });
+    overlay = el('div', { class: 'showcase-overlay', role: 'dialog', tabindex: '-1', 'aria-modal': 'true', 'aria-label': 'elk-blood Cinema Showcase' });
 
     const top = el('div', { class: 'showcase-top' });
     const brand = el('div', { class: 'showcase-brand' });
@@ -384,6 +386,13 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
     return [(gw - vw) / 2, (gh - vh) / 2 + offsetY, vw, vh];
   }
 
+  // A new step can start while an element is still fading in: go on from where it was.
+  function finishFade(element, steps) {
+    if (element.style.opacity === '') return;
+    const from = Number(element.style.opacity);
+    steps.push(t => { element.style.opacity = t < 1 ? String(from + (1 - from) * t) : ''; });
+  }
+
   function renderScene(drawing, { duration = 820, freshIds = null, showEdgeLabels = true } = {}) {
     cancelAnimationFrame(morphFrame);
     const old = shown;
@@ -432,7 +441,9 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
       if (moving && before) {
         const from = before.box;
         steps.push(t => place(mix(from, node.box, t)));
+        finishFade(element, steps);
       } else {
+        element.style.opacity = '';
         place(node.box);
         if (moving) {
           element.style.opacity = '0';
@@ -475,6 +486,7 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
         const from = before.routes;
         const to = sampled;
         item.routes = from;
+        finishFade(element, steps);
         steps.push(t => {
           if (t >= 1) {
             item.routes = to;
@@ -486,6 +498,7 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
           put(now.map(pts => `M${pts.map(at).join('L')}`), compact ? now.map(() => '') : now.map(head));
         });
       } else {
+        element.style.opacity = '';
         settle();
         if (moving) {
           element.style.opacity = '0';
@@ -681,6 +694,7 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
         if (!source) return;
         const specIndex = Math.floor(Math.max(0, stepIndex) / 1000) % TRACE_SPECS.length;
         const spec = TRACE_SPECS[specIndex];
+        traceSpec = specIndex;
         const copy = structuredClone(source);
         copy.layoutOptions = { ...spec.options };
         try {
@@ -772,7 +786,6 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
         });
         scheduleNext(2800);
       } catch {
-        stepIndex++;
         scheduleNext(500);
       }
     }
@@ -821,7 +834,8 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
   function jump(delta) {
     if (mode === 'trace') {
       traceCache = null;
-      stepIndex = ((Math.floor(Math.max(0, stepIndex) / 1000) + (delta >= 0 ? 1 : 0)) % 2) * 1000;
+      // There are two, so both directions lead to the other one.
+      stepIndex = (1 - traceSpec) * 1000;
       runStep(delta >= 0 ? 1 : -1);
       return;
     }
@@ -841,9 +855,14 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
 
     buildOverlay();
     document.body.style.overflow = 'hidden';
+    behind = [...document.body.children].filter(node => node !== overlay && !node.inert);
+    for (const node of behind) node.inert = true;
+    overlay.focus();
 
     onKeyDown = event => {
-      if (!open) return;
+      if (!open || event.ctrlKey || event.metaKey || event.altKey) return;
+      // The space bar presses the button that has the focus.
+      if (event.key === ' ' && event.target.closest?.('button')) return;
       if (event.key === 'Escape') { event.preventDefault(); close(); }
       else if (event.key === ' ') { event.preventDefault(); togglePlay(); }
       else if (event.key === 'ArrowRight') { event.preventDefault(); jump(1); }
@@ -875,6 +894,8 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
     if (onKeyDown) document.removeEventListener('keydown', onKeyDown);
     if (onResize) window.removeEventListener('resize', onResize);
     document.body.style.overflow = '';
+    for (const node of behind) node.inert = false;
+    behind = [];
     const ref = overlay;
     overlay = null;
     if (ref) {

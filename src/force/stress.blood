@@ -100,9 +100,18 @@ priv fn compute_new_position(
 }
 
 /// Runs `StressMajorization` on a single connected component `comp`.
-priv fn layout_component_stress(mut a: FArena, comp: FGraph, settings: StressSettings) {
+priv fn layout_component_stress(mut a: FArena, comp: FGraph, settings: StressSettings, mut trace: Trace) {
     let n = comp.nodes.len()
-    if n <= 1 { return }
+    start_component(mut trace)
+    if n <= 1 {
+        record(mut trace, a, comp)
+        return
+    }
+    if trace.on {
+        // Labels follow the nodes and never move them, so this does not change the result.
+        for lid in comp.labels { refresh_label(mut a, lid) }
+        record(mut trace, a, comp)
+    }
     let connected_edges: Vec<Vec<FEdgeId>> = []
     for _ in 0..n { connected_edges.push([]) }
     for eid in comp.edges {
@@ -137,6 +146,10 @@ priv fn layout_component_stress(mut a: FArena, comp: FGraph, settings: StressSet
             a.nodes[u.i].pos = np
         }
         cur_stress = compute_stress(a, comp, apsp, w, n)
+        if trace.on {
+            for lid in comp.labels { refresh_label(mut a, lid) }
+            record(mut trace, a, comp)
+        }
         let done = prev_stress == 0.0 || (prev_stress - cur_stress) / prev_stress < settings.epsilon || count >= settings.iteration_limit
         count += 1
         if done { break }
@@ -146,6 +159,11 @@ priv fn layout_component_stress(mut a: FArena, comp: FGraph, settings: StressSet
 
 /// `ForceLayoutProvider.layout`: lays out `parent`'s children with ELK Force (Eades or Fruchterman-Reingold).
 pub fn layout_force(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Error } {
+    let sim = simulate_force(mut g, parent, mut new_trace(false))?
+    finish(move sim, mut g, parent)
+}
+
+priv fn simulate_force(mut g: elk.graph.Graph, parent: elk.graph.NodeId, mut trace: Trace) -> Simulation fails { elk.Error } {
     let settings = read_force_settings(g.nodes[parent.i].props)
     if !settings.omit_micro_layout {
         elk.core.node_micro_layout(mut g, parent)?
@@ -155,14 +173,18 @@ pub fn layout_force(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { el
     let rng = elk.util.Random.new(settings.random_seed)
     let components = split_components(mut arena, move fg, settings)
     for k in 0..components.len() {
-        layout_component_force(mut arena, mut components[k], settings, mut rng)
+        layout_component_force(mut arena, mut components[k], settings, mut rng, mut trace)
     }
-    let packed = recombine_components(mut arena, mut components, settings)
-    apply_layout(arena, packed, mut g, parent, settings)
+    Simulation { arena: move arena, components: move components, settings: move settings }
 }
 
 /// `StressLayoutProvider.layout`: lays out `parent`'s children using Stress Majorization.
 pub fn layout_stress(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Error } {
+    let sim = simulate_stress(mut g, parent, mut new_trace(false))?
+    finish(move sim, mut g, parent)
+}
+
+priv fn simulate_stress(mut g: elk.graph.Graph, parent: elk.graph.NodeId, mut trace: Trace) -> Simulation fails { elk.Error } {
     let settings = read_stress_settings(g.nodes[parent.i].props)
     if settings.interactive {
         if !settings.omit_micro_layout {
@@ -175,8 +197,7 @@ pub fn layout_stress(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { e
     let fg = import_graph(mut arena, g, parent)?
     let components = split_components(mut arena, move fg, settings.force)
     for k in 0..components.len() {
-        layout_component_stress(mut arena, components[k], settings)
+        layout_component_stress(mut arena, components[k], settings, mut trace)
     }
-    let packed = recombine_components(mut arena, mut components, settings.force)
-    apply_layout(arena, packed, mut g, parent, settings.force)
+    Simulation { arena: move arena, components: move components, settings: settings.force.clone() }
 }
