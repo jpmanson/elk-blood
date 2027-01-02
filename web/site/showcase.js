@@ -299,7 +299,7 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
     const modesWrap = el('div', { class: 'showcase-modes', role: 'group', 'aria-label': 'Showcase mode' });
     const modeDefs = [
       ['morph', 'Morph Reel'],
-      ['trace', 'Physics Trace'],
+      ['trace', 'Algorithm Trace'],
       ['growth', 'Live Growth'],
       ['burst', '120-Node Burst'],
     ];
@@ -675,14 +675,23 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
     if (mode === 'trace') {
       const TRACE_SPECS = [
         {
+          title: 'layered · Sugiyama phases',
+          options: { algorithm: 'layered', 'elk.direction': 'RIGHT', 'elk.edgeRouting': 'ORTHOGONAL', 'elk.spacing.nodeNode': '26', 'elk.layered.spacing.nodeNodeBetweenLayers': '48' },
+          maxFrames: 4,
+          phaseNames: ['Layer assignment', 'Crossing minimization', 'Node placement', 'Edge routing'],
+          frameMs: 950,
+        },
+        {
           title: 'force · convergence',
           options: { algorithm: 'force', 'elk.spacing.nodeNode': '36' },
           maxFrames: 24,
+          frameMs: 140,
         },
         {
           title: 'stress · majorization',
           options: { algorithm: 'stress', 'elk.stress.desiredEdgeLength': '105' },
           maxFrames: 20,
+          frameMs: 140,
         },
       ];
       const base = getGraph();
@@ -805,7 +814,7 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
 
     const leaves = [...first.nodes.values()].filter(n => !n.group).length;
     const totalFrames = drawings.length;
-    const totalMs = calm.matches || totalFrames <= 1 ? 0 : Math.max(1800, (totalFrames - 1) * 140);
+    const totalMs = calm.matches || totalFrames <= 1 ? 0 : Math.max(1800, (totalFrames - 1) * (spec.frameMs ?? 140));
 
     function applyFrame(pos) {
       const i = Math.min(totalFrames - 1, Math.floor(pos));
@@ -848,8 +857,11 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
         if (item.arrow) item.arrow.setAttribute('d', pts.length > 1 ? head(pts.slice(-2)) : '');
       }
 
+      const phaseName = spec.phaseNames?.[Math.min(spec.phaseNames.length - 1, i)];
       updateMeta({
-        kicker: `Blood native trace · frame ${Math.min(totalFrames, i + 1)}/${totalFrames}`,
+        kicker: phaseName
+          ? `Phase ${Math.min(totalFrames, i + 1)}/${totalFrames} · ${phaseName}`
+          : `Blood native trace · frame ${Math.min(totalFrames, i + 1)}/${totalFrames}`,
         title: spec.title,
         time,
         leaves,
@@ -932,8 +944,7 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
 
   function jump(delta) {
     if (mode === 'trace') {
-      // There are two, so both directions lead to the other one.
-      stepIndex = (1 - traceSpec) * 1000;
+      stepIndex = ((traceSpec + (delta >= 0 ? 1 : 2)) % 3) * 1000;
       runStep(delta >= 0 ? 1 : -1);
       return;
     }

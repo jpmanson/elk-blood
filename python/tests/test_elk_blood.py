@@ -157,7 +157,11 @@ def test_layout_trace():
     assert 2 <= len(frames) <= 6
     assert all("x" in n and "y" in n for n in frames[-1]["children"])
     assert frames[-1] == elk_blood.layout(force_graph)
-    assert len(elk_blood.layout_trace(GRAPH, max_frames=6)) == 1
+    layered_frames = elk_blood.layout_trace(GRAPH, max_frames=6)
+    assert len(layered_frames) == 4
+    assert layered_frames[-1] == elk_blood.layout(GRAPH)
+    box_graph = {**GRAPH, "layoutOptions": {"algorithm": "box"}}
+    assert len(elk_blood.layout_trace(box_graph, max_frames=6)) == 1
 
 
 def test_lerp_and_edge_sample():

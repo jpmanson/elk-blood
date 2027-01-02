@@ -101,10 +101,19 @@ test "Graph.layout_trace captures convergence frames for force and stress" {
     let stress_frames = g.layout_trace(6)?
     assert stress_frames.len() >= 2 && stress_frames.len() <= 6
 
-    // Non-iterative algorithm returns 1 frame
+    // Layered returns 4 Sugiyama phase frames (layering, crossing min, placement, final routing)
     g.set_option(.Graph, "algorithm", "layered")?
     let layered_frames = g.layout_trace(8)?
-    assert layered_frames.len() == 1
+    assert layered_frames.len() == 4
+    let final_layered = g.layout()?
+    assert layered_frames[3].node_rect(a) == final_layered.node_rect(a)
+    assert layered_frames[3].node_rect(d) == final_layered.node_rect(d)
+    assert g.layout_trace(2)?.len() == 2
+
+    // Non-traced algorithm returns 1 frame
+    g.set_option(.Graph, "algorithm", "box")?
+    let box_frames = g.layout_trace(8)?
+    assert box_frames.len() == 1
 
     // JSON helpers
     let trace_json = layout_trace_json(r#"{"id":"root","layoutOptions":{"algorithm":"force"},"children":[{"id":"a","width":40,"height":30},{"id":"b","width":40,"height":30},{"id":"c","width":40,"height":30}],"edges":[{"id":"e1","sources":["a"],"targets":["b"]},{"id":"e2","sources":["b"],"targets":["c"]}]}"#, 5)?

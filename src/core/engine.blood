@@ -45,14 +45,19 @@ pub fn layout(mut g: elk.graph.Graph, registry: elk.options.Registry, root: elk.
     let _ = layout_node(mut g, registry, root)?
 }
 
-/// Like `layout`, but returns at most `max_frames` layouts that show how `force` or `stress` places the children of `root`.
-/// What is inside those children is already laid out in all of them. Other algorithms, and top-down layouts, give one.
+/// Like `layout`, but returns at most `max_frames` layouts that show how `force`, `stress` or `layered`
+/// places the children of `root`. What is inside those children is already laid out in all of them.
+/// Other algorithms, and top-down layouts, give one.
 pub fn layout_trace(mut g: elk.graph.Graph, registry: elk.options.Registry, root: elk.graph.NodeId, max_frames: u64) -> Vec<elk.graph.Graph> fails { elk.Error } {
     check_algorithms(g, registry)?
     let props = g.nodes[root.i].props
-    let iterative = !g.nodes[root.i].children.is_empty() && !props.flag(elk.options.NO_LAYOUT) && !props.flag(elk.options.TOPDOWN_LAYOUT)
-    let algorithm = if iterative { algorithm_of(registry, g.nodes[root.i])? } else { Algorithm.Fixed }
-    if algorithm != .Force && algorithm != .Stress {
+    let traceable = !g.nodes[root.i].children.is_empty() && !props.flag(elk.options.NO_LAYOUT) && !props.flag(elk.options.TOPDOWN_LAYOUT)
+    let algorithm = if traceable { algorithm_of(registry, g.nodes[root.i])? } else { Algorithm.Fixed }
+    if algorithm != .Force && algorithm != .Stress && algorithm != .Layered {
+        let _ = layout_node(mut g, registry, root)?
+        return [g.clone()]
+    }
+    if algorithm == .Layered && props.ordinal(HIERARCHY_HANDLING) == INCLUDE_CHILDREN {
         let _ = layout_node(mut g, registry, root)?
         return [g.clone()]
     }
@@ -61,8 +66,10 @@ pub fn layout_trace(mut g: elk.graph.Graph, registry: elk.options.Registry, root
     for e in child_loops { g.edges[e.i].props.set(elk.options.NO_LAYOUT, elk.options.Value.Bool(true)) }
     let frames = if algorithm == .Force {
         elk.force.layout_force_trace(mut g, root, max_frames)?
-    } else {
+    } else if algorithm == .Stress {
         elk.force.layout_stress_trace(mut g, root, max_frames)?
+    } else {
+        elk.layered.layout_trace(mut g, root, max_frames)?
     }
     for i in 0..frames.len() { post_process_inside_self_loops(mut frames[i], child_loops) }
     frames
