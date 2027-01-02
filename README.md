@@ -102,6 +102,8 @@ These work on layouts that are already computed, so you can draw the frames with
 | `graph.seed_from(layout)` | Starting positions taken from an earlier layout. `force` and `stress` use them with `elk.interactive` |
 | `graph.layout_trace(max_frames)` | The steps of `force` or `stress` until the final layout. Other algorithms give only that one |
 | `elk.layout_svg_animated(text)` | An SVG whose edges flow, with no script |
+| `elk.lerp_json(from, to, t)` | The same as `lerp`, with the texts of two documents that already have a layout |
+| `elk.edge_sample_json(text, edge, u)` | The same as `edge_sample`, also with the length of the edge, as JSON |
 
 `blood map src/motion.blood --docs` shows the rest.
 

@@ -126,6 +126,85 @@ test "lerp_json and edge_sample_json operate on laid-out ELK JSON" {
     assert sample.contains("\"length\"")
 }
 
+priv fn group_graph(modes: str, direction: str) -> str {
+    r#"{"id":"r","layoutOptions":{"elk.hierarchyHandling":"INCLUDE_CHILDREN","elk.direction":"DIRECTION"MODES},"children":[{"id":"g","labels":[{"text":"G","width":10,"height":10}],"children":[{"id":"a","width":60,"height":30,"ports":[{"id":"p","width":5,"height":5,"labels":[{"text":"P","width":8,"height":8}]}]},{"id":"b","width":60,"height":30}]},{"id":"c","width":60,"height":30}],"edges":[{"id":"ab","sources":["p"],"targets":["b"],"labels":[{"text":"L","width":20,"height":10}]},{"id":"bc","sources":["b"],"targets":["c"]}]}"#.replace("DIRECTION", direction).replace("MODES", modes)
+}
+
+test "lerp_json and edge_sample_json understand every coordinate mode" {
+    // Inside a group, where the modes differ: a port with a label, edge labels, and an edge that leaves the group.
+    let usual_from = layout_json(group_graph("", "RIGHT"))?
+    let usual_to = layout_json(group_graph("", "DOWN"))?
+    for modes in [r#","json.edgeCoords":"PARENT""#, r#","json.edgeCoords":"ROOT""#, r#","json.shapeCoords":"ROOT""#, r#","json.edgeCoords":"ROOT","json.shapeCoords":"ROOT""#] {
+        let from = layout_json(group_graph(modes, "RIGHT"))?
+        let to = layout_json(group_graph(modes, "DOWN"))?
+        for id in ["ab", "bc"] {
+            assert edge_sample_json(from, id, 0.3)? == edge_sample_json(usual_from, id, 0.3)?
+            // The blend is the same one, whatever the mode it is written in.
+            assert edge_sample_json(lerp_json(from, to, 0.25)?, id, 0.3)? == edge_sample_json(lerp_json(usual_from, usual_to, 0.25)?, id, 0.3)?
+        }
+        // At the start, the shapes are where the first document has them.
+        let start = std.json.Value.parse(lerp_json(from, to, 0.0)?)?
+        let first = std.json.Value.parse(from)?
+        assert shapes(start) == shapes(first)
+        assert std.json.Value.parse(lerp_json(from, to, 1.0)?)?.encode() == std.json.Value.parse(to)?.encode()
+    }
+}
+
+/// The positions of the nodes, ports and labels of a document, as text.
+priv fn shapes(json: std.json.Value) -> str {
+    let out = ""
+    for key in ["x", "y", "width", "height"] {
+        if json.get_view(key) is .Some(v) { out.push("${((v.as_f64() ?? 0.0) * 1000.0).round().to_i64()} ") }
+    }
+    for key in ["ports", "labels", "children", "edges"] {
+        let .Some(items) = json.get_view(key) else { continue }
+        for i in 0..items.len() {
+            if items.at_view(i) is .Some(item) { out.push(shapes(item)) }
+        }
+    }
+    out
+}
+
+/// One edge from `a` to each of three nodes, which start together.
+priv fn fan_graph(direction: str, routing: str) -> str {
+    r#"{"id":"r","layoutOptions":{"elk.direction":"DIRECTION","elk.edgeRouting":"ROUTING","mergeEdges":true},"children":[{"id":"a","width":60,"height":30},{"id":"b","width":60,"height":30},{"id":"c","width":60,"height":30},{"id":"d","width":60,"height":30}],"edges":[{"id":"ab","sources":["a"],"targets":["b"]},{"id":"ac","sources":["a"],"targets":["c"]},{"id":"ad","sources":["a"],"targets":["d"]}]}"#.replace("DIRECTION", direction).replace("ROUTING", routing)
+}
+
+test "lerp_json says that its edges are polylines, and blends the dots where edges split" {
+    let from = layout_json(fan_graph("RIGHT", "ORTHOGONAL"))?
+    let curved = lerp_json(from, layout_json(fan_graph("DOWN", "SPLINES"))?, 0.5)?
+    assert curved.contains("POLYLINE") && !curved.contains("SPLINES")
+    assert !curved.contains("junctionPoints")
+
+    let to = layout_json(fan_graph("DOWN", "ORTHOGONAL"))?
+    let middle = lerp_json(from, to, 0.5)?
+    let a = first_dot(from)?
+    let b = first_dot(to)?
+    let m = first_dot(middle)?
+    assert a.x != b.x && a.y != b.y
+    assert (m.x - (a.x + b.x) / 2.0).abs() < 0.001 && (m.y - (a.y + b.y) / 2.0).abs() < 0.001
+}
+
+/// The first junction point of the first edge that has one.
+priv fn first_dot(text: str) -> Point fails { Error } {
+    let json = std.json.Value.parse(text) catch { e => fail Error.InvalidJson("$e") }
+    let .Some(edges) = json.get_view("edges") else { return Point {} }
+    for i in 0..edges.len() {
+        let .Some(edge) = edges.at_view(i) else { continue }
+        let .Some(dots) = edge.get_view("junctionPoints") else { continue }
+        let .Some(dot) = dots.at_view(0) else { continue }
+        let .Some(x) = dot.get_view("x") else { continue }
+        let .Some(y) = dot.get_view("y") else { continue }
+        return Point { x: x.as_f64() ?? 0.0, y: y.as_f64() ?? 0.0 }
+    }
+    Point {}
+}
+
+test "edge_sample_json reads edges in the older source and target form" {
+    let laid = layout_json(r#"{"id":"r","children":[{"id":"a","width":60,"height":30},{"id":"b","width":60,"height":30}],"edges":[{"id":7,"source":"a","target":"b"}]}"#)?
+    assert edge_sample_json(laid, "7", 0.5)? != "null"
+}
+
 /// Two nodes joined by an edge with a label, named `ab`.
 priv fn labeled_pair(direction: str) -> Layout fails { Error } {
     let g = Graph.new()

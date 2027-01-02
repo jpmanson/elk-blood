@@ -272,7 +272,6 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
   let holdStart = 0;
   let holdDuration = 2200;
   let burstGraph = null;
-  let traceCache = null;
   let traceSpec = 0;
   let tracePlaying = false;
 
@@ -581,7 +580,7 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
     let last = performance.now();
     (function loop(now) {
       if (!open) return;
-      const dt = Math.min(0.05, (now - last) / 1000);
+      const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
       last = now;
       if (pulsesOn && !calm.matches) {
         for (const p of pulseSpecs) {
@@ -871,7 +870,8 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
     let last = performance.now();
     (function tick(now) {
       if (!open || token !== runToken) { tracePlaying = false; return; }
-      const dt = Math.min(50, now - last);
+      // The first frame can have a time from before the start.
+      const dt = Math.max(0, Math.min(50, now - last));
       last = now;
       if (playing && !document.hidden) {
         elapsed = Math.min(totalMs, elapsed + dt);
@@ -896,7 +896,6 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
     tracePlaying = false;
     playBtn.textContent = 'Pause';
     stepIndex = 0;
-    traceCache = null;
     shown = { nodes: new Map(), edges: new Map(), view: null, drawing: null };
     groupLayer.replaceChildren();
     edgeLayer.replaceChildren();
@@ -933,7 +932,6 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
 
   function jump(delta) {
     if (mode === 'trace') {
-      traceCache = null;
       // There are two, so both directions lead to the other one.
       stepIndex = (1 - traceSpec) * 1000;
       runStep(delta >= 0 ? 1 : -1);
@@ -949,6 +947,7 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
     openerEl = triggerEl ?? document.activeElement;
     mode = 'morph';
     playing = true;
+    tracePlaying = false;
     hudHidden = false;
     stepIndex = 0;
     shown = { nodes: new Map(), edges: new Map(), view: null, drawing: null };

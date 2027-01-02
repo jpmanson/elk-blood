@@ -4,6 +4,14 @@ Versions follow [Semantic Versioning](https://semver.org). Before `1.0.0`, a new
 public API, and a patch version, such as `0.1.1`, cannot. Each version says which ELK it follows, because a newer ELK can lay out
 the same graph differently.
 
+## Unreleased
+
+- **JSON:** `elk.lerp_json(from, to, t)` and `elk.edge_sample_json(text, edge, u)` do what `lerp` and `edge_sample` do, on
+  documents that already have a layout.
+- **Python:** `lerp(from_graph, to_graph, t)` and `edge_sample(graph, edge_id, u)`.
+- **WebAssembly:** the module of the demo exports `elk_lerp` and `elk_edge_sample`.
+- **Demo:** Physics Trace plays without pauses between its steps.
+
 ## 0.3.0 - 2027-01-02
 
 It still follows ELK 0.12.2 and needs Blood 0.0.28. The layouts are the same, and nothing in the public API was removed.

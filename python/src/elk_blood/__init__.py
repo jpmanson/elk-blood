@@ -48,13 +48,15 @@ def layout_svg(graph: Mapping[str, Any] | str | bytes, *, animate: bool = False)
     return _native.layout_svg(_encode(graph), animate=animate).decode()
 
 
-def layout_trace(graph: Mapping[str, Any] | str | bytes, *, max_frames: int = 24) -> list[dict[str, Any]]:
-    """Lay out a graph and return up to ``max_frames`` convergence frames as ELK JSON dicts.
+def layout_trace(
+    graph: Mapping[str, Any] | str | bytes, *, max_frames: int = 24
+) -> list[dict[str, Any]]:
+    """Lay out a graph and return how it got there, as at most ``max_frames`` layouts.
 
-    For ``force`` and ``stress``, returns real intermediate iterations from initial state to
-    final convergence. For non-iterative algorithms, returns a single-element list.
+    With ``force`` and ``stress``, they go from the starting positions to the final
+    layout, which is the last one. Other algorithms give only the final layout.
     """
-    return json.loads(_native.layout_trace(_encode(graph), max_frames=max_frames))
+    return json.loads(_native.layout_trace(_encode(graph), max_frames))
 
 
 def lerp(
@@ -62,21 +64,25 @@ def lerp(
     to_graph: Mapping[str, Any] | str | bytes,
     t: float,
 ) -> dict[str, Any]:
-    """Smoothly interpolate between two laid-out ELK JSON graphs at ``t`` in ``[0.0, 1.0]``."""
+    """Return the layout in between two results of ``layout``, with ``t`` from 0 to 1.
+
+    Elements are matched by id. At 1 it is ``to_graph``. Below that, edges are
+    polylines, and ``SPLINES`` becomes ``POLYLINE`` in the options.
+    """
     return json.loads(_native.lerp(_encode(from_graph), _encode(to_graph), t))
 
 
 def edge_sample(
-    graph: Mapping[str, Any] | str | bytes,
-    edge_id: str,
-    u: float,
+    graph: Mapping[str, Any] | str | bytes, edge_id: str | int, u: float
 ) -> dict[str, Any] | None:
-    """Sample a point, unit tangent and total length along ``edge_id`` at ``u`` in ``[0.0, 1.0]``.
+    """Return the point and direction at a fraction ``u`` of an edge, from 0 to 1.
 
-    Returns ``{"point": {"x": ..., "y": ...}, "tangent": {"x": ..., "y": ...}, "length": ...}``,
-    or ``None`` if the edge has no routed points.
+    ``graph`` is a result of ``layout``. The answer has a ``point``, a ``tangent`` of
+    length 1, and the ``length`` of the edge. Unlike in ``graph``, the point is always
+    measured from the top left corner of the whole graph. It is ``None`` if the edge
+    has no route.
     """
-    return json.loads(_native.edge_sample(_encode(graph), edge_id.encode(), u))
+    return json.loads(_native.edge_sample(_encode(graph), str(edge_id).encode(), u))
 
 
 def _encode(graph: Mapping[str, Any] | str | bytes) -> bytes:

@@ -163,7 +163,10 @@ def test_layout_trace():
 def test_lerp_and_edge_sample():
     right = elk_blood.layout(GRAPH)
     down_graph = copy.deepcopy(GRAPH)
-    down_graph["layoutOptions"] = {"elk.direction": "DOWN", "elk.edgeRouting": "SPLINES"}
+    down_graph["layoutOptions"] = {
+        "elk.direction": "DOWN",
+        "elk.edgeRouting": "SPLINES",
+    }
     down = elk_blood.layout(down_graph)
 
     mid = elk_blood.lerp(right, down, 0.5)
@@ -171,6 +174,8 @@ def test_lerp_and_edge_sample():
     assert math.isclose(mb["x"], (rb["x"] + db["x"]) / 2, abs_tol=1e-3)
     assert math.isclose(mb["y"], (rb["y"] + db["y"]) / 2, abs_tol=1e-3)
     assert len(mid["edges"][0]["sections"][0].get("bendPoints", [])) == 23
+    assert mid["layoutOptions"]["elk.edgeRouting"] == "POLYLINE"
+    assert elk_blood.lerp(right, down, 1) == down
 
     sample = elk_blood.edge_sample(down, "a-b", 0.5)
     assert sample is not None
@@ -180,3 +185,16 @@ def test_lerp_and_edge_sample():
 
     with pytest.raises(elk_blood.InvalidGraphError):
         elk_blood.edge_sample(down, "missing", 0.5)
+    with pytest.raises(elk_blood.InvalidJsonError):
+        elk_blood.lerp(right, "{", 0.5)
+
+
+def test_edge_sample_with_a_number_as_id():
+    graph = copy.deepcopy(GRAPH)
+    graph["edges"][0]["id"] = 7
+    laid = elk_blood.layout(graph)
+    assert elk_blood.edge_sample(laid, 7, 0.5) is not None
+
+
+def test_edge_sample_without_a_route():
+    assert elk_blood.edge_sample(GRAPH, "a-b", 0.5) is None

@@ -1,0 +1,146 @@
+/// Documents that already have a layout: the way back from `export`.
+namespace elk.json
+
+/// Like `import`, for a document that `export` wrote: it also takes in the coordinate modes, the dots where edges split, and
+/// the sections of edges in the older `source`/`target` form.
+pub fn import_laid_out(json: std.json.Value) -> Import fails { elk.Error } {
+    let state = import(json)?
+    read_routes(mut state, json, state.root)?
+    make_relative(mut state.graph, state.declared)
+    state
+}
+
+/// Reads what `import` leaves out because a new layout replaces it.
+priv fn read_routes(mut s: Import, json: std.json.Value, node: elk.graph.NodeId) fails { elk.Error } {
+    if json.get_view("edges") is .Some(edges) {
+        let nth = 0
+        for i in 0..edges.len() {
+            let .Some(item) = edges.at_view(i) else { continue }
+            if !item.is_object() { continue }
+            let edge = s.declared[node.i][nth]
+            nth += 1
+            let extended = item.get_view("sources").is_some() || item.get_view("targets").is_some()
+            if !extended && item.get_view("sections").is_some() {
+                s.graph.edges[edge.i].sections = []
+                read_sections(mut s, item, edge)?
+            }
+            if item.get_view("junctionPoints") is .Some(junctions) {
+                let points = read_points(junctions)
+                if !points.is_empty() {
+                    s.graph.edges[edge.i].props.set(elk.options.JUNCTION_POINTS, elk.options.Value.Chain(move points))
+                }
+            }
+        }
+    }
+    if json.get_view("children") is .Some(children) {
+        let nth = 0
+        for i in 0..children.len() {
+            let .Some(child) = children.at_view(i) else { continue }
+            if !child.is_object() { continue }
+            let id = s.graph.nodes[node.i].children[nth]
+            nth += 1
+            read_routes(mut s, child, id)?
+        }
+    }
+}
+
+/// Undoes `json.shapeCoords` and `json.edgeCoords`, so that everything is measured from its parent or container.
+priv fn make_relative(mut g: elk.graph.Graph, declared: Vec<Vec<elk.graph.EdgeId>>) {
+    // The modes do not depend on the positions, which are still to be corrected.
+    let modes = coords_of(g)
+    let node_at: Vec<elk.graph.Point> = []
+    for i in 0..g.nodes.len() {
+        let parent_at = elk.graph.Point {}
+        if g.nodes[i].parent is .Some(up) {
+            parent_at = node_at[up.i]
+            if modes.node_shape_mode[up.i] == SHAPE_ROOT { g.nodes[i].rect = moved_back(g.nodes[i].rect, parent_at) }
+        }
+        let at = elk.graph.Point { x: g.nodes[i].rect.x + parent_at.x, y: g.nodes[i].rect.y + parent_at.y }
+        node_at.push(at)
+        if modes.node_shape_mode[i] == SHAPE_ROOT {
+            for label in g.nodes[i].labels.clone() { g.labels[label.i].rect = moved_back(g.labels[label.i].rect, at) }
+        }
+    }
+    for i in 0..g.ports.len() {
+        let parent = g.ports[i].parent.i
+        let parent_at = node_at[parent]
+        if modes.node_shape_mode[parent] == SHAPE_ROOT { g.ports[i].rect = moved_back(g.ports[i].rect, parent_at) }
+        if modes.port_shape_mode[i] == SHAPE_ROOT {
+            let at = elk.graph.Point { x: g.ports[i].rect.x + parent_at.x, y: g.ports[i].rect.y + parent_at.y }
+            for label in g.ports[i].labels.clone() { g.labels[label.i].rect = moved_back(g.labels[label.i].rect, at) }
+        }
+    }
+    for node in 0..declared.len() {
+        let mode = modes.node_edge_mode[node]
+        if mode != EDGE_ROOT && mode != EDGE_PARENT { continue }
+        for edge in declared[node] {
+            let by = node_at[g.edges[edge.i].container.i]
+            if mode == EDGE_PARENT { by = elk.graph.Point { x: by.x - node_at[node].x, y: by.y - node_at[node].y } }
+            for label in g.edges[edge.i].labels.clone() { g.labels[label.i].rect = moved_back(g.labels[label.i].rect, by) }
+            for k in 0..g.edges[edge.i].sections.len() {
+                g.edges[edge.i].sections[k].start = point_back(g.edges[edge.i].sections[k].start, by)
+                g.edges[edge.i].sections[k].end = point_back(g.edges[edge.i].sections[k].end, by)
+                g.edges[edge.i].sections[k].bends = [point_back(p, by) for p in g.edges[edge.i].sections[k].bends]
+            }
+            if g.edges[edge.i].props.has(elk.options.JUNCTION_POINTS) {
+                let points = [point_back(p, by) for p in g.edges[edge.i].props.chain(elk.options.JUNCTION_POINTS)]
+                g.edges[edge.i].props.set(elk.options.JUNCTION_POINTS, elk.options.Value.Chain(move points))
+            }
+        }
+    }
+}
+
+priv fn point_back(p: elk.graph.Point, by: elk.graph.Point) -> elk.graph.Point {
+    elk.graph.Point { x: p.x - by.x, y: p.y - by.y }
+}
+
+priv fn moved_back(r: elk.graph.Rect, by: elk.graph.Point) -> elk.graph.Rect {
+    elk.graph.Rect { x: r.x - by.x, y: r.y - by.y, width: r.width, height: r.height }
+}
+
+/// The document for a layout in between two others. Its edges are polylines, so `SPLINES` becomes `POLYLINE` for whoever draws
+/// it, and the old dots where edges split are gone. `node` is the root or one of its descendants.
+pub fn without_curves(mut registry: elk.options.Registry, node: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = node else { return node.clone() }
+    let out = std.buf.new<std.json.Value>()
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if key == "layoutOptions" || key == "properties" {
+            out.push(straight_options(mut registry, values[i]))
+        } else if (key == "children" || key == "edges") && values[i].is_array() {
+            let items = std.buf.new<std.json.Value>()
+            for k in 0..values[i].len() {
+                let .Some(item) = values[i].at_view(k) else { continue }
+                items.push(if key == "edges" { without_junctions(item) } else { without_curves(mut registry, item) })
+            }
+            out.push(std.json.Value.List { items: move items })
+        } else {
+            out.push(values[i].clone())
+        }
+    }
+    std.json.Value.Object { keys: keys.clone(), values: move out }
+}
+
+priv fn straight_options(mut registry: elk.options.Registry, options: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = options else { return options.clone() }
+    let out = std.buf.new<std.json.Value>()
+    for i in 0..keys.len() {
+        let props = elk.options.Props.new()
+        if scalar_text(values[i]) is .Some(text) { registry.apply(mut props, keys[i], text) }
+        let curved = props.ordinal(elk.options.EDGE_ROUTING) == elk.options.EDGE_ROUTING_SPLINES
+        out.push(if curved { std.json.Value.Str { value: "POLYLINE" } } else { values[i].clone() })
+    }
+    std.json.Value.Object { keys: keys.clone(), values: move out }
+}
+
+priv fn without_junctions(edge: std.json.Value) -> std.json.Value {
+    let .Object { keys, values } = edge else { return edge.clone() }
+    let kept_keys = std.buf.new<str>()
+    let kept_values = std.buf.new<std.json.Value>()
+    for i in 0..keys.len() {
+        if keys[i] == "junctionPoints" { continue }
+        kept_keys.push(keys[i].clone())
+        kept_values.push(values[i].clone())
+    }
+    std.json.Value.Object { keys: move kept_keys, values: move kept_values }
+}

@@ -58,62 +58,44 @@ def layout(graph: bytes) -> bytes:
 
 
 def layout_svg(graph: bytes, *, animate: bool = False) -> bytes:
-    fn = _library.elk_python_layout_svg_animated if animate else _library.elk_python_layout_svg
-    return _call(fn, graph)
+    if animate:
+        return _call(_library.elk_python_layout_svg_animated, graph)
+    return _call(_library.elk_python_layout_svg, graph)
 
 
-def layout_trace(graph: bytes, max_frames: int = 24) -> bytes:
-    cap = max(1, int(max_frames))
-    size = _first_size(graph) * min(cap, 8)
-    while True:
-        out = ctypes.create_string_buffer(size)
-        length = _library.elk_python_layout_trace(graph, len(graph), cap, out, size)
-        if length == 0:
-            message = _library.blood_last_trap_msg() or b"unknown"
-            raise ElkError(f"Internal error: {message.decode(errors='replace')}")
-        if length <= size:
-            break
-        size = length
-    return _decode_outcome(out, length)
+def layout_trace(graph: bytes, max_frames: int) -> bytes:
+    frames = max(1, int(max_frames))
+    return _call(_library.elk_python_layout_trace, graph, frames, copies=min(frames, 8))
 
 
 def lerp(from_graph: bytes, to_graph: bytes, t: float) -> bytes:
-    return _call_pair(_library.elk_python_lerp, from_graph, to_graph, float(t))
+    return _call(_library.elk_python_lerp, from_graph, to_graph, float(t))
 
 
 def edge_sample(graph: bytes, edge_id: bytes, u: float) -> bytes:
-    return _call_pair(_library.elk_python_edge_sample, graph, edge_id, float(u))
+    return _call(_library.elk_python_edge_sample, graph, edge_id, float(u))
 
 
-def _call(function: Any, graph: bytes) -> bytes:
-    size = _first_size(graph)
+def _call(function: Any, *values: bytes | float, copies: int = 1) -> bytes:
+    """Call ``function`` with ``values``, where bytes go with their length.
+
+    ``copies`` is about how many times the graph is in the result.
+    """
+    arguments: list[bytes | float] = []
+    for value in values:
+        arguments.append(value)
+        if isinstance(value, bytes):
+            arguments.append(len(value))
+    size = copies * _first_size(sum(len(v) for v in values if isinstance(v, bytes)))
     while True:
         out = ctypes.create_string_buffer(size)
-        length = function(graph, len(graph), out, size)
+        length = function(*arguments, out, size)
         if length == 0:
             message = _library.blood_last_trap_msg() or b"unknown"
             raise ElkError(f"Internal error: {message.decode(errors='replace')}")
         if length <= size:
             break
         size = length
-    return _decode_outcome(out, length)
-
-
-def _call_pair(function: Any, a: bytes, b: bytes, scalar: float) -> bytes:
-    size = _first_size(a) + len(b) * 8
-    while True:
-        out = ctypes.create_string_buffer(size)
-        length = function(a, len(a), b, len(b), scalar, out, size)
-        if length == 0:
-            message = _library.blood_last_trap_msg() or b"unknown"
-            raise ElkError(f"Internal error: {message.decode(errors='replace')}")
-        if length <= size:
-            break
-        size = length
-    return _decode_outcome(out, length)
-
-
-def _decode_outcome(out: Any, length: int) -> bytes:
     result = ctypes.string_at(ctypes.addressof(out) + 1, length - 1)
     code = out[0][0]
     if code:
@@ -121,6 +103,6 @@ def _decode_outcome(out: Any, length: int) -> bytes:
     return result
 
 
-def _first_size(graph: bytes) -> int:
+def _first_size(length: int) -> int:
     """Enough for nearly every result. If not, the library says how much it needs."""
-    return 16384 + 8 * len(graph)
+    return 16384 + 8 * length
