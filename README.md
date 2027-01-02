@@ -14,7 +14,7 @@ Give it nodes and edges. Get back positions, sizes and routed edges.
 [![License: EPL-2.0](https://img.shields.io/badge/license-EPL--2.0-blue)](#license)
 [![Blood 0.0.28](https://img.shields.io/badge/Blood-0.0.28-b91c1c)](https://blood-lang.org)
 
-<img src="docs/images/architecture.svg" alt="A service architecture with nested groups, orthogonal edges and edge labels, laid out by elk-blood" width="100%">
+<a href="https://jpmanson.github.io/elk-blood/"><img src="docs/images/showcase.gif" alt="elk-blood laying out graphs in real time across layered, splines, mrtree, stress, rectpacking, live growth and 120-node burst" width="100%"></a>
 
 </div>
 

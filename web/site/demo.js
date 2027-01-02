@@ -1,3 +1,5 @@
+import { createShowcase } from './showcase.js';
+
 const $ = id => document.getElementById(id);
 const SVG = 'http://www.w3.org/2000/svg';
 const HEIGHT = 36;
@@ -638,6 +640,19 @@ $('export-svg').onclick = async () => {
     fail(explain(error.message, algorithm));
   }
 };
+const showcase = createShowcase({
+  layout,
+  scene,
+  smoothSpline,
+  path,
+  head,
+  sample,
+  flat,
+  nested,
+  getGraph: () => graph,
+});
+$('showcase').onclick = event => showcase.launch(event.currentTarget);
+$('showcase-top').onclick = event => showcase.launch(event.currentTarget);
 $('stage').onclick = () => {
   if (dragged) { dragged = false; return; }
   select(null);
