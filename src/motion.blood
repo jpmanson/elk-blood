@@ -190,8 +190,9 @@ priv fn lookup(m: Map<str, u64>, k: str) -> Option<u64> {
 /// Runs the layout and returns up to `max_frames` convergence frames.
 /// For iterative algorithms (`force` and `stress`), captures real intermediate states of the top level,
 /// from initial placement to final convergence: the last frame is what `layout` gives. What is inside
-/// its nodes is laid out from the first frame on. For other algorithms, returns a single-element
-/// vector with the final layout.
+/// its nodes is laid out from the first frame on. For `layered`, gives up to four frames: the layers, the order
+/// within them, the places of the nodes, and the final layout; edges are straight lines until then. For other
+/// algorithms, and `layered` with `INCLUDE_CHILDREN`, returns a single-element vector with the final layout.
 pub fn Graph.layout_trace(g: Graph, max_frames: u64) -> Vec<Layout> fails { Error } {
     if g.mistake is .Some(message) { fail Error.InvalidGraph(message.clone()) }
     check_ids(g.inner)?

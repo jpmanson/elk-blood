@@ -100,7 +100,7 @@ These work on layouts that are already computed, so you can draw the frames with
 | `from.lerp(to, t)` | The layout in between two others, with `t` from 0 to 1. They can come from different algorithms |
 | `layout.edge_sample(edge, u)` | The point and direction at a fraction `u` of an edge, for example to move a dot along it |
 | `graph.seed_from(layout)` | Starting positions taken from an earlier layout. `force` and `stress` use them with `elk.interactive` |
-| `graph.layout_trace(max_frames)` | The steps of `force` or `stress` until the final layout. Other algorithms give only that one |
+| `graph.layout_trace(max_frames)` | The steps of `force` or `stress`, or the four phases of `layered`, until the final layout. Other algorithms give only that one |
 | `elk.layout_svg_animated(text)` | An SVG whose edges flow, with no script |
 | `elk.lerp_json(from, to, t)` | The same as `lerp`, with the texts of two documents that already have a layout |
 | `elk.edge_sample_json(text, edge, u)` | The same as `edge_sample`, also with the length of the edge, as JSON |
@@ -147,7 +147,7 @@ blood build elk.cli.main -o build/elk
 build/elk < examples/tree.json                                      # JSON with coordinates
 build/elk --svg < examples/tree.json > tree.svg                     # standalone SVG directly
 build/elk --animate < examples/tree.json > tree.svg                 # the same, with edges that flow
-build/elk --trace --frames 24 < graph.json                          # steps of force or stress, as a JSON array
+build/elk --trace --frames 24 < graph.json                          # steps of force, stress or layered, as a JSON array
 build/elk --lines < graphs.jsonl                                    # one graph per line
 ```
 

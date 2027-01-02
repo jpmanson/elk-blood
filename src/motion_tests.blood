@@ -261,3 +261,57 @@ test "Graph.layout_trace ends at the normal layout with groups, edge labels and 
         check_last_frame(r#"{"id":"root","layoutOptions":{"algorithm":"ALG"},"children":[{"id":"a","width":40,"height":30},{"id":"b","width":40,"height":30},{"id":"c","width":40,"height":30}],"edges":[{"id":"ab","sources":["a"],"targets":["b"],"layoutOptions":{"elk.force.repulsivePower":"2"},"labels":[{"text":"l","width":20,"height":10}]}]}"#.replace("ALG", algorithm))?
     }
 }
+
+test "Graph.layout_trace shows the phases of layered without overlaps, in every direction" {
+    for direction in ["RIGHT", "LEFT", "DOWN", "UP"] {
+        let g = Graph.new()
+        g.set_option(.Graph, "elk.direction", direction)?
+        // Different shapes, two components, a label and a self loop.
+        let a = g.add_node("a", 90.0, 20.0)
+        let b = g.add_node("b", 30.0, 50.0)
+        let c = g.add_node("c", 60.0, 30.0)
+        let d = g.add_node("d", 40.0, 40.0)
+        let x = g.add_node("x", 70.0, 25.0)
+        let y = g.add_node("y", 25.0, 60.0)
+        let ab = g.add_edge("ab", .Node(a), .Node(b))
+        let _ = g.add_edge("ac", .Node(a), .Node(c))
+        let _ = g.add_edge("bd", .Node(b), .Node(d))
+        let _ = g.add_edge("cd", .Node(c), .Node(d))
+        let _ = g.add_edge("xy", .Node(x), .Node(y))
+        let loop_edge = g.add_edge("dd", .Node(d), .Node(d))
+        let label = g.add_label(.Edge(ab), "L", 20.0, 10.0)
+        let nodes = [a, b, c, d, x, y]
+
+        let frames = g.layout_trace(4)?
+        assert frames.len() == 4
+        let done = g.layout()?
+        for node in nodes { assert frames[3].node_rect(node) == done.node_rect(node) }
+        for k in 0..3u64 {
+            let frame = frames[k]
+            for i in 0..nodes.len() {
+                let r = frame.node_rect(nodes[i])
+                assert r.x >= 0.0 && r.y >= 0.0 && r.x + r.width <= frame.size().x && r.y + r.height <= frame.size().y
+                for j in 0..i {
+                    let q = frame.node_rect(nodes[j])
+                    assert r.x + r.width <= q.x || q.x + q.width <= r.x || r.y + r.height <= q.y || q.y + q.height <= r.y
+                }
+            }
+            // Edges run in the direction of the layout.
+            for pair in [(a, b), (a, c), (b, d), (c, d), (x, y)] {
+                let p = frame.node_rect(pair.0)
+                let q = frame.node_rect(pair.1)
+                assert match direction {
+                    "RIGHT" => p.x + p.width < q.x
+                    "LEFT" => q.x + q.width < p.x
+                    "DOWN" => p.y + p.height < q.y
+                    _ => q.y + q.height < p.y
+                }
+            }
+            // The label is on its edge, and the loop can be seen.
+            let .Some(middle) = frame.edge_sample(ab, 0.5) else { assert false; continue }
+            let l = frame.label_rect(label)
+            assert (l.x + l.width / 2.0 - middle.point.x).abs() < 0.001 && (l.y + l.height / 2.0 - middle.point.y).abs() < 0.001
+            assert frame.edge_length(loop_edge) > 20.0
+        }
+    }
+}

@@ -1,231 +1,216 @@
-/// Phase-by-phase Sugiyama trace for `org.eclipse.elk.layered`:
-/// 1. Layer assignment (`prepare`)
-/// 2. Crossing minimization (`order_nodes`)
-/// 3. Node placement (`place_nodes`)
-/// 4. Final edge routing & compaction (`layout`)
+/// Records the phases of `org.eclipse.elk.layered` while it runs, to show them as complete layouts.
 namespace elk.layered
 
-priv struct PhasePos {
-    node: elk.graph.NodeId
-    at: elk.graph.Point
+priv const LOOP_SIZE: f64 = 10.0
+
+/// A phase that leaves something to see, before the edges are routed.
+@derive(Copy, Eq) priv enum Phase { Layers, Order, Places }
+
+/// A node in its layer. `across` is its place along the layer, which only `Places` knows.
+@derive(Copy) priv struct Spot {
+    priv node: elk.graph.NodeId
+    priv across: f64
 }
 
-/// Maps a point in left-to-right working coordinates into the graph's requested direction.
-priv fn unturn_point(p: elk.graph.Point, size: elk.graph.Point, dir: elk.options.Direction) -> elk.graph.Point {
-    match dir {
-        .Left => elk.graph.Point { x: -p.x - size.x, y: p.y }
-        .Down => elk.graph.Point { x: p.y, y: p.x }
-        .Up => elk.graph.Point { x: p.y, y: -p.x - size.x }
-        _ => p
-    }
+/// The layers of each component after each phase. It stays empty when it is off.
+priv struct Trace {
+    priv on: bool
+    priv layers: Vec<Vec<Vec<Spot>>>
+    priv order: Vec<Vec<Vec<Spot>>>
+    priv places: Vec<Vec<Vec<Spot>>>
 }
 
-/// Snapshots real nodes arranged in their current `level.part.layers` columns and vertical order.
-priv fn snapshot_layers(a: Arena, part: Part, settings: Settings) -> Vec<PhasePos> {
-    let gap_x = elk.util.java_max(settings.node_node * 1.7, 36.0)
-    let gap_y = elk.util.java_max(settings.node_node, 20.0)
-    let out: Vec<PhasePos> = []
-    let x = 0.0
+priv fn new_trace(on: bool) -> Trace { Trace { on, layers: [], order: [], places: [] } }
+
+priv fn record(mut t: Trace, phase: Phase, a: Arena, part: Part) {
+    if !t.on { return }
+    let component: Vec<Vec<Spot>> = []
     for layer in part.layers {
-        let col_w = 0.0
-        let real_nodes: Vec<NodeId> = []
-        for nid in layer {
-            if a.nodes[nid.i].origin is .Some(_) {
-                real_nodes.push(nid)
-                col_w = elk.util.java_max(col_w, a.nodes[nid.i].size.x)
-            }
+        let spots: Vec<Spot> = []
+        for id in layer {
+            if a.nodes[id.i].origin is .Some(node) { spots.push(Spot { node, across: a.nodes[id.i].at.y }) }
         }
-        if real_nodes.is_empty() { continue }
-        let y = 0.0
-        for nid in real_nodes {
-            let sz = a.nodes[nid.i].size
-            let orig_sz = if is_vertical(settings.direction) { swapped(sz) } else { sz }
-            let placed = unturn_point(elk.graph.Point { x: x + (col_w - sz.x) / 2.0, y }, orig_sz, settings.direction)
-            if a.nodes[nid.i].origin is .Some(orig) {
-                out.push(PhasePos { node: orig, at: placed })
-            }
-            y += sz.y + gap_y
-        }
-        x += col_w + gap_x
+        if !spots.is_empty() { component.push(move spots) }
     }
-    out
+    match phase {
+        .Layers => t.layers.push(move component)
+        .Order => t.order.push(move component)
+        .Places => t.places.push(move component)
+    }
 }
 
-/// Snapshots real nodes at their placed coordinates (`a.nodes[nid.i].at`) after `place_nodes`.
-priv fn snapshot_placed(a: Arena, part: Part, settings: Settings) -> Vec<PhasePos> {
-    let out: Vec<PhasePos> = []
-    for layer in part.layers {
-        for nid in layer {
-            if a.nodes[nid.i].origin is .Some(orig) {
-                let sz = a.nodes[nid.i].size
-                let orig_sz = if is_vertical(settings.direction) { swapped(sz) } else { sz }
-                let placed = unturn_point(a.nodes[nid.i].at, orig_sz, settings.direction)
-                out.push(PhasePos { node: orig, at: placed })
-            }
-        }
-    }
-    out
-}
-
-/// Runs the steps inside `finish` up through `place_nodes` on a cloned arena/level to capture Phase 3.
-priv fn place_for_snapshot(mut a: Arena, mut level: Level, g: elk.graph.Graph) -> Vec<PhasePos> fails { elk.Error } {
-    let settings = level.settings.clone()
-    if !level.breaks.is_empty() { wrap_rows(mut a, mut level, settings)? }
-    if level.greedy {
-        let nested = settings.hierarchy
-        if settings.one_sided {
-            let only: Vec<Level> = [level.clone()]
-            minimize_crossings(mut a, mut only, nested, .Swaps)?
-            level = only[0].clone()
-        } else {
-            switch_greedily(mut a, mut level.part, mut level.random, nested)?
-        }
-    }
-    if level.self_loops { restore_loop_ports(mut a, level.part, mut level.loops)? }
-    if settings.unzips { unzip_layers(mut a, mut level.part, g, settings)? }
-    if settings.wrapping == WRAP_ONE { wrap_path(mut a, mut level.part, settings) }
-    if level.external { sort_to_layer_ends(a, mut level.part) }
-    size_nodes(mut a, level.part, g, settings, false)?
-    if level.external { place_outer_port_labels(mut a, level.part, settings) }
-    measure_margins(mut a, level.part)
-    if level.self_loops { route_loops(mut a, level.part, mut level.loops, settings, mut level.random) }
-    if level.comments { widen_for_comments(mut a, level.part, settings) }
-    level.ends = []
-    if level.end_labels { level.ends = reserve_end_labels(mut a, level.part, settings) }
-    if level.center_labels {
-        choose_label_layers(mut a, mut level.part, settings)?
-        choose_label_sides(mut a, level.part, settings)
-    }
-    if level.shared_ports && settings.is_orthogonal() { merge_dummies(mut a, mut level.part) }
-    if level.external && settings.is_orthogonal() { widen_stand_ins(mut a, level.part, settings) }
-    place_nodes(mut a, mut level, g)?
-    measure_layers(a, mut level.part, settings.around_ports)
-    snapshot_placed(a, level.part, settings)
-}
-
-/// Builds a complete intermediate `elk.graph.Graph` frame from component phase snapshots,
-/// placing components side-by-side and drawing straight edges between node centers.
-priv fn build_phase_frame(
-    final_g: elk.graph.Graph,
-    parent: elk.graph.NodeId,
-    comp_positions: Vec<Vec<PhasePos>>,
-    padding: elk.options.Spacing,
-    comp_gap: f64,
-) -> elk.graph.Graph {
-    let g = final_g.clone()
-    let cursor_y = padding.top
-    let max_x = padding.left
-    let max_y = padding.top
-
-    for comp in comp_positions {
-        if comp.is_empty() { continue }
-        let min_x = std.f64.INFINITY
-        let min_y = std.f64.INFINITY
-        for item in comp {
-            if item.at.x < min_x { min_x = item.at.x }
-            if item.at.y < min_y { min_y = item.at.y }
-        }
-        let comp_max_y = cursor_y
-        for item in comp {
-            let nx = padding.left + (item.at.x - min_x)
-            let ny = cursor_y + (item.at.y - min_y)
-            g.nodes[item.node.i].rect.x = nx
-            g.nodes[item.node.i].rect.y = ny
-            let right = nx + g.nodes[item.node.i].rect.width
-            let bottom = ny + g.nodes[item.node.i].rect.height
-            if right > max_x { max_x = right }
-            if bottom > comp_max_y { comp_max_y = bottom }
-        }
-        if comp_max_y > max_y { max_y = comp_max_y }
-        cursor_y = comp_max_y + elk.util.java_max(comp_gap, 24.0)
-    }
-
-    g.nodes[parent.i].rect.width = max_x + padding.right
-    g.nodes[parent.i].rect.height = max_y + padding.bottom
-
-    // Route edges inside `parent` as straight lines between current node centers.
-    for i in 0..g.edges.len() {
-        if g.edges[i].container != parent { continue }
-        if g.edges[i].sources.is_empty() || g.edges[i].targets.is_empty() { continue }
-        let sn = g.node_of(g.edges[i].sources[0])
-        let tn = g.node_of(g.edges[i].targets[0])
-        if g.nodes[sn.i].parent != .Some(parent) || g.nodes[tn.i].parent != .Some(parent) { continue }
-        let sr = g.nodes[sn.i].rect
-        let tr = g.nodes[tn.i].rect
-        let sec = elk.graph.Section.new()
-        sec.start = elk.graph.Point { x: sr.x + sr.width / 2.0, y: sr.y + sr.height / 2.0 }
-        sec.end = elk.graph.Point { x: tr.x + tr.width / 2.0, y: tr.y + tr.height / 2.0 }
-        sec.incoming_shape = .Some(g.edges[i].sources[0])
-        sec.outgoing_shape = .Some(g.edges[i].targets[0])
-        g.edges[i].sections = [move sec]
-    }
-    // Intermediate frames use straight segments, not raw spline control triples.
-    g.nodes[parent.i].props.unset(elk.options.EDGE_ROUTING)
-    g
-}
-
-/// Runs `layered` and returns up to `max_frames` Sugiyama phase frames (up to 4:
-/// layering, crossing minimization, node placement, and final routed layout).
-/// The last frame is always identical to `layout(mut g, parent)`.
+/// `layout`, as at most `max_frames` layouts: the layers, the order within them, the places of the nodes, and the final
+/// result with its edges. With fewer, the places go first and then the order. In all but the last, edges are straight lines.
+/// With `INCLUDE_CHILDREN` there is only the final result.
 pub fn layout_trace(mut g: elk.graph.Graph, parent: elk.graph.NodeId, max_frames: u64) -> Vec<elk.graph.Graph> fails { elk.Error } {
     if max_frames <= 1 || g.nodes[parent.i].props.ordinal(HIERARCHY_HANDLING) == INCLUDE_CHILDREN {
         layout(mut g, parent)?
         return [g.clone()]
     }
+    let settings = read_settings(g.nodes[parent.i].props, g.nodes[parent.i].id)?
+    let trace = new_trace(true)
+    layout_alone(mut g, parent, mut trace)?
+    let frames: Vec<elk.graph.Graph> = [phase_frame(g, parent, settings, trace.layers, false)]
+    if max_frames > 2 { frames.push(phase_frame(g, parent, settings, trace.order, false)) }
+    if max_frames > 3 { frames.push(phase_frame(g, parent, settings, trace.places, true)) }
+    frames.push(g.clone())
+    frames
+}
 
-    let original = g.clone()
-    let imported = import_graph(mut original, parent, false)?
-    let a = move imported.arena
-    let levels = move imported.levels
-    let settings = levels[0].settings.clone()
-    let everything = levels[0].part.nodes.clone()
-    levels[0].greedy = !everything.is_empty() && everything.len() <= settings.greedy_switch_limit
-    let split = settings.separate && !(levels[0].external && levels[0].freedom.fixes_order())
-    levels[0].split = split
-    let groups: Vec<Vec<NodeId>> = [everything.clone()]
-    if split { groups = connected_components(a, everything) }
-    if settings.component_order != COMPONENTS_BY_SIZE {
-        groups.sort_by({ m, n => first_place(a, m).cmp(first_place(a, n)) })
+/// The final layout `done` with its nodes back where a phase left them, one component below the other. The phases do not
+/// know the distance between layers yet, so it is a fixed one.
+priv fn phase_frame(done: elk.graph.Graph, parent: elk.graph.NodeId, settings: Settings, components: Vec<Vec<Vec<Spot>>>, placed: bool) -> elk.graph.Graph {
+    let g = done.clone()
+    let vertical = is_vertical(settings.direction)
+    let backwards = settings.direction == .Left || settings.direction == .Up
+    let layer_gap = elk.util.java_max(settings.node_node * 1.7, 36.0)
+    let node_gap = elk.util.java_max(settings.node_node, 20.0)
+    let corner = elk.graph.Point { x: settings.padding.left, y: settings.padding.top }
+    let end = corner
+    let top = corner.y
+    let shown: Vec<bool> = [false for _ in 0..g.nodes.len()]
+    for layers in components {
+        // First from left to right, with sizes turned like that too.
+        let spots: Vec<elk.graph.NodeId> = []
+        let at: Vec<elk.graph.Point> = []
+        let along = 0.0
+        let least = std.f64.INFINITY
+        for layer in layers {
+            let thickness = 0.0
+            for spot in layer { thickness = elk.util.java_max(thickness, turned_size(g, spot.node, vertical).x) }
+            let next = 0.0
+            for spot in layer {
+                let size = turned_size(g, spot.node, vertical)
+                let across = if placed { spot.across } else { next }
+                spots.push(spot.node)
+                at.push(elk.graph.Point { x: along + (thickness - size.x) / 2.0, y: across })
+                if across < least { least = across }
+                next += size.y + node_gap
+            }
+            along += thickness + layer_gap
+        }
+        if spots.is_empty() { continue }
+        let length = along - layer_gap
+        let bottom = top
+        for k in 0..spots.len() {
+            let node = spots[k]
+            let p = elk.graph.Point { x: at[k].x, y: at[k].y - least }
+            if backwards { p.x = length - p.x - turned_size(g, node, vertical).x }
+            if vertical { p = swapped(p) }
+            g.nodes[node.i].rect.x = corner.x + p.x
+            g.nodes[node.i].rect.y = top + p.y
+            shown[node.i] = true
+            end.x = elk.util.java_max(end.x, g.nodes[node.i].rect.x + g.nodes[node.i].rect.width)
+            bottom = elk.util.java_max(bottom, g.nodes[node.i].rect.y + g.nodes[node.i].rect.height)
+        }
+        end.y = elk.util.java_max(end.y, bottom)
+        top = bottom + elk.util.java_max(settings.node_node, 24.0)
     }
-
-    let phase1: Vec<Vec<PhasePos>> = []
-    let phase2: Vec<Vec<PhasePos>> = []
-    let phase3: Vec<Vec<PhasePos>> = []
-
-    for group in groups {
-        if group.is_empty() { continue }
-        levels[0].part = Part.new(group.clone())
-        levels[0].part.sides = sides_of(a, levels[0].part)
-        prepare(mut a, mut levels[0], original)?
-        phase1.push(snapshot_layers(a, levels[0].part, settings))
-        order_nodes(mut a, mut levels, false)?
-        phase2.push(snapshot_layers(a, levels[0].part, settings))
-        let a3 = a.clone()
-        let l3 = levels[0].clone()
-        phase3.push(place_for_snapshot(mut a3, mut l3, original)?)
-        if split { levels[0].settings.flexibility = settings.flexibility }
+    follow_neighbors(mut g, done, parent, mut shown)
+    for child in g.nodes[parent.i].children {
+        if !shown[child.i] { continue }
+        end.x = elk.util.java_max(end.x, g.nodes[child.i].rect.x + g.nodes[child.i].rect.width)
+        end.y = elk.util.java_max(end.y, g.nodes[child.i].rect.y + g.nodes[child.i].rect.height)
     }
-
-    // Final frame via unmodified `layout` so it matches `g.layout()` bit-for-bit.
-    layout(mut g, parent)?
-    let final_g = g.clone()
-
-    let pad = settings.padding
-    let cgap = settings.node_node
-    if max_frames == 2 {
-        return [build_phase_frame(final_g, parent, phase1, pad, cgap), final_g]
+    let old = g.nodes[parent.i].rect
+    g.nodes[parent.i].rect.width = end.x + settings.padding.right
+    g.nodes[parent.i].rect.height = end.y + settings.padding.bottom
+    for port in g.nodes[parent.i].ports.clone() {
+        let now = g.nodes[parent.i].rect
+        g.ports[port.i].rect.x = stretched(g.ports[port.i].rect.x, old.width, now.width)
+        g.ports[port.i].rect.y = stretched(g.ports[port.i].rect.y, old.height, now.height)
     }
-    if max_frames == 3 {
-        return [
-            build_phase_frame(final_g, parent, phase1, pad, cgap),
-            build_phase_frame(final_g, parent, phase2, pad, cgap),
-            final_g,
-        ]
+    draw_straight(mut g, parent)
+    g.nodes[parent.i].props.unset(elk.options.EDGE_ROUTING)
+    g
+}
+
+priv fn turned_size(g: elk.graph.Graph, node: elk.graph.NodeId, vertical: bool) -> elk.graph.Point {
+    let size = elk.graph.Point { x: g.nodes[node.i].rect.width, y: g.nodes[node.i].rect.height }
+    if vertical { swapped(size) } else { size }
+}
+
+/// Where something on the border or inside of a graph goes if the graph changes its size.
+priv fn stretched(at: f64, old: f64, now: f64) -> f64 {
+    if at <= 0.0 { at } else if at >= old { at + now - old } else { at * now / old }
+}
+
+/// Nodes that are not in the layers, such as comments, keep their distance to a neighbor.
+priv fn follow_neighbors(mut g: elk.graph.Graph, done: elk.graph.Graph, parent: elk.graph.NodeId, mut shown: Vec<bool>) {
+    for edge in done.edges {
+        if edge.container != parent || edge.sources.is_empty() || edge.targets.is_empty() { continue }
+        let a = done.node_of(edge.sources[0])
+        let b = done.node_of(edge.targets[0])
+        if done.nodes[a.i].parent != .Some(parent) || done.nodes[b.i].parent != .Some(parent) || shown[a.i] == shown[b.i] { continue }
+        let known = if shown[a.i] { a } else { b }
+        let other = if shown[a.i] { b } else { a }
+        if done.nodes[other.i].props.flag(elk.options.NO_LAYOUT) { continue }
+        g.nodes[other.i].rect.x = done.nodes[other.i].rect.x + g.nodes[known.i].rect.x - done.nodes[known.i].rect.x
+        g.nodes[other.i].rect.y = done.nodes[other.i].rect.y + g.nodes[known.i].rect.y - done.nodes[known.i].rect.y
+        shown[other.i] = true
     }
-    [
-        build_phase_frame(final_g, parent, phase1, pad, cgap),
-        build_phase_frame(final_g, parent, phase2, pad, cgap),
-        build_phase_frame(final_g, parent, phase3, pad, cgap),
-        final_g,
-    ]
+}
+
+/// Replaces the routes inside `parent` by straight lines, with the labels in their middle.
+priv fn draw_straight(mut g: elk.graph.Graph, parent: elk.graph.NodeId) {
+    for i in 0..g.edges.len() {
+        // The edges that the layout left alone have no route to replace.
+        if g.edges[i].container != parent || g.edges[i].sections.is_empty() { continue }
+        if g.edges[i].props.flag(elk.options.NO_LAYOUT) { continue }
+        let source = g.edges[i].sources[0]
+        let target = g.edges[i].targets[0]
+        let from = middle_of(g, source, parent)
+        let to = middle_of(g, target, parent)
+        let line = elk.graph.Section.new()
+        line.incoming_shape = .Some(source)
+        line.outgoing_shape = .Some(target)
+        let node = g.node_of(source)
+        if node == g.node_of(target) && node != parent {
+            let r = g.nodes[node.i].rect
+            let right = r.x + r.width
+            line.start = elk.graph.Point { x: right, y: r.y + r.height / 3.0 }
+            line.end = elk.graph.Point { x: right, y: r.y + r.height * 2.0 / 3.0 }
+            line.bends = [elk.graph.Point { x: right + LOOP_SIZE, y: line.start.y }, elk.graph.Point { x: right + LOOP_SIZE, y: line.end.y }]
+            g.nodes[parent.i].rect.width = elk.util.java_max(g.nodes[parent.i].rect.width, right + LOOP_SIZE)
+        } else {
+            line.start = leaving(g, source, parent, from, to)
+            line.end = leaving(g, target, parent, to, from)
+        }
+        let middle = elk.graph.Point { x: (line.start.x + line.end.x) / 2.0, y: (line.start.y + line.end.y) / 2.0 }
+        let height = 0.0
+        for label in g.edges[i].labels { height += g.labels[label.i].rect.height }
+        let y = middle.y - height / 2.0
+        for label in g.edges[i].labels.clone() {
+            g.labels[label.i].rect.x = middle.x - g.labels[label.i].rect.width / 2.0
+            g.labels[label.i].rect.y = y
+            y += g.labels[label.i].rect.height
+        }
+        g.edges[i].sections = [move line]
+        g.edges[i].props.unset(elk.options.JUNCTION_POINTS)
+    }
+}
+
+/// The middle of a node or port, measured from the corner of `parent`.
+priv fn middle_of(g: elk.graph.Graph, end: elk.graph.End, parent: elk.graph.NodeId) -> elk.graph.Point {
+    let node = g.node_of(end)
+    let corner = if node == parent { elk.graph.Point {} } else { elk.graph.Point { x: g.nodes[node.i].rect.x, y: g.nodes[node.i].rect.y } }
+    match end {
+        .Node(id) => elk.graph.Point { x: corner.x + g.nodes[id.i].rect.width / 2.0, y: corner.y + g.nodes[id.i].rect.height / 2.0 }
+        .Port(id) => {
+            let r = g.ports[id.i].rect
+            elk.graph.Point { x: corner.x + r.x + r.width / 2.0, y: corner.y + r.y + r.height / 2.0 }
+        }
+    }
+}
+
+/// Where the line between two middles crosses the border of the node at `from`. Lines to ports end in the port.
+priv fn leaving(g: elk.graph.Graph, end: elk.graph.End, parent: elk.graph.NodeId, from: elk.graph.Point, to: elk.graph.Point) -> elk.graph.Point {
+    let .Node(node) = end else { return from }
+    if node == parent { return from }
+    let dx = to.x - from.x
+    let dy = to.y - from.y
+    let part = 1.0
+    if dx != 0.0 { part = elk.util.java_min(part, g.nodes[node.i].rect.width / 2.0 / dx.abs()) }
+    if dy != 0.0 { part = elk.util.java_min(part, g.nodes[node.i].rect.height / 2.0 / dy.abs()) }
+    elk.graph.Point { x: from.x + dx * part, y: from.y + dy * part }
 }

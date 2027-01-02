@@ -74,6 +74,12 @@ priv fn open_level(g: elk.graph.Graph, origin: elk.graph.NodeId, direction: Opti
 /// Lays out the node's children and the edges between them, and those further inside if the node asks for it.
 pub fn layout(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Error } {
     if g.nodes[parent.i].props.ordinal(HIERARCHY_HANDLING) == INCLUDE_CHILDREN { return layout_nested(mut g, parent)? }
+    let trace = new_trace(false)
+    layout_alone(mut g, parent, mut trace)?
+}
+
+/// Lays out the node's children as one level, and records the phases if `trace` asks for it.
+priv fn layout_alone(mut g: elk.graph.Graph, parent: elk.graph.NodeId, mut trace: Trace) fails { elk.Error } {
     let imported = import_graph(mut g, parent, false)?
     let a = move imported.arena
     let levels = move imported.levels
@@ -92,8 +98,13 @@ pub fn layout(mut g: elk.graph.Graph, parent: elk.graph.NodeId) fails { elk.Erro
         levels[0].part = Part.new(group.clone())
         levels[0].part.sides = sides_of(a, levels[0].part)
         prepare(mut a, mut levels[0], g)?
+        record(mut trace, .Layers, a, levels[0].part)
         order_nodes(mut a, mut levels, false)?
-        finish(mut a, mut levels[0], g)?
+        settle_order(mut a, mut levels[0])?
+        record(mut trace, .Order, a, levels[0].part)
+        place(mut a, mut levels[0], g)?
+        record(mut trace, .Places, a, levels[0].part)
+        route(mut a, mut levels[0], g)?
         // Each component has options of its own, which may have changed.
         if split { levels[0].settings.flexibility = settings.flexibility }
         turn_layout(mut a, mut levels[0].part, settings.turn())
@@ -195,6 +206,13 @@ priv fn prepare(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.
 
 /// The steps from there to the finished layout, which is still turned.
 priv fn finish(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.Error } {
+    settle_order(mut a, mut level)?
+    place(mut a, mut level, g)?
+    route(mut a, mut level, g)?
+}
+
+/// The last changes to the order of the nodes.
+priv fn settle_order(mut a: Arena, mut level: Level) fails { elk.Error } {
     let settings = level.settings.clone()
     if !level.breaks.is_empty() { wrap_rows(mut a, mut level, settings)? }
     if level.greedy {
@@ -207,6 +225,11 @@ priv fn finish(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.E
             switch_greedily(mut a, mut level.part, mut level.random, nested)?
         }
     }
+}
+
+/// Gives the nodes their sizes, and their places within their layers.
+priv fn place(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.Error } {
+    let settings = level.settings.clone()
     if level.self_loops { restore_loop_ports(mut a, level.part, mut level.loops)? }
     if settings.unzips { unzip_layers(mut a, mut level.part, g, settings)? }
     if settings.wrapping == WRAP_ONE { wrap_path(mut a, mut level.part, settings) }
@@ -226,6 +249,11 @@ priv fn finish(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.E
     if level.external && settings.is_orthogonal() { widen_stand_ins(mut a, level.part, settings) }
     place_nodes(mut a, mut level, g)?
     measure_layers(a, mut level.part, settings.around_ports)
+}
+
+/// Routes the edges, which also gives the layers their places.
+priv fn route(mut a: Arena, mut level: Level, g: elk.graph.Graph) fails { elk.Error } {
+    let settings = level.settings.clone()
     if level.external { fix_outer_ports(mut a, level.part, level.pad, level.freedom) }
     let curved = settings.routing == elk.options.EDGE_ROUTING_SPLINES
     let curves = Curves.new(a)

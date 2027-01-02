@@ -54,7 +54,8 @@ def layout_trace(
     """Lay out a graph and return how it got there, as at most ``max_frames`` layouts.
 
     With ``force`` and ``stress``, they go from the starting positions to the final
-    layout, which is the last one. Other algorithms give only the final layout.
+    layout, which is the last one. With ``layered``, they are its phases: layers, order,
+    places and routes. Other algorithms give only the final layout.
     """
     return json.loads(_native.layout_trace(_encode(graph), max_frames))
 

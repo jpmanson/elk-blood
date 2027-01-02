@@ -46,7 +46,7 @@ b 92.0 12.0
 | `layout(graph)` | a dictionary | a new dictionary, with the coordinates |
 | `layout_json(text)` | JSON text | JSON text, with the coordinates |
 | `layout_svg(graph, animate=False)` | a dictionary or JSON text | an SVG document. With `animate=True`, its edges flow |
-| `layout_trace(graph, max_frames=24)` | a dictionary or JSON text | a list with the steps of `force` or `stress`. The last one is the final layout |
+| `layout_trace(graph, max_frames=24)` | a dictionary or JSON text | a list with the steps of `force` or `stress`, or the phases of `layered`. The last one is the final layout |
 | `lerp(from_graph, to_graph, t)` | two results of `layout`, and a number from 0 to 1 | the layout in between, for animations. Its edges are polylines |
 | `edge_sample(graph, edge_id, u)` | a result of `layout`, an edge, and a number from 0 to 1 | the `point`, `tangent` and `length` of the edge there, or `None` without a route |
 

@@ -3,8 +3,8 @@ namespace elk.cli
 
 /// With `--lines`, standard input holds one graph per line, and a graph that fails prints
 /// `{"error": ".."}` instead of stopping the run. With `--svg`, prints a standalone SVG document
-/// (add `--animate` for CSS edge-flow animation). With `--trace`, prints a JSON array of convergence
-/// frames (for `force` and `stress`).
+/// (add `--animate` for CSS edge-flow animation). With `--trace`, prints a JSON array with the steps
+/// of `force` or `stress`, or the phases of `layered`.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     try {
         let args = std.os.args()

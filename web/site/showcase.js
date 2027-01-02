@@ -256,6 +256,12 @@ function pointOnPolyline(points, u) {
   return [a[0] + (b[0] - a[0]) * frac, a[1] + (b[1] - a[1]) * frac];
 }
 
+/** The route in between two others. Each bend of either is a point of both, so neither loses its shape. */
+function mixRoutes(a, b, t) {
+  const steps = new Set([...a.map((_, i) => i / (a.length - 1)), ...b.map((_, i) => i / (b.length - 1))]);
+  return [...steps].sort((m, n) => m - n).map(u => mix(pointOnPolyline(a, u), pointOnPolyline(b, u), t));
+}
+
 export function createShowcase({ layout, scene, smoothSpline, path, head, sample, flat, nested, getGraph, getSamples }) {
   const calm = matchMedia('(prefers-reduced-motion: reduce)');
   let overlay = null;
@@ -846,12 +852,7 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
         const ra = ea.routes[0];
         const rb = eb.routes[0];
         if (!ra || !rb) continue;
-        let pts;
-        if (f === 0 || ra.length !== rb.length) {
-          pts = f < 0.5 ? ra : rb;
-        } else {
-          pts = ra.map((p, k) => mix(p, rb[k], f));
-        }
+        const pts = f === 0 || ra.length < 2 || rb.length < 2 ? ra : mixRoutes(ra, rb, f);
         item.routes = [pts];
         item.line.setAttribute('d', path(pts, false));
         if (item.arrow) item.arrow.setAttribute('d', pts.length > 1 ? head(pts.slice(-2)) : '');

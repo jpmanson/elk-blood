@@ -10,7 +10,8 @@ the same graph differently.
   documents that already have a layout.
 - **Python:** `lerp(from_graph, to_graph, t)` and `edge_sample(graph, edge_id, u)`.
 - **WebAssembly:** the module of the demo exports `elk_lerp` and `elk_edge_sample`.
-- **Demo:** Physics Trace plays without pauses between its steps.
+- **Phases of `layered`:** `layout_trace` also shows how `layered` works, in four steps: layers, order, places and routes.
+- **Demo:** Physics Trace is now Algorithm Trace. It includes `layered` and plays without pauses between its steps.
 
 ## 0.3.0 - 2027-01-02
 
