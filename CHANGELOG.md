@@ -4,7 +4,12 @@ Versions follow [Semantic Versioning](https://semver.org). Before `1.0.0`, a new
 public API, and a patch version, such as `0.1.1`, cannot. Each version says which ELK it follows, because a newer ELK can lay out
 the same graph differently.
 
-## Unreleased
+## 0.4.0 - 2027-01-02
+
+It still follows ELK 0.12.2 and needs Blood 0.0.28. The layouts are the same, and nothing in the public API was removed.
+
+**One change to watch for:** `layout_trace` now returns up to four layouts for `layered`, where it returned one. The last one
+is still the final layout. Ask for one frame to get only that.
 
 - **JSON:** `elk.lerp_json(from, to, t)` and `elk.edge_sample_json(text, edge, u)` do what `lerp` and `edge_sample` do, on
   documents that already have a layout.
