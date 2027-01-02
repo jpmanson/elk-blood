@@ -13,8 +13,7 @@
 <link rel="stylesheet" href="style.css">
 <script>
 try {
-  const t = localStorage.getItem('elk-theme');
-  if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t;
+  if (localStorage.getItem('elk-theme') === 'light') document.documentElement.dataset.theme = 'light';
 } catch {}
 </script>
 <script type="module" src="demo.js"></script>
@@ -28,7 +27,7 @@ try {
     <a href="#python">Python</a>
     <a href="#algorithms">Algorithms</a>
     <a href="https://github.com/jpmanson/elk-blood">GitHub</a>
-    <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Toggle dark mode" title="Toggle dark / light mode">Dark</button>
+    <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch to light mode" title="Switch between dark and light mode"><span aria-hidden="true">☀</span> <span class="word">Light</span></button>
   </nav>
 </header>
 
