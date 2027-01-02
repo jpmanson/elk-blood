@@ -5,6 +5,30 @@ const SVG = 'http://www.w3.org/2000/svg';
 const HEIGHT = 36;
 const controls = $('controls').elements;
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const systemDark = matchMedia('(prefers-color-scheme: dark)');
+
+function currentTheme() {
+  const explicit = document.documentElement.dataset.theme;
+  if (explicit === 'dark' || explicit === 'light') return explicit;
+  return systemDark.matches ? 'dark' : 'light';
+}
+
+function syncThemeButton() {
+  const btn = $('theme-toggle');
+  if (!btn) return;
+  const dark = currentTheme() === 'dark';
+  btn.textContent = dark ? '☀ Light' : '☾ Dark';
+  btn.setAttribute('aria-label', dark ? 'Switch to light mode' : 'Switch to dark mode');
+}
+
+$('theme-toggle')?.addEventListener('click', () => {
+  const next = currentTheme() === 'dark' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem('elk-theme', next); } catch {}
+  syncThemeButton();
+});
+systemDark.addEventListener('change', syncThemeButton);
+syncThemeButton();
 
 // Engine: a worker, so that a slow layout cannot freeze the page.
 
