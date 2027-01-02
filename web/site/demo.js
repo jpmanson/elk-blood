@@ -27,13 +27,14 @@ function start() {
       call.reject(new Error('The layout engine stopped on this graph.'));
       return restart('The layout engine was restarted.');
     }
-    if (data.mode === 'svg') {
+    if (data.mode === 'svg' || data.mode === 'svg-animated') {
       if (data.text.startsWith('{"error"')) call.reject(new Error(JSON.parse(data.text).error));
       else call.resolve({ svg: data.text, time: data.time });
       return;
     }
     const result = JSON.parse(data.text);
-    if (result.error !== undefined) call.reject(new Error(result.error));
+    if (result && !Array.isArray(result) && result.error !== undefined) call.reject(new Error(result.error));
+    else if (data.mode === 'trace') call.resolve({ frames: result, time: data.time });
     else call.resolve({ result, time: data.time });
   };
   worker.onerror = event => {
@@ -54,13 +55,13 @@ function restart(reason, forGood) {
   else start();
 }
 
-function layout(graph, mode = 'json') {
+function layout(graph, mode = 'json', extra = {}) {
   if (engineFailed) return Promise.reject(new Error(engineFailed));
   return new Promise((resolve, reject) => {
     const id = nextCall++;
     const timer = setTimeout(() => restart('The layout took too long, so it was stopped.'), LIMIT);
     calls.set(id, { resolve, reject, timer });
-    worker.postMessage({ id, graph, mode });
+    worker.postMessage({ id, graph, mode, ...extra });
   });
 }
 
@@ -542,6 +543,7 @@ function fail(text) {
   $('json').classList.toggle('invalid', !!text);
   $('stage').classList.toggle('stale', !!text);
   $('export-svg').disabled = !!text;
+  $('export-svg-anim').disabled = !!text;
   if (text) $('status').textContent = 'No layout';
 }
 
@@ -624,22 +626,24 @@ $('remove').onclick = () => {
   run();
 };
 $('reset').onclick = () => open(controls.sample.value);
-$('export-svg').onclick = async () => {
+async function downloadSvg(animated = false) {
   if (!graph) return;
   const algorithm = optionsOf(graph).algorithm;
   const sent = nested(graph) && algorithm !== 'layered' ? flat(graph) : graph;
   try {
-    const { svg: text } = await layout(sent, 'svg');
+    const { svg: text } = await layout(sent, animated ? 'svg-animated' : 'svg');
     const url = URL.createObjectURL(new Blob([text], { type: 'image/svg+xml;charset=utf-8' }));
     const linkEl = document.createElement('a');
     linkEl.href = url;
-    linkEl.download = `${controls.sample.value || 'graph'}.svg`;
+    linkEl.download = `${controls.sample.value || 'graph'}${animated ? '-animated' : ''}.svg`;
     linkEl.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   } catch (error) {
     fail(explain(error.message, algorithm));
   }
-};
+}
+$('export-svg').onclick = () => downloadSvg(false);
+$('export-svg-anim').onclick = () => downloadSvg(true);
 const showcase = createShowcase({
   layout,
   scene,
@@ -650,6 +654,7 @@ const showcase = createShowcase({
   flat,
   nested,
   getGraph: () => graph,
+  getSamples: () => samples,
 });
 $('showcase').onclick = event => showcase.launch(event.currentTarget);
 $('showcase-top').onclick = event => showcase.launch(event.currentTarget);

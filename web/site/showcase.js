@@ -256,7 +256,7 @@ function pointOnPolyline(points, u) {
   return [a[0] + (b[0] - a[0]) * frac, a[1] + (b[1] - a[1]) * frac];
 }
 
-export function createShowcase({ layout, scene, smoothSpline, path, head, sample, flat, nested, getGraph }) {
+export function createShowcase({ layout, scene, smoothSpline, path, head, sample, flat, nested, getGraph, getSamples }) {
   const calm = matchMedia('(prefers-reduced-motion: reduce)');
   let overlay = null;
   let open = false;
@@ -272,6 +272,7 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
   let holdStart = 0;
   let holdDuration = 2200;
   let burstGraph = null;
+  let traceCache = null;
 
   let shown = { nodes: new Map(), edges: new Map(), view: null, drawing: null };
   let pulseSpecs = [];
@@ -296,6 +297,7 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
     const modesWrap = el('div', { class: 'showcase-modes', role: 'group', 'aria-label': 'Showcase mode' });
     const modeDefs = [
       ['morph', 'Morph Reel'],
+      ['trace', 'Physics Trace'],
       ['growth', 'Live Growth'],
       ['burst', '120-Node Burst'],
     ];
@@ -657,6 +659,71 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
       return;
     }
 
+    if (mode === 'trace') {
+      const TRACE_SPECS = [
+        {
+          title: 'force · convergence',
+          options: { algorithm: 'force', 'elk.spacing.nodeNode': '36' },
+          maxFrames: 24,
+        },
+        {
+          title: 'stress · majorization',
+          options: { algorithm: 'stress', 'elk.stress.desiredEdgeLength': '105' },
+          maxFrames: 20,
+        },
+      ];
+      if (!traceCache) {
+        const base = getGraph();
+        const candidate = base && (nested(base) ? flat(base) : base);
+        const source = candidate && (candidate.children?.length ?? 0) >= 4
+          ? candidate
+          : (getSamples?.()?.stress ?? candidate);
+        if (!source) return;
+        const specIndex = Math.floor(Math.max(0, stepIndex) / 1000) % TRACE_SPECS.length;
+        const spec = TRACE_SPECS[specIndex];
+        const copy = structuredClone(source);
+        copy.layoutOptions = { ...spec.options };
+        try {
+          const { frames, time } = await layout(copy, 'trace', { maxFrames: spec.maxFrames });
+          if (token !== runToken || !open) return;
+          traceCache = {
+            specIndex,
+            spec,
+            frames,
+            time,
+            frameIndex: 0,
+            edges: (copy.edges ?? []).length,
+          };
+        } catch {
+          scheduleNext(1000);
+          return;
+        }
+      }
+      const { spec, frames, time, frameIndex, edges } = traceCache;
+      const current = frames[frameIndex];
+      const drawing = scene(current);
+      const isLast = frameIndex >= frames.length - 1;
+      renderScene(drawing, { duration: frameIndex === 0 ? 320 : 140, showEdgeLabels: false });
+      const leaves = [...drawing.nodes.values()].filter(n => !n.group).length;
+      updateMeta({
+        kicker: `Blood native trace · frame ${frameIndex + 1}/${frames.length}`,
+        title: spec.title,
+        time,
+        leaves,
+        edges,
+      });
+      if (isLast) {
+        const nextSpec = (traceCache.specIndex + 1) % TRACE_SPECS.length;
+        traceCache = null;
+        stepIndex = nextSpec * 1000 - 1;
+        scheduleNext(2000);
+      } else {
+        traceCache.frameIndex = frameIndex + 1;
+        scheduleNext(175);
+      }
+      return;
+    }
+
     if (mode === 'growth') {
       const minNodes = 2;
       const maxNodes = GROWTH_PLAN.length;
@@ -717,6 +784,7 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
     playing = true;
     playBtn.textContent = 'Pause';
     stepIndex = 0;
+    traceCache = null;
     shown = { nodes: new Map(), edges: new Map(), view: null, drawing: null };
     groupLayer.replaceChildren();
     edgeLayer.replaceChildren();
@@ -751,6 +819,12 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
   }
 
   function jump(delta) {
+    if (mode === 'trace') {
+      traceCache = null;
+      stepIndex = ((Math.floor(Math.max(0, stepIndex) / 1000) + (delta >= 0 ? 1 : 0)) % 2) * 1000;
+      runStep(delta >= 0 ? 1 : -1);
+      return;
+    }
     stepIndex += delta;
     runStep(delta >= 0 ? 1 : -1);
   }

@@ -7,11 +7,15 @@ const ready = fetch('elk.wasm').then(response => {
 
 ready.then(() => postMessage({ ready: true }), error => postMessage({ failed: error.message }));
 
-onmessage = async ({ data: { id, graph, mode } }) => {
+onmessage = async ({ data: { id, graph, mode, maxFrames } }) => {
   try {
     const layout = await ready;
     const start = performance.now();
-    const text = mode === 'svg' ? layout.svg(graph) : layout(graph);
+    let text;
+    if (mode === 'svg') text = layout.svg(graph);
+    else if (mode === 'svg-animated') text = layout.svgAnimated(graph);
+    else if (mode === 'trace') text = layout.trace(graph, maxFrames ?? 24);
+    else text = layout(graph);
     postMessage({ id, text, mode, time: performance.now() - start });
   } catch (error) {
     postMessage({ id, crashed: error.message });
