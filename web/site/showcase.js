@@ -274,6 +274,7 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
   let burstGraph = null;
   let traceCache = null;
   let traceSpec = 0;
+  let tracePlaying = false;
 
   let shown = { nodes: new Map(), edges: new Map(), view: null, drawing: null };
   let pulseSpecs = [];
@@ -685,55 +686,25 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
           maxFrames: 20,
         },
       ];
-      if (!traceCache) {
-        const base = getGraph();
-        const candidate = base && (nested(base) ? flat(base) : base);
-        const source = candidate && (candidate.children?.length ?? 0) >= 4
-          ? candidate
-          : (getSamples?.()?.stress ?? candidate);
-        if (!source) return;
-        const specIndex = Math.floor(Math.max(0, stepIndex) / 1000) % TRACE_SPECS.length;
-        const spec = TRACE_SPECS[specIndex];
-        traceSpec = specIndex;
-        const copy = structuredClone(source);
-        copy.layoutOptions = { ...spec.options };
-        try {
-          const { frames, time } = await layout(copy, 'trace', { maxFrames: spec.maxFrames });
-          if (token !== runToken || !open) return;
-          traceCache = {
-            specIndex,
-            spec,
-            frames,
-            time,
-            frameIndex: 0,
-            edges: (copy.edges ?? []).length,
-          };
-        } catch {
-          scheduleNext(1000);
-          return;
-        }
-      }
-      const { spec, frames, time, frameIndex, edges } = traceCache;
-      const current = frames[frameIndex];
-      const drawing = scene(current);
-      const isLast = frameIndex >= frames.length - 1;
-      renderScene(drawing, { duration: frameIndex === 0 ? 320 : 140, showEdgeLabels: false });
-      const leaves = [...drawing.nodes.values()].filter(n => !n.group).length;
-      updateMeta({
-        kicker: `Blood native trace · frame ${frameIndex + 1}/${frames.length}`,
-        title: spec.title,
-        time,
-        leaves,
-        edges,
-      });
-      if (isLast) {
-        const nextSpec = (traceCache.specIndex + 1) % TRACE_SPECS.length;
-        traceCache = null;
-        stepIndex = nextSpec * 1000 - 1;
-        scheduleNext(2000);
-      } else {
-        traceCache.frameIndex = frameIndex + 1;
-        scheduleNext(175);
+      const base = getGraph();
+      const candidate = base && (nested(base) ? flat(base) : base);
+      const source = candidate && (candidate.children?.length ?? 0) >= 4
+        ? candidate
+        : (getSamples?.()?.stress ?? candidate);
+      if (!source) return;
+      const specIndex = Math.floor(Math.max(0, stepIndex) / 1000) % TRACE_SPECS.length;
+      const spec = TRACE_SPECS[specIndex];
+      traceSpec = specIndex;
+      const copy = structuredClone(source);
+      copy.layoutOptions = { ...spec.options };
+      try {
+        const { frames, time } = await layout(copy, 'trace', { maxFrames: spec.maxFrames });
+        if (token !== runToken || !open) return;
+        const drawings = frames.map(scene);
+        const nextSpec = (specIndex + 1) % TRACE_SPECS.length;
+        playTrace(drawings, { spec, time, edges: (copy.edges ?? []).length, token, nextSpec });
+      } catch {
+        scheduleNext(1000);
       }
       return;
     }
@@ -791,10 +762,138 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
     }
   }
 
+  function playTrace(drawings, { spec, time, edges, token, nextSpec }) {
+    cancelAnimationFrame(morphFrame);
+    clearTimeout(holdTimer);
+    holdStart = 0;
+
+    const first = drawings[0];
+    const compact = first.nodes.size > 50;
+    const views = drawings.map(computeView);
+
+    groupLayer.replaceChildren();
+    edgeLayer.replaceChildren();
+    nodeLayer.replaceChildren();
+    labelLayer.replaceChildren();
+
+    const nodeItems = new Map();
+    for (const [id, node] of first.nodes) {
+      const element = svgEl('g', { class: node.group ? 'sc-group' : 'sc-node' });
+      const rect = svgEl('rect', { rx: node.group ? 12 : (compact ? 4 : 7) });
+      element.append(rect);
+      if (!compact) {
+        for (const label of node.labels) {
+          element.append(svgEl('text', { x: label.x - node.box[0], y: label.y - node.box[1] }, label.text));
+        }
+      }
+      (node.group ? groupLayer : nodeLayer).append(element);
+      nodeItems.set(id, { element, rect, box: node.box });
+    }
+
+    const edgeItems = new Map();
+    for (const [id, edge] of first.edges) {
+      const element = svgEl('g');
+      const line = svgEl('path', { class: 'sc-edge' });
+      const arrow = compact ? null : svgEl('path', { class: 'sc-head' });
+      element.append(line);
+      if (arrow) element.append(arrow);
+      edgeLayer.append(element);
+      edgeItems.set(id, { element, line, arrow, routes: edge.routes, ends: edge.ends });
+    }
+
+    shown = { nodes: nodeItems, edges: edgeItems, view: views[0], drawing: first };
+    rebuildPulses();
+
+    const leaves = [...first.nodes.values()].filter(n => !n.group).length;
+    const totalFrames = drawings.length;
+    const totalMs = calm.matches || totalFrames <= 1 ? 0 : Math.max(1800, (totalFrames - 1) * 140);
+
+    function applyFrame(pos) {
+      const i = Math.min(totalFrames - 1, Math.floor(pos));
+      const j = Math.min(totalFrames - 1, i + 1);
+      const f = i === j ? 0 : pos - i;
+      const A = drawings[i];
+      const B = drawings[j];
+
+      const vb = f === 0 ? views[i] : mix(views[i], views[j], f);
+      shown.view = vb;
+      shown.drawing = B;
+      svg.setAttribute('viewBox', vb.map(v => v.toFixed(2)).join(' '));
+
+      for (const [id, item] of nodeItems) {
+        const na = A.nodes.get(id);
+        const nb = B.nodes.get(id);
+        if (!na || !nb) continue;
+        const box = f === 0 ? na.box : mix(na.box, nb.box, f);
+        item.box = box;
+        item.element.setAttribute('transform', `translate(${box[0].toFixed(2)} ${box[1].toFixed(2)})`);
+        item.rect.setAttribute('width', Math.max(0, box[2]));
+        item.rect.setAttribute('height', Math.max(0, box[3]));
+      }
+
+      for (const [id, item] of edgeItems) {
+        const ea = A.edges.get(id);
+        const eb = B.edges.get(id);
+        if (!ea || !eb) continue;
+        const ra = ea.routes[0];
+        const rb = eb.routes[0];
+        if (!ra || !rb) continue;
+        let pts;
+        if (f === 0 || ra.length !== rb.length) {
+          pts = f < 0.5 ? ra : rb;
+        } else {
+          pts = ra.map((p, k) => mix(p, rb[k], f));
+        }
+        item.routes = [pts];
+        item.line.setAttribute('d', path(pts, false));
+        if (item.arrow) item.arrow.setAttribute('d', pts.length > 1 ? head(pts.slice(-2)) : '');
+      }
+
+      updateMeta({
+        kicker: `Blood native trace · frame ${Math.min(totalFrames, i + 1)}/${totalFrames}`,
+        title: spec.title,
+        time,
+        leaves,
+        edges,
+      });
+    }
+
+    if (totalMs === 0) {
+      applyFrame(totalFrames - 1);
+      stepIndex = nextSpec * 1000 - 1;
+      scheduleNext(2000);
+      return;
+    }
+
+    applyFrame(0);
+    tracePlaying = true;
+    let elapsed = 0;
+    let last = performance.now();
+    (function tick(now) {
+      if (!open || token !== runToken) { tracePlaying = false; return; }
+      const dt = Math.min(50, now - last);
+      last = now;
+      if (playing && !document.hidden) {
+        elapsed = Math.min(totalMs, elapsed + dt);
+        const raw = elapsed / totalMs;
+        applyFrame(raw * (totalFrames - 1));
+        progressBarEl.style.width = `${(raw * 100).toFixed(1)}%`;
+        if (raw >= 1) {
+          tracePlaying = false;
+          stepIndex = nextSpec * 1000 - 1;
+          scheduleNext(1800);
+          return;
+        }
+      }
+      morphFrame = requestAnimationFrame(tick);
+    })(last);
+  }
+
   function switchMode(nextMode) {
     if (mode === nextMode) return;
     mode = nextMode;
     playing = true;
+    tracePlaying = false;
     playBtn.textContent = 'Pause';
     stepIndex = 0;
     traceCache = null;
@@ -811,11 +910,12 @@ export function createShowcase({ layout, scene, smoothSpline, path, head, sample
   function togglePlay() {
     playing = !playing;
     playBtn.textContent = playing ? 'Pause' : 'Play';
-    if (playing) scheduleNext(mode === 'growth' ? 620 : 2000);
-    else {
+    if (playing) {
+      if (!tracePlaying) scheduleNext(mode === 'growth' ? 620 : 2000);
+    } else {
       clearTimeout(holdTimer);
       holdStart = 0;
-      progressBarEl.style.width = '0%';
+      if (!tracePlaying) progressBarEl.style.width = '0%';
     }
   }
 
